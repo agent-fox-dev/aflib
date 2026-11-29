@@ -2,7 +2,6 @@ package issuex
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -64,9 +63,7 @@ func (c *gitlabClient) CreateIssue(ctx context.Context, repo Repo, req CreateIss
 	if !c.Authenticated() {
 		return Issue{}, ErrNoToken
 	}
-	if !repo.Valid() && c.repo.Valid() {
-		repo = c.repo
-	}
+	repo = repo.or(c.repo)
 
 	payload := map[string]any{
 		"title":       req.Title,
@@ -78,7 +75,7 @@ func (c *gitlabClient) CreateIssue(ctx context.Context, repo Repo, req CreateIss
 
 	path := fmt.Sprintf("/projects/%s/issues", projectPath(repo))
 	var raw gitlabIssue
-	if _, err := c.do(ctx, http.MethodPost, path, payload, &raw); err != nil {
+	if err := c.do(ctx, http.MethodPost, path, payload, &raw); err != nil {
 		return Issue{}, err
 	}
 	return raw.toIssue(), nil
@@ -86,13 +83,11 @@ func (c *gitlabClient) CreateIssue(ctx context.Context, repo Repo, req CreateIss
 
 // ReadIssue reads an issue and its comments by issue iid.
 func (c *gitlabClient) ReadIssue(ctx context.Context, ref IssueRef) (IssueThread, error) {
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 
 	path := fmt.Sprintf("/projects/%s/%s/%d", projectPath(ref.Repo), threadKind(ref), ref.Number)
 	var raw gitlabIssue
-	if _, err := c.do(ctx, http.MethodGet, path, nil, &raw); err != nil {
+	if err := c.do(ctx, http.MethodGet, path, nil, &raw); err != nil {
 		if IsNotFound(err) && !c.Authenticated() {
 			return IssueThread{}, fmt.Errorf("%w: issue or project may be private and require setting GITLAB_TOKEN: %w", ErrNotFound, err)
 		}
@@ -120,9 +115,7 @@ func (c *gitlabClient) UpdateIssue(ctx context.Context, ref IssueRef, req Update
 	if !c.Authenticated() {
 		return Issue{}, ErrNoToken
 	}
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 
 	payload := make(map[string]any)
 	if req.Title != "" {
@@ -144,7 +137,7 @@ func (c *gitlabClient) UpdateIssue(ctx context.Context, ref IssueRef, req Update
 
 	path := fmt.Sprintf("/projects/%s/%s/%d", projectPath(ref.Repo), threadKind(ref), ref.Number)
 	var raw gitlabIssue
-	if _, err := c.do(ctx, http.MethodPut, path, payload, &raw); err != nil {
+	if err := c.do(ctx, http.MethodPut, path, payload, &raw); err != nil {
 		return Issue{}, err
 	}
 	return raw.toIssue(), nil
@@ -155,9 +148,7 @@ func (c *gitlabClient) CloseIssue(ctx context.Context, ref IssueRef, comment str
 	if !c.Authenticated() {
 		return ErrNoToken
 	}
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 
 	if comment != "" {
 		if _, err := c.AddComment(ctx, ref, comment); err != nil {
@@ -167,15 +158,13 @@ func (c *gitlabClient) CloseIssue(ctx context.Context, ref IssueRef, comment str
 
 	payload := map[string]any{"state_event": "close"}
 	path := fmt.Sprintf("/projects/%s/%s/%d", projectPath(ref.Repo), threadKind(ref), ref.Number)
-	_, err := c.do(ctx, http.MethodPut, path, payload, nil)
+	err := c.do(ctx, http.MethodPut, path, payload, nil)
 	return err
 }
 
 // ListIssues lists issues in a repository matching the provided filter criteria.
 func (c *gitlabClient) ListIssues(ctx context.Context, repo Repo, filter IssueFilter) (IssueList, error) {
-	if !repo.Valid() && c.repo.Valid() {
-		repo = c.repo
-	}
+	repo = repo.or(c.repo)
 
 	limit := filter.Limit
 	if limit <= 0 {
@@ -228,7 +217,7 @@ func (c *gitlabClient) ListIssues(ctx context.Context, repo Repo, filter IssueFi
 		q.Set("page", strconv.Itoa(page))
 		path := fmt.Sprintf("/projects/%s/issues?%s", projectPath(repo), q.Encode())
 		var batch []gitlabIssue
-		resp, _, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
+		resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
 		if err != nil {
 			return IssueList{}, err
 		}
@@ -260,14 +249,12 @@ func (c *gitlabClient) AddComment(ctx context.Context, ref IssueRef, body string
 	if !c.Authenticated() {
 		return "", ErrNoToken
 	}
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 
 	payload := map[string]any{"body": body}
 	path := fmt.Sprintf("/projects/%s/%s/%d/notes", projectPath(ref.Repo), threadKind(ref), ref.Number)
 	var note gitlabNote
-	if _, err := c.do(ctx, http.MethodPost, path, payload, &note); err != nil {
+	if err := c.do(ctx, http.MethodPost, path, payload, &note); err != nil {
 		return "", err
 	}
 
@@ -298,9 +285,7 @@ func threadKind(ref IssueRef) string {
 
 // ListComments retrieves chronological comments on an issue up to 500 total notes, filtering out system notes.
 func (c *gitlabClient) ListComments(ctx context.Context, ref IssueRef) (CommentList, error) {
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 
 	var (
 		all       []Comment
@@ -311,7 +296,7 @@ func (c *gitlabClient) ListComments(ctx context.Context, ref IssueRef) (CommentL
 		path := fmt.Sprintf("/projects/%s/%s/%d/notes?per_page=100&page=%d&sort=asc&order_by=created_at",
 			projectPath(ref.Repo), threadKind(ref), ref.Number, page)
 		var batch []gitlabNote
-		resp, _, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
+		resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
 		if err != nil {
 			return CommentList{}, err
 		}
@@ -352,13 +337,11 @@ func (c *gitlabClient) AddLabels(ctx context.Context, ref IssueRef, labels []str
 	if !c.Authenticated() {
 		return ErrNoToken
 	}
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 
 	payload := map[string]any{"add_labels": strings.Join(labels, ",")}
 	path := fmt.Sprintf("/projects/%s/%s/%d", projectPath(ref.Repo), threadKind(ref), ref.Number)
-	_, err := c.do(ctx, http.MethodPut, path, payload, nil)
+	err := c.do(ctx, http.MethodPut, path, payload, nil)
 	return err
 }
 
@@ -367,13 +350,11 @@ func (c *gitlabClient) RemoveLabel(ctx context.Context, ref IssueRef, label stri
 	if !c.Authenticated() {
 		return ErrNoToken
 	}
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 
 	payload := map[string]any{"remove_labels": label}
 	path := fmt.Sprintf("/projects/%s/%s/%d", projectPath(ref.Repo), threadKind(ref), ref.Number)
-	_, err := c.do(ctx, http.MethodPut, path, payload, nil)
+	err := c.do(ctx, http.MethodPut, path, payload, nil)
 	return err
 }
 
@@ -382,9 +363,7 @@ func (c *gitlabClient) CreateLabel(ctx context.Context, repo Repo, label Label) 
 	if !c.Authenticated() {
 		return ErrNoToken
 	}
-	if !repo.Valid() && c.repo.Valid() {
-		repo = c.repo
-	}
+	repo = repo.or(c.repo)
 
 	color := label.Color
 	if !strings.HasPrefix(color, "#") {
@@ -400,23 +379,8 @@ func (c *gitlabClient) CreateLabel(ctx context.Context, repo Repo, label Label) 
 	}
 
 	path := fmt.Sprintf("/projects/%s/labels", projectPath(repo))
-	_, err := c.do(ctx, http.MethodPost, path, payload, nil)
-	if err != nil {
-		if IsConflict(err) {
-			return nil
-		}
-		var he *HTTPError
-		if errors.As(err, &he) {
-			if he.Status == http.StatusConflict {
-				return nil
-			}
-			if he.Status == http.StatusBadRequest && strings.Contains(strings.ToLower(he.Message), "already exists") {
-				return nil
-			}
-		}
-		if strings.Contains(strings.ToLower(err.Error()), "already exists") {
-			return nil
-		}
+	err := c.do(ctx, http.MethodPost, path, payload, nil)
+	if err != nil && !IsConflict(err) && !strings.Contains(strings.ToLower(err.Error()), "already exists") {
 		return err
 	}
 	return nil

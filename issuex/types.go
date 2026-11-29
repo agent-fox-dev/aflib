@@ -24,6 +24,15 @@ func (r Repo) Valid() bool {
 	return r.Owner != "" && r.Name != ""
 }
 
+// or is r, or def when r is not valid and def is: a call that names no
+// repository falls back to the client's own.
+func (r Repo) or(def Repo) Repo {
+	if !r.Valid() && def.Valid() {
+		return def
+	}
+	return r
+}
+
 // IssueRef identifies an issue or pull request in a repository by number.
 type IssueRef struct {
 	Repo          Repo `json:"repo"`

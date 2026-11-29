@@ -1,6 +1,7 @@
 package issuex
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,35 +15,24 @@ import (
 var _ Client = (*githubClient)(nil)
 
 type githubClient struct {
-	baseURL          string
-	token            string
-	userAgent        string
-	httpClient       *http.Client
-	repo             Repo
-	sleep            func(time.Duration)
-	allowMergeCommit bool
-	allowSquashMerge bool
-	allowRebaseMerge bool
+	baseURL    string
+	token      string
+	userAgent  string
+	httpClient *http.Client
+	repo       Repo
+	sleep      func(time.Duration)
 }
 
 // NewGitHub constructs a GitHub client adapter directly from Options.
 func NewGitHub(o Options) (Client, error) {
 	baseURL := strings.TrimRight(strings.TrimSpace(o.BaseURL), "/")
 	if baseURL == "" {
-		if envURL := os.Getenv("GITHUB_API_URL"); envURL != "" {
-			baseURL = strings.TrimRight(strings.TrimSpace(envURL), "/")
-		} else {
-			baseURL = "https://api.github.com"
-		}
+		baseURL = strings.TrimRight(strings.TrimSpace(cmp.Or(os.Getenv("GITHUB_API_URL"), githubPublicAPI)), "/")
 	}
 
 	token := strings.TrimSpace(o.Token)
 	if token == "" && !o.withholdEnvToken {
-		if envTok := os.Getenv("GITHUB_TOKEN"); envTok != "" {
-			token = envTok
-		} else if envTok := os.Getenv("GH_TOKEN"); envTok != "" {
-			token = envTok
-		}
+		token = envToken(ForgeTypeGitHub)
 	}
 
 	// A supplied client is used as is: its timeout, or the lack of one, is
@@ -52,10 +42,7 @@ func NewGitHub(o Options) (Client, error) {
 		hc = &http.Client{Timeout: 30 * time.Second}
 	}
 
-	ua := strings.TrimSpace(o.UserAgent)
-	if ua == "" {
-		ua = "agent-fox"
-	}
+	ua := cmp.Or(strings.TrimSpace(o.UserAgent), defaultUserAgent)
 
 	return &githubClient{
 		baseURL:    baseURL,
@@ -143,22 +130,16 @@ func hasNextPage(resp *http.Response) bool {
 	return false
 }
 
-func parseGitHubError(status int, method, path string, body []byte) *HTTPError {
-	msg := parseErrorMessage(body, http.StatusText(status))
-	return &HTTPError{
-		Method:  method,
-		Path:    path,
-		Status:  status,
-		Message: msg,
-	}
-}
-
 func newGitHubHTTPError(method, path string, resp *http.Response, body []byte) *HTTPError {
-	httpErr := parseGitHubError(resp.StatusCode, method, path, body)
-	httpErr.RetryAfterHeader = getHeader(resp.Header, "Retry-After")
-	httpErr.RateLimitReset = getHeader(resp.Header, "X-RateLimit-Reset")
-	httpErr.RateLimitRemaining = getHeader(resp.Header, "X-RateLimit-Remaining")
-	return httpErr
+	return &HTTPError{
+		Method:             method,
+		Path:               path,
+		Status:             resp.StatusCode,
+		Message:            parseErrorMessage(body, http.StatusText(resp.StatusCode)),
+		RetryAfterHeader:   getHeader(resp.Header, "Retry-After"),
+		RateLimitReset:     getHeader(resp.Header, "X-RateLimit-Reset"),
+		RateLimitRemaining: getHeader(resp.Header, "X-RateLimit-Remaining"),
+	}
 }
 
 func parseErrorMessage(body []byte, defaultMsg string) string {
@@ -213,16 +194,11 @@ func parseErrorMessage(body []byte, defaultMsg string) string {
 // Repository operations
 
 func (c *githubClient) GetRepository(ctx context.Context, repo Repo) (Repository, error) {
-	if !repo.Valid() && c.repo.Valid() {
-		repo = c.repo
-	}
+	repo = repo.or(c.repo)
 	var out Repository
 	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/%s", repo.Owner, repo.Name), nil, &out)
 	if err != nil {
 		return Repository{}, err
 	}
-	c.allowMergeCommit = out.AllowMergeCommit
-	c.allowSquashMerge = out.AllowSquashMerge
-	c.allowRebaseMerge = out.AllowRebaseMerge
 	return out, nil
 }

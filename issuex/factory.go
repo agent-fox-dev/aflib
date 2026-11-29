@@ -5,12 +5,8 @@ import (
 )
 
 func init() {
-	RegisterAdapter(ForgeTypeGitHub, func(o Options) (Client, error) {
-		return NewGitHub(o)
-	})
-	RegisterAdapter(ForgeTypeGitLab, func(o Options) (Client, error) {
-		return NewGitLab(o)
-	})
+	RegisterAdapter(ForgeTypeGitHub, NewGitHub)
+	RegisterAdapter(ForgeTypeGitLab, NewGitLab)
 }
 
 // NewWithOptions instantiates a Client based on the provided Options.
@@ -20,7 +16,7 @@ func NewWithOptions(o Options) (Client, error) {
 	}
 
 	if o.UserAgent == "" {
-		o.UserAgent = "agent-fox"
+		o.UserAgent = defaultUserAgent
 	}
 	// No default HTTP client here: each adapter makes its own when none is
 	// supplied, with the redirect policy its credential needs.

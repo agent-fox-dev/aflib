@@ -1,6 +1,7 @@
 package issuex
 
 import (
+	"cmp"
 	"fmt"
 	"net/url"
 	"os"
@@ -18,6 +19,14 @@ const (
 	ForgeTypeGitHub ForgeType = "github"
 	// ForgeTypeGitLab represents the GitLab platform.
 	ForgeTypeGitLab ForgeType = "gitlab"
+)
+
+// The public forges' API addresses, and the user agent sent when the caller
+// names none.
+const (
+	githubPublicAPI  = "https://api.github.com"
+	gitlabPublicAPI  = "https://gitlab.com/api/v4"
+	defaultUserAgent = "agent-fox"
 )
 
 var (
@@ -47,43 +56,24 @@ func detectForge(o Options) (ForgeType, Options, error) {
 	opts.BaseURL = strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/")
 
 	if opts.BaseURL != "" {
+		if ft := forgeNamedIn(opts.BaseURL); ft != ForgeTypeUnknown {
+			return ft, opts, nil
+		}
+		// A base URL that names neither forge (a test server, a GHE custom
+		// domain) defers to the remote's or the repository's host; one that
+		// names both is ambiguous outright.
 		u := strings.ToLower(opts.BaseURL)
-		hasGH := strings.Contains(u, "github")
-		hasGL := strings.Contains(u, "gitlab")
-		if hasGH && !hasGL {
-			return ForgeTypeGitHub, opts, nil
-		}
-		if hasGL && !hasGH {
-			return ForgeTypeGitLab, opts, nil
-		}
-		if hasGH && hasGL {
-			return ForgeTypeUnknown, opts, fmt.Errorf("%w: cannot determine forge from base URL %q", ErrAmbiguousForge, opts.BaseURL)
-		}
-		// BaseURL contains neither "github" nor "gitlab" (e.g. test mock server or GHE custom domain)
-		if opts.RemoteURL != "" {
+		if !strings.Contains(u, "github") || !strings.Contains(u, "gitlab") {
 			if repo, ok := ParseRemote(opts.RemoteURL); ok {
-				host := strings.ToLower(repo.Host)
-				if strings.Contains(host, "github") && !strings.Contains(host, "gitlab") {
-					if !opts.Repo.Valid() {
-						opts.Repo = repo
-					}
-					return ForgeTypeGitHub, opts, nil
-				}
-				if strings.Contains(host, "gitlab") && !strings.Contains(host, "github") {
-					if !opts.Repo.Valid() {
-						opts.Repo = repo
-					}
-					return ForgeTypeGitLab, opts, nil
+				if ft := forgeNamedIn(repo.Host); ft != ForgeTypeUnknown {
+					opts.Repo = opts.Repo.or(repo)
+					return ft, opts, nil
 				}
 			}
-		}
-		if opts.Repo.Valid() {
-			host := strings.ToLower(opts.Repo.Host)
-			if strings.Contains(host, "github") && !strings.Contains(host, "gitlab") {
-				return ForgeTypeGitHub, opts, nil
-			}
-			if strings.Contains(host, "gitlab") && !strings.Contains(host, "github") {
-				return ForgeTypeGitLab, opts, nil
+			if opts.Repo.Valid() {
+				if ft := forgeNamedIn(opts.Repo.Host); ft != ForgeTypeUnknown {
+					return ft, opts, nil
+				}
 			}
 		}
 		return ForgeTypeUnknown, opts, fmt.Errorf("%w: cannot determine forge from base URL %q", ErrAmbiguousForge, opts.BaseURL)
@@ -93,9 +83,7 @@ func detectForge(o Options) (ForgeType, Options, error) {
 		if repo, ok := ParseRemote(opts.RemoteURL); ok {
 			if ft := classifyHost(repo.Host); ft != ForgeTypeUnknown {
 				opts = hostEndpoint(ft, repo.Host, opts)
-				if !opts.Repo.Valid() {
-					opts.Repo = repo
-				}
+				opts.Repo = opts.Repo.or(repo)
 				return ft, opts, nil
 			}
 		} else if host := extractHostFromRemote(opts.RemoteURL); host != "" && classifyHost(host) == ForgeTypeUnknown {
@@ -119,30 +107,14 @@ func detectForge(o Options) (ForgeType, Options, error) {
 	glEnv := os.Getenv("GITLAB_API_URL") != "" || os.Getenv("GITLAB_TOKEN") != ""
 
 	if ghEnv && !glEnv {
-		if opts.BaseURL == "" {
-			if apiURL := os.Getenv("GITHUB_API_URL"); apiURL != "" {
-				opts.BaseURL = apiURL
-			} else {
-				opts.BaseURL = "https://api.github.com"
-			}
-		}
-		if opts.Token == "" {
-			opts.Token = envToken(ForgeTypeGitHub)
-		}
+		opts.BaseURL = cmp.Or(opts.BaseURL, os.Getenv("GITHUB_API_URL"), githubPublicAPI)
+		opts.Token = cmp.Or(opts.Token, envToken(ForgeTypeGitHub))
 		return ForgeTypeGitHub, opts, nil
 	}
 
 	if glEnv && !ghEnv {
-		if opts.BaseURL == "" {
-			if apiURL := os.Getenv("GITLAB_API_URL"); apiURL != "" {
-				opts.BaseURL = apiURL
-			} else {
-				opts.BaseURL = "https://gitlab.com/api/v4"
-			}
-		}
-		if opts.Token == "" {
-			opts.Token = envToken(ForgeTypeGitLab)
-		}
+		opts.BaseURL = cmp.Or(opts.BaseURL, os.Getenv("GITLAB_API_URL"), gitlabPublicAPI)
+		opts.Token = cmp.Or(opts.Token, envToken(ForgeTypeGitLab))
 		return ForgeTypeGitLab, opts, nil
 	}
 
@@ -205,7 +177,14 @@ func classifyHost(host string) ForgeType {
 	case gh && gl:
 		return ForgeTypeUnknown
 	}
-	hasGH, hasGL := strings.Contains(h, "github"), strings.Contains(h, "gitlab")
+	return forgeNamedIn(h)
+}
+
+// forgeNamedIn is the forge whose name ("github" or "gitlab") s contains,
+// case-insensitively; Unknown when it names both or neither.
+func forgeNamedIn(s string) ForgeType {
+	s = strings.ToLower(s)
+	hasGH, hasGL := strings.Contains(s, "github"), strings.Contains(s, "gitlab")
 	switch {
 	case hasGH && !hasGL:
 		return ForgeTypeGitHub
@@ -239,9 +218,9 @@ func hostEndpoint(ft ForgeType, host string, opts Options) Options {
 		return opts
 	}
 	h := normHost(host)
-	envVar, public, publicAPI, suffix := "GITHUB_API_URL", "github.com", "https://api.github.com", "/api/v3"
+	envVar, public, publicAPI, suffix := "GITHUB_API_URL", "github.com", githubPublicAPI, "/api/v3"
 	if ft == ForgeTypeGitLab {
-		envVar, public, publicAPI, suffix = "GITLAB_API_URL", "gitlab.com", "https://gitlab.com/api/v4", "/api/v4"
+		envVar, public, publicAPI, suffix = "GITLAB_API_URL", "gitlab.com", gitlabPublicAPI, "/api/v4"
 	}
 	envURL := strings.TrimSpace(os.Getenv(envVar))
 	withhold := false
@@ -265,27 +244,11 @@ func hostEndpoint(ft ForgeType, host string, opts Options) Options {
 	return opts
 }
 
+// extractHostFromRemote is the normalised host of a remote URL of any
+// scheme, or of SCP-like syntax; "" when it has none.
 func extractHostFromRemote(remote string) string {
-	s := strings.TrimSpace(remote)
-	if s == "" {
-		return ""
-	}
-	if strings.Contains(s, "://") {
-		if u, err := url.Parse(s); err == nil {
-			return strings.ToLower(strings.TrimPrefix(u.Hostname(), "www."))
-		}
-	} else if strings.Contains(s, ":") {
-		userHost, _, found := strings.Cut(s, ":")
-		if found {
-			if at := strings.Index(userHost, "@"); at >= 0 {
-				userHost = userHost[at+1:]
-			}
-			h := strings.ToLower(strings.TrimPrefix(userHost, "www."))
-			if i := strings.IndexByte(h, ':'); i >= 0 {
-				h = h[:i]
-			}
-			return h
-		}
+	if _, host, _, ok := splitRemote(remote); ok {
+		return normHost(host)
 	}
 	return ""
 }

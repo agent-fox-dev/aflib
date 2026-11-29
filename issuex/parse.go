@@ -32,77 +32,50 @@ func ParseRepo(s string) (Repo, bool) {
 
 // isSupportedHost reports whether host belongs to a recognized GitHub or GitLab forge.
 func isSupportedHost(host string) bool {
-	h := strings.ToLower(host)
-	if i := strings.IndexByte(h, ':'); i >= 0 {
-		h = h[:i]
-	}
-	h = strings.TrimPrefix(h, "www.")
+	h := normHost(host)
 	if h == "" {
 		return false
 	}
-	if strings.Contains(h, "github") || strings.Contains(h, "gitlab") {
-		return true
-	}
-	if ghAPI := os.Getenv("GITHUB_API_URL"); ghAPI != "" {
-		if u, err := url.Parse(ghAPI); err == nil && u.Hostname() != "" {
-			ghHost := strings.ToLower(strings.TrimPrefix(u.Hostname(), "www."))
-			if ghHost == h || strings.TrimPrefix(ghHost, "api.") == h {
-				return true
-			}
+	return strings.Contains(h, "github") || strings.Contains(h, "gitlab") ||
+		apiURLNames(os.Getenv("GITHUB_API_URL"), h) || apiURLNames(os.Getenv("GITLAB_API_URL"), h)
+}
+
+// splitRemote splits a remote URL into its lower-cased scheme, its host and
+// its path. SCP-like syntax ([user@]host:path) has no scheme.
+func splitRemote(remote string) (scheme, host, path string, ok bool) {
+	s := strings.TrimSpace(remote)
+	switch {
+	case strings.Contains(s, "://"):
+		u, err := url.Parse(s)
+		if err != nil {
+			return "", "", "", false
 		}
-	}
-	if glAPI := os.Getenv("GITLAB_API_URL"); glAPI != "" {
-		if u, err := url.Parse(glAPI); err == nil && u.Hostname() != "" {
-			glHost := strings.ToLower(strings.TrimPrefix(u.Hostname(), "www."))
-			if glHost == h || strings.TrimPrefix(glHost, "api.") == h {
-				return true
-			}
+		return strings.ToLower(u.Scheme), u.Hostname(), u.Path, true
+	case strings.Contains(s, ":"):
+		userHost, repoPath, _ := strings.Cut(s, ":")
+		if at := strings.Index(userHost, "@"); at >= 0 {
+			userHost = userHost[at+1:]
 		}
+		return "", userHost, repoPath, true
 	}
-	return false
+	return "", "", "", false
 }
 
 // ParseRemote parses git remote URLs across HTTPS, SSH, and SCP-style syntax matching a supported forge host into a Repo.
 // It supports multi-segment owner paths (e.g. for GitLab) and strips the .git suffix.
 // Returns (Repo{}, false) for invalid remote URLs, missing hosts, or unsupported formats.
 func ParseRemote(remote string) (Repo, bool) {
-	s := strings.TrimSpace(remote)
-	if s == "" {
+	scheme, host, path, ok := splitRemote(remote)
+	if !ok {
+		return Repo{}, false
+	}
+	switch scheme {
+	case "", "https", "http", "ssh", "git":
+	default:
 		return Repo{}, false
 	}
 
-	var host, path string
-
-	if strings.Contains(s, "://") {
-		u, err := url.Parse(s)
-		if err != nil {
-			return Repo{}, false
-		}
-		scheme := strings.ToLower(u.Scheme)
-		if scheme != "https" && scheme != "http" && scheme != "ssh" && scheme != "git" {
-			return Repo{}, false
-		}
-		host = u.Hostname()
-		path = u.Path
-	} else if strings.Contains(s, ":") {
-		// SCP-like syntax: [user@]host:path
-		userHost, repoPath, found := strings.Cut(s, ":")
-		if !found {
-			return Repo{}, false
-		}
-		if at := strings.Index(userHost, "@"); at >= 0 {
-			userHost = userHost[at+1:]
-		}
-		host = userHost
-		path = repoPath
-	} else {
-		return Repo{}, false
-	}
-
-	host = strings.ToLower(strings.TrimPrefix(host, "www."))
-	if i := strings.IndexByte(host, ':'); i >= 0 {
-		host = host[:i]
-	}
+	host = normHost(host)
 	if host == "" || !isSupportedHost(host) {
 		return Repo{}, false
 	}

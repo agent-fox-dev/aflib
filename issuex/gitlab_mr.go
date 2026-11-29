@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -99,9 +99,7 @@ func (c *gitlabClient) CreatePullRequest(ctx context.Context, repo Repo, req Cre
 	if !c.Authenticated() {
 		return PullRequest{}, ErrNoToken
 	}
-	if !repo.Valid() && c.repo.Valid() {
-		repo = c.repo
-	}
+	repo = repo.or(c.repo)
 
 	title := req.Title
 	if req.Draft && !strings.HasPrefix(title, "Draft: ") {
@@ -117,7 +115,7 @@ func (c *gitlabClient) CreatePullRequest(ctx context.Context, repo Repo, req Cre
 
 	path := fmt.Sprintf("/projects/%s/merge_requests", projectPath(repo))
 	var raw gitlabMergeRequest
-	if _, err := c.do(ctx, http.MethodPost, path, payload, &raw); err != nil {
+	if err := c.do(ctx, http.MethodPost, path, payload, &raw); err != nil {
 		return PullRequest{}, err
 	}
 	out := raw.toPullRequest()
@@ -127,13 +125,11 @@ func (c *gitlabClient) CreatePullRequest(ctx context.Context, repo Repo, req Cre
 
 // ReadPullRequest retrieves merge request metadata by MR iid.
 func (c *gitlabClient) ReadPullRequest(ctx context.Context, ref IssueRef) (PullRequest, error) {
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 
 	path := fmt.Sprintf("/projects/%s/merge_requests/%d", projectPath(ref.Repo), ref.Number)
 	var raw gitlabMergeRequest
-	if _, err := c.do(ctx, http.MethodGet, path, nil, &raw); err != nil {
+	if err := c.do(ctx, http.MethodGet, path, nil, &raw); err != nil {
 		if IsNotFound(err) && !c.Authenticated() {
 			return PullRequest{}, fmt.Errorf("%w: repository or merge request may be private and require setting GITLAB_TOKEN: %w", ErrNotFound, err)
 		}
@@ -144,13 +140,11 @@ func (c *gitlabClient) ReadPullRequest(ctx context.Context, ref IssueRef) (PullR
 
 // ReadChangedFiles lists files modified by a merge request and computes additions/deletions.
 func (c *gitlabClient) ReadChangedFiles(ctx context.Context, ref IssueRef) ([]ChangedFile, error) {
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 
 	path := fmt.Sprintf("/projects/%s/merge_requests/%d/changes", projectPath(ref.Repo), ref.Number)
 	var resp gitlabChangesResponse
-	if _, err := c.do(ctx, http.MethodGet, path, nil, &resp); err != nil {
+	if err := c.do(ctx, http.MethodGet, path, nil, &resp); err != nil {
 		return nil, err
 	}
 
@@ -195,26 +189,20 @@ func (c *gitlabClient) ReadChangedFiles(ctx context.Context, ref IssueRef) ([]Ch
 
 // GetPRState retrieves lightweight state information for a merge request.
 func (c *gitlabClient) GetPRState(ctx context.Context, ref IssueRef) (PRState, error) {
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 
 	path := fmt.Sprintf("/projects/%s/merge_requests/%d", projectPath(ref.Repo), ref.Number)
 	var raw gitlabMergeRequest
-	if _, err := c.do(ctx, http.MethodGet, path, nil, &raw); err != nil {
+	if err := c.do(ctx, http.MethodGet, path, nil, &raw); err != nil {
 		return PRState{}, err
 	}
 
-	st := strings.ToLower(strings.TrimSpace(raw.State))
-	merged := (st == "merged")
-	if st == "opened" {
-		st = "open"
-	}
+	pr := raw.toPullRequest()
 	return PRState{
-		Number:  raw.IID,
-		State:   st,
-		Merged:  merged,
-		HeadSHA: raw.SHA,
+		Number:  pr.Number,
+		State:   pr.State,
+		Merged:  pr.Merged,
+		HeadSHA: pr.HeadSHA,
 	}, nil
 }
 
@@ -223,24 +211,20 @@ func (c *gitlabClient) ClosePullRequest(ctx context.Context, ref IssueRef) error
 	if !c.Authenticated() {
 		return ErrNoToken
 	}
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 
 	path := fmt.Sprintf("/projects/%s/merge_requests/%d", projectPath(ref.Repo), ref.Number)
-	_, err := c.do(ctx, http.MethodPut, path, map[string]any{"state_event": "close"}, nil)
+	err := c.do(ctx, http.MethodPut, path, map[string]any{"state_event": "close"}, nil)
 	return err
 }
 
 // GetCIChecks retrieves CI pipeline job runs for the merge request.
 func (c *gitlabClient) GetCIChecks(ctx context.Context, ref IssueRef) ([]CheckRun, error) {
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 
 	path := fmt.Sprintf("/projects/%s/merge_requests/%d/pipelines?per_page=1", projectPath(ref.Repo), ref.Number)
 	var pipelines []gitlabPipeline
-	if _, err := c.do(ctx, http.MethodGet, path, nil, &pipelines); err != nil {
+	if err := c.do(ctx, http.MethodGet, path, nil, &pipelines); err != nil {
 		return nil, err
 	}
 	if len(pipelines) == 0 {
@@ -249,7 +233,7 @@ func (c *gitlabClient) GetCIChecks(ctx context.Context, ref IssueRef) ([]CheckRu
 
 	jobsPath := fmt.Sprintf("/projects/%s/pipelines/%d/jobs?per_page=100", projectPath(ref.Repo), pipelines[0].ID)
 	var jobs []gitlabJob
-	if _, err := c.do(ctx, http.MethodGet, jobsPath, nil, &jobs); err != nil {
+	if err := c.do(ctx, http.MethodGet, jobsPath, nil, &jobs); err != nil {
 		return nil, err
 	}
 
@@ -294,28 +278,23 @@ func (c *gitlabClient) GetCIChecks(ctx context.Context, ref IssueRef) ([]CheckRu
 
 // GetPRReviews retrieves approvals and discussion notes for a merge request.
 func (c *gitlabClient) GetPRReviews(ctx context.Context, ref IssueRef) ([]Review, error) {
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 
 	approvalsPath := fmt.Sprintf("/projects/%s/merge_requests/%d/approvals", projectPath(ref.Repo), ref.Number)
 	var approvals gitlabApprovalsResponse
-	if _, err := c.do(ctx, http.MethodGet, approvalsPath, nil, &approvals); err != nil {
+	if err := c.do(ctx, http.MethodGet, approvalsPath, nil, &approvals); err != nil {
 		return nil, err
 	}
 
-	var notes []gitlabNote
-	for page := 1; page <= maxListPages; page++ {
+	notes, err := fetchPages(func(page int) ([]gitlabNote, error) {
 		notesPath := fmt.Sprintf("/projects/%s/merge_requests/%d/notes?per_page=100&sort=asc&page=%d",
 			projectPath(ref.Repo), ref.Number, page)
 		var batch []gitlabNote
-		if _, err := c.do(ctx, http.MethodGet, notesPath, nil, &batch); err != nil {
-			return nil, err
-		}
-		notes = append(notes, batch...)
-		if len(batch) < 100 {
-			break
-		}
+		err := c.do(ctx, http.MethodGet, notesPath, nil, &batch)
+		return batch, err
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	var reviews []Review
@@ -338,8 +317,8 @@ func (c *gitlabClient) GetPRReviews(ctx context.Context, ref IssueRef) ([]Review
 		})
 	}
 
-	sort.SliceStable(reviews, func(i, j int) bool {
-		return reviews[i].SubmittedAt.Before(reviews[j].SubmittedAt)
+	slices.SortStableFunc(reviews, func(a, b Review) int {
+		return a.SubmittedAt.Compare(b.SubmittedAt)
 	})
 
 	return reviews, nil
@@ -350,12 +329,10 @@ func (c *gitlabClient) PostReviewComment(ctx context.Context, ref IssueRef, body
 	if !c.Authenticated() {
 		return ErrNoToken
 	}
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 
 	path := fmt.Sprintf("/projects/%s/merge_requests/%d/notes", projectPath(ref.Repo), ref.Number)
-	_, err := c.do(ctx, http.MethodPost, path, map[string]any{"body": body}, nil)
+	err := c.do(ctx, http.MethodPost, path, map[string]any{"body": body}, nil)
 	return err
 }
 
@@ -364,9 +341,7 @@ func (c *gitlabClient) MergePullRequest(ctx context.Context, ref IssueRef, opts 
 	if !c.Authenticated() {
 		return MergeResult{}, ErrNoToken
 	}
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 
 	payload := make(map[string]any)
 	commitMsg := opts.CommitMessage
@@ -391,7 +366,7 @@ func (c *gitlabClient) MergePullRequest(ctx context.Context, ref IssueRef, opts 
 
 	path := fmt.Sprintf("/projects/%s/merge_requests/%d/merge", projectPath(ref.Repo), ref.Number)
 	var raw gitlabMergeResponse
-	if _, err := c.do(ctx, http.MethodPut, path, payload, &raw); err != nil {
+	if err := c.do(ctx, http.MethodPut, path, payload, &raw); err != nil {
 		if IsConflict(err) {
 			return MergeResult{}, fmt.Errorf("%w: merge request cannot be merged: %w", ErrConflict, err)
 		}

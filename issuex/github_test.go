@@ -326,7 +326,8 @@ func TestGitHub_Transport_ErrorFormat_TS_02_23(t *testing.T) {
 			return false
 		}
 
-		httpErr := parseGitHubError(http.StatusUnprocessableEntity, "POST", "/repos/o/r/labels", payload)
+		httpErr := &HTTPError{Method: "POST", Path: "/repos/o/r/labels", Status: http.StatusUnprocessableEntity,
+			Message: parseErrorMessage(payload, http.StatusText(http.StatusUnprocessableEntity))}
 		expectedPrefix := msg
 		if !strings.Contains(httpErr.Error(), expectedPrefix) {
 			return false
@@ -435,9 +436,9 @@ func TestGitHub_GetRepository_TS_02_5(t *testing.T) {
 	if !repo.Permissions.Push || !repo.Permissions.Pull || repo.Permissions.Admin {
 		t.Errorf("expected Push=true, Pull=true, Admin=false, got %+v", repo.Permissions)
 	}
-	if !c.allowMergeCommit || c.allowSquashMerge || !c.allowRebaseMerge {
-		t.Errorf("expected allowMergeCommit=true, allowSquashMerge=false, allowRebaseMerge=true, got %v, %v, %v",
-			c.allowMergeCommit, c.allowSquashMerge, c.allowRebaseMerge)
+	if !repo.AllowMergeCommit || repo.AllowSquashMerge || !repo.AllowRebaseMerge {
+		t.Errorf("expected AllowMergeCommit=true, AllowSquashMerge=false, AllowRebaseMerge=true, got %v, %v, %v",
+			repo.AllowMergeCommit, repo.AllowSquashMerge, repo.AllowRebaseMerge)
 	}
 }
 

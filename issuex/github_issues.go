@@ -2,7 +2,6 @@ package issuex
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -61,9 +60,7 @@ func (c *githubClient) CreateIssue(ctx context.Context, repo Repo, req CreateIss
 	if !c.Authenticated() {
 		return Issue{}, ErrNoToken
 	}
-	if !repo.Valid() && c.repo.Valid() {
-		repo = c.repo
-	}
+	repo = repo.or(c.repo)
 	payload := map[string]any{
 		"title": req.Title,
 		"body":  req.Body,
@@ -86,9 +83,7 @@ func (c *githubClient) CreateIssue(ctx context.Context, repo Repo, req CreateIss
 
 // ReadIssue retrieves an issue and its comments by issue number.
 func (c *githubClient) ReadIssue(ctx context.Context, ref IssueRef) (IssueThread, error) {
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 	var raw ghIssue
 	path := fmt.Sprintf("/repos/%s/%s/issues/%d", ref.Repo.Owner, ref.Repo.Name, ref.Number)
 	if err := c.do(ctx, http.MethodGet, path, nil, &raw); err != nil {
@@ -114,9 +109,7 @@ func (c *githubClient) UpdateIssue(ctx context.Context, ref IssueRef, req Update
 	if !c.Authenticated() {
 		return Issue{}, ErrNoToken
 	}
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 	payload := make(map[string]any)
 	if req.Title != "" {
 		payload["title"] = req.Title
@@ -146,9 +139,7 @@ func (c *githubClient) CloseIssue(ctx context.Context, ref IssueRef, comment str
 	if !c.Authenticated() {
 		return ErrNoToken
 	}
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 	if comment != "" {
 		if _, err := c.AddComment(ctx, ref, comment); err != nil {
 			return err
@@ -161,9 +152,7 @@ func (c *githubClient) CloseIssue(ctx context.Context, ref IssueRef, comment str
 
 // ListIssues lists issues in a repository matching the provided filter criteria.
 func (c *githubClient) ListIssues(ctx context.Context, repo Repo, filter IssueFilter) (IssueList, error) {
-	if !repo.Valid() && c.repo.Valid() {
-		repo = c.repo
-	}
+	repo = repo.or(c.repo)
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 100
@@ -231,9 +220,7 @@ func (c *githubClient) AddComment(ctx context.Context, ref IssueRef, body string
 	if !c.Authenticated() {
 		return "", ErrNoToken
 	}
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 	payload := map[string]any{"body": body}
 	path := fmt.Sprintf("/repos/%s/%s/issues/%d/comments", ref.Repo.Owner, ref.Repo.Name, ref.Number)
 	var out struct {
@@ -247,9 +234,7 @@ func (c *githubClient) AddComment(ctx context.Context, ref IssueRef, body string
 
 // ListComments retrieves chronological comments on an issue up to 500 total comments.
 func (c *githubClient) ListComments(ctx context.Context, ref IssueRef) (CommentList, error) {
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 	var (
 		all       []Comment
 		truncated bool
@@ -283,9 +268,7 @@ func (c *githubClient) AddLabels(ctx context.Context, ref IssueRef, labels []str
 	if !c.Authenticated() {
 		return ErrNoToken
 	}
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 	payload := map[string]any{"labels": labels}
 	path := fmt.Sprintf("/repos/%s/%s/issues/%d/labels", ref.Repo.Owner, ref.Repo.Name, ref.Number)
 	return c.do(ctx, http.MethodPost, path, payload, nil)
@@ -296,19 +279,9 @@ func (c *githubClient) RemoveLabel(ctx context.Context, ref IssueRef, label stri
 	if !c.Authenticated() {
 		return ErrNoToken
 	}
-	if !ref.Repo.Valid() && c.repo.Valid() {
-		ref.Repo = c.repo
-	}
+	ref.Repo = ref.Repo.or(c.repo)
 	path := fmt.Sprintf("/repos/%s/%s/issues/%d/labels/%s", ref.Repo.Owner, ref.Repo.Name, ref.Number, url.PathEscape(label))
-	err := c.do(ctx, http.MethodDelete, path, nil, nil)
-	if err != nil {
-		if IsNotFound(err) {
-			return nil
-		}
-		var he *HTTPError
-		if errors.As(err, &he) && he.Status == http.StatusNotFound {
-			return nil
-		}
+	if err := c.do(ctx, http.MethodDelete, path, nil, nil); err != nil && !IsNotFound(err) {
 		return err
 	}
 	return nil
@@ -319,9 +292,7 @@ func (c *githubClient) CreateLabel(ctx context.Context, repo Repo, label Label) 
 	if !c.Authenticated() {
 		return ErrNoToken
 	}
-	if !repo.Valid() && c.repo.Valid() {
-		repo = c.repo
-	}
+	repo = repo.or(c.repo)
 	color := strings.TrimPrefix(label.Color, "#")
 	payload := map[string]any{
 		"name": label.Name,
@@ -333,17 +304,7 @@ func (c *githubClient) CreateLabel(ctx context.Context, repo Repo, label Label) 
 		payload["description"] = label.Description
 	}
 	path := fmt.Sprintf("/repos/%s/%s/labels", repo.Owner, repo.Name)
-	err := c.do(ctx, http.MethodPost, path, payload, nil)
-	if err != nil {
-		var he *HTTPError
-		if errors.As(err, &he) && he.Status == http.StatusUnprocessableEntity {
-			if strings.Contains(he.Message, "already_exists") {
-				return nil
-			}
-		}
-		if strings.Contains(err.Error(), "already_exists") {
-			return nil
-		}
+	if err := c.do(ctx, http.MethodPost, path, payload, nil); err != nil && !strings.Contains(err.Error(), "already_exists") {
 		return err
 	}
 	return nil

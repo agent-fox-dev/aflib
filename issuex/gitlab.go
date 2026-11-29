@@ -2,14 +2,16 @@ package issuex
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,25 +19,19 @@ import (
 var _ Client = (*gitlabClient)(nil)
 
 type gitlabClient struct {
-	baseURL      string
-	token        string
-	userAgent    string
-	httpClient   *http.Client
-	repo         Repo
-	sleep        func(time.Duration)
-	mergeMethod  string
-	squashOption string
+	baseURL    string
+	token      string
+	userAgent  string
+	httpClient *http.Client
+	repo       Repo
+	sleep      func(time.Duration)
 }
 
 // NewGitLab constructs a GitLab client adapter directly from Options.
 func NewGitLab(o Options) (Client, error) {
 	baseURL := strings.TrimRight(strings.TrimSpace(o.BaseURL), "/")
 	if baseURL == "" {
-		if envURL := os.Getenv("GITLAB_API_URL"); envURL != "" {
-			baseURL = strings.TrimRight(strings.TrimSpace(envURL), "/")
-		} else {
-			baseURL = "https://gitlab.com/api/v4"
-		}
+		baseURL = strings.TrimRight(strings.TrimSpace(cmp.Or(os.Getenv("GITLAB_API_URL"), gitlabPublicAPI)), "/")
 	}
 	if !strings.HasSuffix(baseURL, "/api/v4") {
 		baseURL += "/api/v4"
@@ -43,7 +39,7 @@ func NewGitLab(o Options) (Client, error) {
 
 	token := strings.TrimSpace(o.Token)
 	if token == "" && !o.withholdEnvToken {
-		token = os.Getenv("GITLAB_TOKEN")
+		token = envToken(ForgeTypeGitLab)
 	}
 
 	// A supplied client is used as is: its timeout, or the lack of one, is
@@ -58,10 +54,7 @@ func NewGitLab(o Options) (Client, error) {
 		hc = &http.Client{Timeout: 30 * time.Second, CheckRedirect: dropTokenAcrossHosts}
 	}
 
-	ua := strings.TrimSpace(o.UserAgent)
-	if ua == "" {
-		ua = "agent-fox"
-	}
+	ua := cmp.Or(strings.TrimSpace(o.UserAgent), defaultUserAgent)
 
 	return &gitlabClient{
 		baseURL:    baseURL,
@@ -98,13 +91,16 @@ func SetGitLabSleep(c Client, fn func(time.Duration)) {
 	}
 }
 
-func (c *gitlabClient) do(ctx context.Context, method, path string, reqBody, respTarget any) ([]byte, error) {
-	_, body, err := c.doWithResponse(ctx, method, path, reqBody, respTarget)
-	return body, err
+func (c *gitlabClient) do(ctx context.Context, method, path string, reqBody, respTarget any) error {
+	_, err := c.doWithResponse(ctx, method, path, reqBody, respTarget)
+	return err
 }
 
-func (c *gitlabClient) doWithResponse(ctx context.Context, method, path string, reqBody, respTarget any) (*http.Response, []byte, error) {
-	return c.forge().do(ctx, method, path, reqBody, respTarget)
+// doWithResponse is do, also returning the response of the successful
+// request, whose body is already read, for its headers.
+func (c *gitlabClient) doWithResponse(ctx context.Context, method, path string, reqBody, respTarget any) (*http.Response, error) {
+	resp, _, err := c.forge().do(ctx, method, path, reqBody, respTarget)
+	return resp, err
 }
 
 // forge describes GitLab to the shared request executor. GitLab reports a
@@ -187,12 +183,7 @@ func parseGitLabErrorMessage(body []byte, defaultMsg string) string {
 			}
 		case map[string]any:
 			var parts []string
-			var keys []string
-			for k := range m {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			for _, k := range keys {
+			for _, k := range slices.Sorted(maps.Keys(m)) {
 				v := m[k]
 				switch val := v.(type) {
 				case []any:
@@ -251,13 +242,11 @@ type gitlabProjectResponse struct {
 }
 
 func (c *gitlabClient) GetRepository(ctx context.Context, repo Repo) (Repository, error) {
-	if !repo.Valid() && c.repo.Valid() {
-		repo = c.repo
-	}
+	repo = repo.or(c.repo)
 
 	path := fmt.Sprintf("/projects/%s", projectPath(repo))
 	var project gitlabProjectResponse
-	_, err := c.do(ctx, http.MethodGet, path, nil, &project)
+	err := c.do(ctx, http.MethodGet, path, nil, &project)
 	if err != nil {
 		if IsNotFound(err) && !c.Authenticated() {
 			return Repository{}, fmt.Errorf("%w: repository may be private and require setting GITLAB_TOKEN: %w", ErrNotFound, err)
@@ -280,9 +269,6 @@ func (c *gitlabClient) GetRepository(ctx context.Context, repo Repo) (Repository
 	pull := effectiveLevel >= 20 || !isPrivate
 	push := effectiveLevel >= 30
 	admin := effectiveLevel >= 40
-
-	c.mergeMethod = project.MergeMethod
-	c.squashOption = project.SquashOption
 
 	return Repository{
 		FullName:      project.PathWithNamespace,
