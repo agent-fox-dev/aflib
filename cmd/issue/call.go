@@ -220,12 +220,9 @@ func (c *call) fetchThread(ref issuex.IssueRef) (issuex.IssueThread, bool, *enve
 	if err != nil {
 		return th, false, c.classify("read", "reading "+refString(ref.Repo, ref.Number, ref.IsPullRequest), err)
 	}
-	// GitHub says which of its threads are pull requests; GitLab numbers
-	// them apart, so the input said.
+	// The adapter says which threads are pull requests: GitHub's own
+	// answer, or on GitLab, which numbers them apart, the input's.
 	isPR := th.Issue.IsPR
-	if c.forge == issuex.ForgeTypeGitLab {
-		isPR = ref.IsPullRequest
-	}
 	issue := th.Issue
 	c.result.Ref = refString(ref.Repo, ref.Number, isPR)
 	c.result.Issue = &issue
@@ -292,7 +289,7 @@ func (c *call) createIssue(body string) *envelope.ErrorInfo {
 	o := c.opts
 	assignees := c.assigneesFor("--create")
 	s := step{PlannedWrite: envelope.PlannedWrite{Action: "create_issue", Kind: "issue", Target: c.repo.String(),
-		Detail: detail("title "+quote(o.title), withBody(body), labelsDetail(o.labels), assigneesDetail(assignees))}}
+		Detail: detail("title "+quote(o.title), withBody(body), listDetail("label", o.labels), listDetail("assignee", assignees))}}
 	s.do = func() (string, error) {
 		iss, err := c.client.CreateIssue(c.ctx, c.repo, issuex.CreateIssueRequest{Title: o.title, Body: body, Labels: o.labels, Assignees: assignees})
 		if err != nil {
@@ -503,7 +500,7 @@ func (c *call) editSteps(ref issuex.IssueRef, planned func(string, string, func(
 		fields = append(fields, withBody(req.Body))
 	}
 	if len(req.Assignees) > 0 {
-		fields = append(fields, assigneesDetail(req.Assignees))
+		fields = append(fields, listDetail("assignee", req.Assignees))
 	}
 	if len(fields) > 0 {
 		steps = append(steps, planned("edit", strings.Join(fields, ", "), func() (string, error) {
@@ -633,18 +630,12 @@ func withBody(body string) string {
 	return fmt.Sprintf("a body of %d %s", n, plural(n, "character", "characters"))
 }
 
-func labelsDetail(labels []string) string {
-	if len(labels) == 0 {
+// listDetail names the items after noun, plural when there are several.
+func listDetail(noun string, items []string) string {
+	if len(items) == 0 {
 		return ""
 	}
-	return plural(len(labels), "label ", "labels ") + strings.Join(labels, ", ")
-}
-
-func assigneesDetail(a []string) string {
-	if len(a) == 0 {
-		return ""
-	}
-	return plural(len(a), "assignee ", "assignees ") + strings.Join(a, ", ")
+	return plural(len(items), noun+" ", noun+"s ") + strings.Join(items, ", ")
 }
 
 // detail joins the non-empty parts.

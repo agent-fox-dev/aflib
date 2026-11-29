@@ -155,7 +155,7 @@ func TestGitLab_Headers_Property_TS_03_5(t *testing.T) {
 		token := tokenBuilder.String()
 
 		c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: token})
-		_, _ = c.do(context.Background(), method, path, body, nil)
+		_ = c.do(context.Background(), method, path, body, nil)
 
 		mu.Lock()
 		defer mu.Unlock()
@@ -200,7 +200,7 @@ func TestGitLab_Transport_LimitReader_TS_03_25(t *testing.T) {
 	defer srv.Close()
 
 	c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "tok"})
-	body, err := c.do(context.Background(), "GET", "/test", nil, nil)
+	_, body, err := c.forge().do(context.Background(), "GET", "/test", nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -261,7 +261,7 @@ func TestGitLab_Transport_RateLimit_TS_03_26(t *testing.T) {
 	sleepDurations = nil
 	mu.Unlock()
 
-	_, err1 := c.do(context.Background(), "GET", "/retry-ok", nil, nil)
+	err1 := c.do(context.Background(), "GET", "/retry-ok", nil, nil)
 	if err1 != nil {
 		t.Fatalf("expected err1 == nil, got %v", err1)
 	}
@@ -272,13 +272,13 @@ func TestGitLab_Transport_RateLimit_TS_03_26(t *testing.T) {
 	}
 
 	// Case 2: Retry-After > 120s aborts immediately with ErrRateLimited
-	_, err2 := c.do(context.Background(), "GET", "/retry-excessive", nil, nil)
+	err2 := c.do(context.Background(), "GET", "/retry-excessive", nil, nil)
 	if !IsRateLimited(err2) {
 		t.Errorf("expected IsRateLimited(err2) == true, got %v", err2)
 	}
 
 	// Case 3: retried request fails, returns ErrRateLimited
-	_, err3 := c.do(context.Background(), "GET", "/retry-fail", nil, nil)
+	err3 := c.do(context.Background(), "GET", "/retry-fail", nil, nil)
 	if !IsRateLimited(err3) {
 		t.Errorf("expected IsRateLimited(err3) == true, got %v", err3)
 	}
@@ -340,7 +340,7 @@ func TestGitLab_Transport_ErrorPayloads_TS_03_27(t *testing.T) {
 		defer srv.Close()
 
 		c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "tok"})
-		_, err := c.do(context.Background(), "GET", "/err", nil, nil)
+		err := c.do(context.Background(), "GET", "/err", nil, nil)
 		return err != nil && strings.Contains(err.Error(), expectedMessage)
 	}
 
@@ -374,22 +374,22 @@ func TestGitLab_Transport_SentinelErrors_TS_03_28(t *testing.T) {
 
 	c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "tok"})
 
-	_, err404 := c.do(context.Background(), "GET", "/404", nil, nil)
+	err404 := c.do(context.Background(), "GET", "/404", nil, nil)
 	if !IsNotFound(err404) {
 		t.Errorf("expected IsNotFound(err404) == true, got %v", err404)
 	}
 
-	_, err405 := c.do(context.Background(), "GET", "/405", nil, nil)
+	err405 := c.do(context.Background(), "GET", "/405", nil, nil)
 	if !IsConflict(err405) {
 		t.Errorf("expected IsConflict(err405) == true, got %v", err405)
 	}
 
-	_, err406 := c.do(context.Background(), "GET", "/406", nil, nil)
+	err406 := c.do(context.Background(), "GET", "/406", nil, nil)
 	if !IsConflict(err406) {
 		t.Errorf("expected IsConflict(err406) == true, got %v", err406)
 	}
 
-	_, err409 := c.do(context.Background(), "GET", "/409", nil, nil)
+	err409 := c.do(context.Background(), "GET", "/409", nil, nil)
 	if !IsConflict(err409) {
 		t.Errorf("expected IsConflict(err409) == true, got %v", err409)
 	}
@@ -472,8 +472,9 @@ func TestGitLab_GetRepository_TS_03_7(t *testing.T) {
 	if !repo.Permissions.Push || !repo.Permissions.Pull || repo.Permissions.Admin {
 		t.Errorf("Permissions = %+v, want Push=true, Pull=true, Admin=false", repo.Permissions)
 	}
-	if c.mergeMethod != "merge" || c.squashOption != "default_on" {
-		t.Errorf("mergeMethod = %q, squashOption = %q, want merge / default_on", c.mergeMethod, c.squashOption)
+	if !repo.AllowMergeCommit || !repo.AllowSquashMerge || repo.AllowRebaseMerge {
+		t.Errorf("merge settings = %v/%v/%v, want merge and squash allowed, rebase not",
+			repo.AllowMergeCommit, repo.AllowSquashMerge, repo.AllowRebaseMerge)
 	}
 
 	// Test fallback to c.repo when called with empty Repo{}
@@ -522,8 +523,9 @@ func TestGitLab_GetRepository_TS_03_7(t *testing.T) {
 	if repoPub.Permissions.Push || repoPub.Permissions.Admin {
 		t.Errorf("expected Push == false, Admin == false for unauthenticated public project, got %+v", repoPub.Permissions)
 	}
-	if cPub.mergeMethod != "rebase_merge" || cPub.squashOption != "never" {
-		t.Errorf("cPub.mergeMethod = %q, squashOption = %q", cPub.mergeMethod, cPub.squashOption)
+	if repoPub.AllowMergeCommit || repoPub.AllowSquashMerge || !repoPub.AllowRebaseMerge {
+		t.Errorf("merge settings = %v/%v/%v, want only rebase allowed",
+			repoPub.AllowMergeCommit, repoPub.AllowSquashMerge, repoPub.AllowRebaseMerge)
 	}
 
 	// Test admin permissions calculation (access_level >= 40)

@@ -81,21 +81,15 @@ func (h forgeHTTP) do(ctx context.Context, method, path string, reqBody, respTar
 	if reqBody != nil {
 		switch v := reqBody.(type) {
 		case []byte:
-			if len(v) > 0 {
-				bodyBytes = v
-			}
+			bodyBytes = v
 		case string:
-			if len(v) > 0 {
-				bodyBytes = []byte(v)
-			}
+			bodyBytes = []byte(v)
 		case io.Reader:
 			b, err := io.ReadAll(v)
 			if err != nil {
 				return nil, nil, fmt.Errorf("%s %s: reading request body: %w", method, path, err)
 			}
-			if len(b) > 0 {
-				bodyBytes = b
-			}
+			bodyBytes = b
 		default:
 			b, err := json.Marshal(v)
 			if err != nil {
@@ -176,16 +170,12 @@ func (h forgeHTTP) do(ctx context.Context, method, path string, reqBody, respTar
 		// Rate limiting: wait out a short backoff and retry once.
 		if wait, isRateLimit := httpErr.RetryAfter(); isRateLimit {
 			if attempt == 0 && wait <= maxRateLimitWait {
-				select {
-				case <-ctx.Done():
-					return nil, nil, ctx.Err()
-				default:
+				if err := ctx.Err(); err != nil {
+					return nil, nil, err
 				}
 				sleep(wait)
-				select {
-				case <-ctx.Done():
-					return nil, nil, ctx.Err()
-				default:
+				if err := ctx.Err(); err != nil {
+					return nil, nil, err
 				}
 				continue
 			}

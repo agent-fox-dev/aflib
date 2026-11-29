@@ -101,9 +101,8 @@ type options struct {
 	schema  bool
 	version bool
 
-	list, create, comment, edit, close, reopen bool
-	createPR, review, merge                    bool
-	createLabel                                string
+	// The form flags are read through given, not through fields.
+	createLabel string
 
 	checks, reviews, files bool
 
@@ -126,16 +125,16 @@ type options struct {
 
 func (o *options) register(fs *flag.FlagSet) {
 	o.given = map[string]bool{}
-	fs.BoolVar(&o.list, "list", false, "the list form: the issues of the repository, pull requests left out, filtered by --state, --label and --assignee, ordered by --sort and --direction, at most --limit")
-	fs.BoolVar(&o.create, "create", false, "the create form: open an issue in the repository with --title (required), --body or --body-file, --label and --assignee")
-	fs.BoolVar(&o.comment, "comment", false, "the comment form: comment on the thread; the body is --body or --body-file")
-	fs.BoolVar(&o.edit, "edit", false, "the edit form: change the thread's --title, --body, --assignee, and --add-label and --remove-label; a body cannot be emptied")
-	fs.BoolVar(&o.close, "close", false, "the close form: close the thread, after a comment when --body or --body-file is given; a closed thread is left as it is")
-	fs.BoolVar(&o.reopen, "reopen", false, "the reopen form: reopen the thread; an open thread is left as it is")
+	fs.Bool("list", false, "the list form: the issues of the repository, pull requests left out, filtered by --state, --label and --assignee, ordered by --sort and --direction, at most --limit")
+	fs.Bool("create", false, "the create form: open an issue in the repository with --title (required), --body or --body-file, --label and --assignee")
+	fs.Bool("comment", false, "the comment form: comment on the thread; the body is --body or --body-file")
+	fs.Bool("edit", false, "the edit form: change the thread's --title, --body, --assignee, and --add-label and --remove-label; a body cannot be emptied")
+	fs.Bool("close", false, "the close form: close the thread, after a comment when --body or --body-file is given; a closed thread is left as it is")
+	fs.Bool("reopen", false, "the reopen form: reopen the thread; an open thread is left as it is")
 	fs.StringVar(&o.createLabel, "create-label", "", "the create-label form: create the label of this name in the repository, with --color and --description; one that exists already is not an error")
-	fs.BoolVar(&o.createPR, "create-pr", false, "the create-pr form: open a pull or merge request from --head into --base with --title, --body or --body-file, and --draft")
-	fs.BoolVar(&o.review, "review", false, "the review form: post a review comment on the pull request; the body is --body or --body-file")
-	fs.BoolVar(&o.merge, "merge", false, "the merge form: merge the pull request with --method, at --sha, with --commit-title and --commit-message")
+	fs.Bool("create-pr", false, "the create-pr form: open a pull or merge request from --head into --base with --title, --body or --body-file, and --draft")
+	fs.Bool("review", false, "the review form: post a review comment on the pull request; the body is --body or --body-file")
+	fs.Bool("merge", false, "the merge form: merge the pull request with --method, at --sha, with --commit-title and --commit-message")
 
 	fs.BoolVar(&o.checks, "checks", false, "with the read of a pull request, also read the CI checks of its head commit")
 	fs.BoolVar(&o.reviews, "reviews", false, "with the read of a pull request, also read its reviews")
@@ -279,8 +278,9 @@ func (o *options) checkValues(f form, add func(*envelope.FixHint, string, ...any
 	if o.given["body"] && o.given["body-file"] {
 		add(nil, "--body and --body-file are two bodies: give one")
 	}
-	for _, name := range []string{"body", "title", "body-file", "head", "base", "sha", "commit-title", "commit-message", "color", "description"} {
-		if v := o.flagString(name); o.given[name] && strings.TrimSpace(v) == "" {
+	for name, v := range map[string]string{"body": o.body, "title": o.title, "body-file": o.bodyFile, "head": o.head, "base": o.base,
+		"sha": o.sha, "commit-title": o.commitTitle, "commit-message": o.commitMessage, "color": o.color, "description": o.description} {
+		if o.given[name] && strings.TrimSpace(v) == "" {
 			add(nil, "--%s is empty: leave it out instead", name)
 		}
 	}
@@ -328,33 +328,6 @@ func (o *options) checkValues(f form, add func(*envelope.FixHint, string, ...any
 			}
 		}
 	}
-}
-
-// flagString is the value of a string flag, by name.
-func (o *options) flagString(name string) string {
-	switch name {
-	case "body":
-		return o.body
-	case "title":
-		return o.title
-	case "body-file":
-		return o.bodyFile
-	case "head":
-		return o.head
-	case "base":
-		return o.base
-	case "sha":
-		return o.sha
-	case "commit-title":
-		return o.commitTitle
-	case "commit-message":
-		return o.commitMessage
-	case "color":
-		return o.color
-	case "description":
-		return o.description
-	}
-	return ""
 }
 
 // listFlag is a flag given once or repeated, each value a comma-separated

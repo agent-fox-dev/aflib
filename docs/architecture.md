@@ -23,9 +23,11 @@ github.com/agent-fox-dev/aflib
 
 ## Packages and where they come from
 
-`issuex` and `jobqueue` were copied, not rewritten: the non-test files are byte-identical
-to their source, and the test files differ only where an import path had to
-change. Each arrived in one commit that names the source repository and commit.
+`issuex` and `jobqueue` were copied, not rewritten: at the import the non-test files
+were byte-identical to their source, and the test files differed only where an
+import path had to change. Each arrived in one commit that names the source
+repository and commit. This module is now the only copy, so their internals have
+since been refactored here; their exported API is still the one they arrived with.
 [`errata/01_import_issuex_and_jobqueue.md`](errata/01_import_issuex_and_jobqueue.md)
 records the sources, the findings of the import and where the sources differed
 from what the spec assumed.

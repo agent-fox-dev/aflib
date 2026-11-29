@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -199,14 +200,14 @@ func gitRepo(t *testing.T, remote string) string {
 func ghIssue(number int, state, title string, pr bool) map[string]any {
 	m := map[string]any{
 		"number": number, "title": title, "body": "the body", "state": state,
-		"html_url":   "https://github.com/o/r/issues/" + itoa(number),
+		"html_url":   "https://github.com/o/r/issues/" + strconv.Itoa(number),
 		"user":       map[string]any{"login": "alice"},
 		"labels":     []any{map[string]any{"name": "bug"}},
 		"created_at": "2026-10-01T10:00:00Z", "updated_at": "2026-10-02T10:00:00Z",
 	}
 	if pr {
 		m["pull_request"] = map[string]any{"url": "x"}
-		m["html_url"] = "https://github.com/o/r/pull/" + itoa(number)
+		m["html_url"] = "https://github.com/o/r/pull/" + strconv.Itoa(number)
 	}
 	return m
 }
@@ -215,15 +216,10 @@ func ghIssue(number int, state, title string, pr bool) map[string]any {
 func ghPull(number int) map[string]any {
 	return map[string]any{
 		"number": number, "title": "Fix the crash", "body": "b", "state": "open",
-		"html_url":   "https://github.com/o/r/pull/" + itoa(number),
+		"html_url":   "https://github.com/o/r/pull/" + strconv.Itoa(number),
 		"user":       map[string]any{"login": "bob"},
 		"head":       map[string]any{"ref": "fix", "sha": "abc1234def"},
 		"base":       map[string]any{"ref": "main", "sha": "000"},
 		"created_at": "2026-10-01T10:00:00Z", "updated_at": "2026-10-02T10:00:00Z",
 	}
-}
-
-func itoa(n int) string {
-	b, _ := json.Marshal(n)
-	return string(b)
 }
