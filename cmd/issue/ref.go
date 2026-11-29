@@ -32,7 +32,7 @@ func parseRef(s string) (target, error) {
 		return target{}, fmt.Errorf("%q is not a reference: a reference has no spaces", s)
 	}
 
-	if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") || strings.Contains(s, "://") || isSCP(s) {
+	if strings.Contains(s, "://") || isSCP(s) {
 		if ref, ok := issuex.ParseIssueURL(s); ok {
 			return target{repo: ref.Repo, number: ref.Number, pr: ref.IsPullRequest}, nil
 		}

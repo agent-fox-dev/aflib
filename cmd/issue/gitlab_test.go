@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -11,7 +12,7 @@ import (
 func glIssue(iid int, state string) map[string]any {
 	return map[string]any{
 		"id": 100 + iid, "iid": iid, "title": "Slow start", "description": "d", "state": state,
-		"web_url": "https://gitlab.example/g/s/p/-/issues/" + itoa(iid),
+		"web_url": "https://gitlab.example/g/s/p/-/issues/" + strconv.Itoa(iid),
 		"author":  map[string]any{"username": "alice"}, "labels": []string{"perf"},
 		"created_at": "2026-10-01T10:00:00Z", "updated_at": "2026-10-02T10:00:00Z",
 	}
@@ -21,7 +22,7 @@ func glMR(iid int, state string) map[string]any {
 	return map[string]any{
 		"id": 200 + iid, "iid": iid, "title": "Speed up start", "description": "d", "state": state,
 		"source_branch": "speed", "target_branch": "main", "sha": "f00d",
-		"web_url":    "https://gitlab.example/g/s/p/-/merge_requests/" + itoa(iid),
+		"web_url":    "https://gitlab.example/g/s/p/-/merge_requests/" + strconv.Itoa(iid),
 		"author":     map[string]any{"username": "bob"},
 		"created_at": "2026-10-01T10:00:00Z", "updated_at": "2026-10-02T10:00:00Z",
 	}
