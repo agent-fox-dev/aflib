@@ -30,13 +30,12 @@ path. [`docs/architecture.md`](docs/architecture.md) says where each came from.
 ## Use it
 
 ```
-go get github.com/agent-fox-dev/aflib
+go get github.com/agent-fox-dev/aflib@v0.9.0
 ```
 
 Then import `github.com/agent-fox-dev/aflib/issuex`,
-`github.com/agent-fox-dev/aflib/jobqueue` or `github.com/agent-fox-dev/aflib/envelope`. The module needs Go 1.27. It has no
-tags yet; the first, `v0.1.0`, is cut once hub and agent-fox have both switched to
-it.
+`github.com/agent-fox-dev/aflib/jobqueue` or `github.com/agent-fox-dev/aflib/envelope`. The module needs Go 1.27. Releases
+are `vX.Y.Z` tags; the first is `v0.9.0`.
 
 ## Develop
 

@@ -167,9 +167,9 @@ driver.
 
 ## Versioning
 
-The module is versioned with `vX.Y.Z` tags. There are none yet. The first,
-`v0.1.0`, is cut by a human, as a release step, once hub and agent-fox have both
-switched to this module and dropped their copies. Before 1.0, a breaking change
+The module is versioned with `vX.Y.Z` tags, each cut by a human as a release
+step, with a GitHub release of the same name. The first is `v0.9.0`, cut before
+hub and agent-fox have switched to this module. Before 1.0, a breaking change
 bumps the minor version and is recorded in the errata under `docs/errata/`.
 
 ## internal/ helpers
