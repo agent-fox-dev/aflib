@@ -330,10 +330,7 @@ func (q *Queue) Enqueue(params EnqueueParams) (jobID string, duplicate bool, err
 	}
 
 	// Check nonce uniqueness: if a job with this nonce exists, return it.
-	var existingID string
-	nonceErr := q.db.QueryRow(
-		"SELECT id FROM jobs WHERE nonce = ?", params.Nonce,
-	).Scan(&existingID)
+	existingID, nonceErr := q.jobIDByNonce(params.Nonce)
 	if nonceErr == nil {
 		// Nonce match: return existing job (idempotent retransmission).
 		return existingID, false, nil
@@ -345,11 +342,7 @@ func (q *Queue) Enqueue(params EnqueueParams) (jobID string, duplicate bool, err
 	// Check for active (type, key) duplicate: queued or running.
 	// ExcludeJobID, when set, removes the caller's own job from the check
 	// (01-REQ-7.6); an empty value matches no job ID.
-	var activeID string
-	activeErr := q.db.QueryRow(
-		"SELECT id FROM jobs WHERE type = ? AND key = ? AND status IN (?, ?) AND id != ?",
-		params.Type, params.Key, StatusQueued, StatusRunning, params.ExcludeJobID,
-	).Scan(&activeID)
+	activeID, activeErr := q.activeJobID(params.Type, params.Key, params.ExcludeJobID)
 	if activeErr == nil {
 		// Active job exists for this (type, key).
 		return activeID, true, nil
@@ -373,36 +366,48 @@ func (q *Queue) Enqueue(params EnqueueParams) (jobID string, duplicate bool, err
 		// Handle concurrent nonce collision: the unique index on nonce
 		// causes the INSERT to fail. Re-check for the existing record and
 		// return it as an idempotent duplicate (10-REQ-13.E1).
-		var raceID string
-		raceErr := q.db.QueryRow(
-			"SELECT id FROM jobs WHERE nonce = ?", params.Nonce,
-		).Scan(&raceID)
-		if raceErr == nil {
+		if raceID, err := q.jobIDByNonce(params.Nonce); err == nil {
 			return raceID, false, nil
 		}
 
 		// Also handle concurrent (type, key) active job race (10-REQ-3.E5):
 		// another goroutine inserted a job with the same (type, key) between
 		// our check and our INSERT.
-		var raceActiveID string
-		raceActiveErr := q.db.QueryRow(
-			"SELECT id FROM jobs WHERE type = ? AND key = ? AND status IN (?, ?) AND id != ?",
-			params.Type, params.Key, StatusQueued, StatusRunning, params.ExcludeJobID,
-		).Scan(&raceActiveID)
-		if raceActiveErr == nil {
+		if raceActiveID, err := q.activeJobID(params.Type, params.Key, params.ExcludeJobID); err == nil {
 			return raceActiveID, true, nil
 		}
 
 		return "", false, fmt.Errorf("jobqueue: insert job: %w", insertErr)
 	}
 
-	// Non-blocking send on wakeup channel to wake an idle worker.
+	q.wake()
+	return id, false, nil
+}
+
+// jobIDByNonce is the ID of the job enqueued with nonce, or sql.ErrNoRows.
+func (q *Queue) jobIDByNonce(nonce string) (string, error) {
+	var id string
+	err := q.db.QueryRow("SELECT id FROM jobs WHERE nonce = ?", nonce).Scan(&id)
+	return id, err
+}
+
+// activeJobID is the ID of the queued or running job of (typ, key) other
+// than excludeID, which matches no job when empty; sql.ErrNoRows if none.
+func (q *Queue) activeJobID(typ, key, excludeID string) (string, error) {
+	var id string
+	err := q.db.QueryRow(
+		"SELECT id FROM jobs WHERE type = ? AND key = ? AND status IN (?, ?) AND id != ?",
+		typ, key, StatusQueued, StatusRunning, excludeID,
+	).Scan(&id)
+	return id, err
+}
+
+// wake signals an idle worker without blocking.
+func (q *Queue) wake() {
 	select {
 	case q.wakeupCh <- struct{}{}:
 	default:
 	}
-
-	return id, false, nil
 }
 
 // Start performs crash recovery and launches worker goroutines.
@@ -585,10 +590,10 @@ func (q *Queue) claimAndExecute(workerID int) bool {
 	// The effective serialization key is: CASE WHEN group_key != '' THEN group_key ELSE key END
 	// This preserves per-key serialization for legacy jobs (group_key='') while
 	// enabling per-group serialization for merge jobs (12-REQ-1.4, 12-REQ-1.5).
-	var id, typ, key, nonce, payloadStr, submittedBy, createdAt string
+	var id, typ, key, payloadStr string
 	var retryCount int
 	err := q.db.QueryRow(`
-		SELECT id, type, key, nonce, payload, retry_count, submitted_by, created_at
+		SELECT id, type, key, payload, retry_count
 		FROM jobs
 		WHERE status = ? AND available_at <= ?
 		  AND NOT EXISTS (
@@ -601,7 +606,7 @@ func (q *Queue) claimAndExecute(workerID int) bool {
 		ORDER BY available_at ASC, created_at ASC
 		LIMIT 1`,
 		StatusQueued, now, StatusRunning,
-	).Scan(&id, &typ, &key, &nonce, &payloadStr, &retryCount, &submittedBy, &createdAt)
+	).Scan(&id, &typ, &key, &payloadStr, &retryCount)
 	if err != nil {
 		if err != sql.ErrNoRows {
 			q.logger.Debug("poll query failed", "error", err.Error())
@@ -655,7 +660,7 @@ func (q *Queue) claimAndExecute(workerID int) bool {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	ctx = context.WithValue(ctx, jobIDContextKey{}, id)
+	ctx = ContextWithJobID(ctx, id)
 
 	// Track inflight handler for graceful shutdown context cancellation.
 	q.inflightMu.Lock()
@@ -663,7 +668,7 @@ func (q *Queue) claimAndExecute(workerID int) bool {
 	q.inflightMu.Unlock()
 
 	// Run handler, capturing panics.
-	result, retryable, handlerErr := q.safeCallHandler(ctx, cancel, handler, json.RawMessage(payloadStr), id)
+	result, retryable, handlerErr := callHandler(ctx, handler, json.RawMessage(payloadStr))
 
 	// Remove from inflight tracking.
 	q.inflightMu.Lock()
@@ -675,8 +680,8 @@ func (q *Queue) claimAndExecute(workerID int) bool {
 	return true
 }
 
-// safeCallHandler invokes the handler, recovering from panics.
-func (q *Queue) safeCallHandler(ctx context.Context, cancel context.CancelFunc, handler HandlerFunc, payload json.RawMessage, jobID string) (result any, retryable bool, err error) {
+// callHandler invokes the handler, recovering from panics.
+func callHandler(ctx context.Context, handler HandlerFunc, payload json.RawMessage) (result any, retryable bool, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("handler panicked: %v", r)
@@ -700,18 +705,8 @@ func (q *Queue) finalizeJob(id, typ, key string, retryCount int, result any, ret
 			resultJSON, marshalErr = json.Marshal(result)
 			if marshalErr != nil {
 				// Serialization failure: dead-letter the job (10-REQ-5.E2).
-				_, _ = q.db.Exec(
-					"UPDATE jobs SET status = ?, error = ?, updated_at = ? WHERE id = ?",
-					StatusDeadLetter, fmt.Sprintf("result serialization failed: %v", marshalErr), now, id,
-				)
-				q.logger.Warn("job dead-lettered",
-					"job_id", id,
-					"type", typ,
-					"key", key,
-					"status", StatusDeadLetter,
-					"retry_count", retryCount,
-					"error", marshalErr.Error(),
-				)
+				q.deadLetter(id, typ, key, retryCount, fmt.Sprintf("result serialization failed: %v", marshalErr),
+					marshalErr.Error(), now)
 				return
 			}
 		}
@@ -742,18 +737,7 @@ func (q *Queue) finalizeJob(id, typ, key string, retryCount int, result any, ret
 	if !retryable {
 		// Non-retryable (permanent) error: dead-letter without incrementing
 		// retry_count (10-REQ-5.4).
-		_, _ = q.db.Exec(
-			"UPDATE jobs SET status = ?, error = ?, updated_at = ? WHERE id = ?",
-			StatusDeadLetter, errMsg, now, id,
-		)
-		q.logger.Warn("job dead-lettered",
-			"job_id", id,
-			"type", typ,
-			"key", key,
-			"status", StatusDeadLetter,
-			"retry_count", retryCount,
-			"error", errMsg,
-		)
+		q.deadLetter(id, typ, key, retryCount, errMsg, errMsg, now)
 		return
 	}
 
@@ -763,18 +747,7 @@ func (q *Queue) finalizeJob(id, typ, key string, retryCount int, result any, ret
 	if newRetryCount > policy.MaxRetries {
 		// Retries exhausted after increment: dead-letter with the
 		// incremented retry_count stored (10-REQ-5.3, 10-REQ-6.E1).
-		_, _ = q.db.Exec(
-			"UPDATE jobs SET status = ?, error = ?, retry_count = ?, updated_at = ? WHERE id = ?",
-			StatusDeadLetter, errMsg, newRetryCount, now, id,
-		)
-		q.logger.Warn("job dead-lettered",
-			"job_id", id,
-			"type", typ,
-			"key", key,
-			"status", StatusDeadLetter,
-			"retry_count", newRetryCount,
-			"error", errMsg,
-		)
+		q.deadLetter(id, typ, key, newRetryCount, errMsg, errMsg, now)
 		return
 	}
 
@@ -794,6 +767,23 @@ func (q *Queue) finalizeJob(id, typ, key string, retryCount int, result any, ret
 		"status", StatusFailed,
 		"retry_count", newRetryCount,
 		"error", errMsg,
+	)
+}
+
+// deadLetter moves a job to the dead-letter status, storing errMsg and
+// retryCount, and logs logErr as the reason.
+func (q *Queue) deadLetter(id, typ, key string, retryCount int, errMsg, logErr, now string) {
+	_, _ = q.db.Exec(
+		"UPDATE jobs SET status = ?, error = ?, retry_count = ?, updated_at = ? WHERE id = ?",
+		StatusDeadLetter, errMsg, retryCount, now, id,
+	)
+	q.logger.Warn("job dead-lettered",
+		"job_id", id,
+		"type", typ,
+		"key", key,
+		"status", StatusDeadLetter,
+		"retry_count", retryCount,
+		"error", logErr,
 	)
 }
 
@@ -852,13 +842,8 @@ func (q *Queue) Wait() error {
 		q.inflightMu.Unlock()
 
 		// Give handlers a brief moment to react to context cancellation.
-		briefDone := make(chan struct{})
-		go func() {
-			q.wg.Wait()
-			close(briefDone)
-		}()
 		select {
-		case <-briefDone:
+		case <-done:
 		case <-time.After(500 * time.Millisecond):
 		}
 
@@ -931,42 +916,14 @@ func (q *Queue) CancelJob(jobID string) error {
 
 // GetByID returns a single job record by its UUID.
 func (q *Queue) GetByID(jobID string) (*Job, error) {
-	var j Job
-	var payload, result, errStr, progress sql.NullString
-	var availableAt, createdAt, updatedAt string
-
-	err := q.db.QueryRow(
-		`SELECT id, type, key, group_key, nonce, status, payload, result, error,
-		  progress, retry_count, available_at, submitted_by, created_at, updated_at
-		 FROM jobs WHERE id = ?`, jobID,
-	).Scan(&j.ID, &j.Type, &j.Key, &j.GroupKey, &j.Nonce, &j.Status, &payload,
-		&result, &errStr, &progress, &j.RetryCount, &availableAt, &j.SubmittedBy,
-		&createdAt, &updatedAt)
+	j, err := scanJob(q.db.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE id = ?", jobID))
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("jobqueue: job %q not found", jobID)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("jobqueue: query job: %w", err)
 	}
-
-	if payload.Valid {
-		j.Payload = json.RawMessage(payload.String)
-	}
-	if result.Valid {
-		j.Result = json.RawMessage(result.String)
-	}
-	if errStr.Valid {
-		j.Error = errStr.String
-	}
-	if progress.Valid {
-		j.Progress = json.RawMessage(progress.String)
-	}
-
-	j.AvailableAt, _ = time.Parse(time.RFC3339, availableAt)
-	j.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
-	j.UpdatedAt, _ = time.Parse(time.RFC3339, updatedAt)
-
-	return &j, nil
+	return j, nil
 }
 
 // ListByType returns jobs of the given type filtered by optional status and
@@ -974,7 +931,7 @@ func (q *Queue) GetByID(jobID string) (*Job, error) {
 // applied via offset and limit. Returns an empty slice (not nil) when no
 // jobs match.
 func (q *Queue) ListByType(typeName string, opts ListOpts) ([]*Job, error) {
-	query := "SELECT id, type, key, group_key, nonce, status, payload, result, error, progress, retry_count, available_at, submitted_by, created_at, updated_at FROM jobs WHERE type = ?"
+	query := "SELECT " + jobColumns + " FROM jobs WHERE type = ?"
 	args := []any{typeName}
 
 	if opts.Status != "" {
@@ -1009,12 +966,13 @@ func (q *Queue) ListByType(typeName string, opts ListOpts) ([]*Job, error) {
 // no jobs match.
 func (q *Queue) ListByKey(typeName string, key string) ([]*Job, error) {
 	return q.queryJobs(
-		`SELECT id, type, key, group_key, nonce, status, payload, result, error,
-		  progress, retry_count, available_at, submitted_by, created_at, updated_at
-		 FROM jobs WHERE type = ? AND key = ? ORDER BY created_at DESC`,
+		`SELECT `+jobColumns+` FROM jobs WHERE type = ? AND key = ? ORDER BY created_at DESC`,
 		typeName, key,
 	)
 }
+
+// likeEscaper escapes LIKE metacharacters so a prefix matches literally.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // ListByKeyPrefix returns up to limit jobs of the given type whose key starts
 // with prefix, ordered by created_at descending. limit <= 0 selects the
@@ -1024,11 +982,9 @@ func (q *Queue) ListByKeyPrefix(typeName, prefix string, limit int) ([]*Job, err
 		limit = 50
 	}
 	// Escape LIKE metacharacters in the prefix so it matches literally.
-	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(prefix)
+	escaped := likeEscaper.Replace(prefix)
 	return q.queryJobs(
-		`SELECT id, type, key, group_key, nonce, status, payload, result, error,
-		  progress, retry_count, available_at, submitted_by, created_at, updated_at
-		 FROM jobs WHERE type = ? AND key LIKE ? ESCAPE '\'
+		`SELECT `+jobColumns+` FROM jobs WHERE type = ? AND key LIKE ? ESCAPE '\'
 		 ORDER BY created_at DESC LIMIT ?`,
 		typeName, escaped+"%", limit,
 	)
@@ -1086,12 +1042,7 @@ func (q *Queue) RequeueDeadLetter(jobID string) (string, error) {
 	}
 
 	// Check for active (type, key) duplicate.
-	var activeID string
-	activeErr := q.db.QueryRow(
-		"SELECT id FROM jobs WHERE type = ? AND key = ? AND status IN (?, ?)",
-		typ, key, StatusQueued, StatusRunning,
-	).Scan(&activeID)
-	if activeErr == nil {
+	if activeID, err := q.activeJobID(typ, key, ""); err == nil {
 		return activeID, fmt.Errorf("jobqueue: active job %q exists for (%s, %s)", activeID, typ, key)
 	}
 
@@ -1108,23 +1059,13 @@ func (q *Queue) RequeueDeadLetter(jobID string) (string, error) {
 	if affected == 0 {
 		// Another concurrent RequeueDeadLetter call already requeued this job.
 		// The job is now active (queued), so return it as a duplicate (10-REQ-7.E2).
-		var nowActiveID string
-		activeErr := q.db.QueryRow(
-			"SELECT id FROM jobs WHERE type = ? AND key = ? AND status IN (?, ?)",
-			typ, key, StatusQueued, StatusRunning,
-		).Scan(&nowActiveID)
-		if activeErr == nil {
+		if nowActiveID, err := q.activeJobID(typ, key, ""); err == nil {
 			return nowActiveID, fmt.Errorf("jobqueue: active job %q exists for (%s, %s)", nowActiveID, typ, key)
 		}
 		return "", fmt.Errorf("jobqueue: job %q was concurrently modified", jobID)
 	}
 
-	// Wake a worker.
-	select {
-	case q.wakeupCh <- struct{}{}:
-	default:
-	}
-
+	q.wake()
 	return jobID, nil
 }
 
@@ -1140,8 +1081,8 @@ func (q *Queue) UpdateProgress(jobID string, data any) error {
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err = q.db.Exec(
-		"UPDATE jobs SET progress = ?, updated_at = ? WHERE id = ? AND status = 'running'",
-		string(progressJSON), now, jobID,
+		"UPDATE jobs SET progress = ?, updated_at = ? WHERE id = ? AND status = ?",
+		string(progressJSON), now, jobID, StatusRunning,
 	)
 	if err != nil {
 		return fmt.Errorf("jobqueue: update progress: %w", err)
@@ -1159,38 +1100,45 @@ func (q *Queue) queryJobs(query string, args ...any) ([]*Job, error) {
 
 	jobs := make([]*Job, 0)
 	for rows.Next() {
-		var j Job
-		var payload, result, errStr, progress sql.NullString
-		var availableAt, createdAt, updatedAt string
-
-		if err := rows.Scan(&j.ID, &j.Type, &j.Key, &j.GroupKey, &j.Nonce, &j.Status,
-			&payload, &result, &errStr, &progress, &j.RetryCount, &availableAt,
-			&j.SubmittedBy, &createdAt, &updatedAt); err != nil {
+		j, err := scanJob(rows)
+		if err != nil {
 			return nil, fmt.Errorf("jobqueue: scan: %w", err)
 		}
-
-		if payload.Valid {
-			j.Payload = json.RawMessage(payload.String)
-		}
-		if result.Valid {
-			j.Result = json.RawMessage(result.String)
-		}
-		if errStr.Valid {
-			j.Error = errStr.String
-		}
-		if progress.Valid {
-			j.Progress = json.RawMessage(progress.String)
-		}
-
-		j.AvailableAt, _ = time.Parse(time.RFC3339, availableAt)
-		j.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
-		j.UpdatedAt, _ = time.Parse(time.RFC3339, updatedAt)
-
-		jobs = append(jobs, &j)
+		jobs = append(jobs, j)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("jobqueue: rows: %w", err)
 	}
 
 	return jobs, nil
+}
+
+// jobColumns are the columns scanJob reads, in its order.
+const jobColumns = `id, type, key, group_key, nonce, status, payload, result, error,
+	progress, retry_count, available_at, submitted_by, created_at, updated_at`
+
+// scanJob reads one row of jobColumns into a Job.
+func scanJob(row interface{ Scan(...any) error }) (*Job, error) {
+	var j Job
+	var payload, result, errStr, progress sql.NullString
+	var availableAt, createdAt, updatedAt string
+	if err := row.Scan(&j.ID, &j.Type, &j.Key, &j.GroupKey, &j.Nonce, &j.Status,
+		&payload, &result, &errStr, &progress, &j.RetryCount, &availableAt,
+		&j.SubmittedBy, &createdAt, &updatedAt); err != nil {
+		return nil, err
+	}
+	if payload.Valid {
+		j.Payload = json.RawMessage(payload.String)
+	}
+	if result.Valid {
+		j.Result = json.RawMessage(result.String)
+	}
+	j.Error = errStr.String
+	if progress.Valid {
+		j.Progress = json.RawMessage(progress.String)
+	}
+	j.AvailableAt, _ = time.Parse(time.RFC3339, availableAt)
+	j.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
+	j.UpdatedAt, _ = time.Parse(time.RFC3339, updatedAt)
+	return &j, nil
 }

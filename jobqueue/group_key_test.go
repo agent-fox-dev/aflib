@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"testing"
 	"time"
 )
@@ -19,17 +18,9 @@ import (
 // production boot sequence after the merge_operations migration is applied.
 func newTestQueueWithMigration(t *testing.T, opts ...Option) (*Queue, *sql.DB) {
 	t.Helper()
-	db := openTestDB(t)
-	if err := InitSchema(db); err != nil {
-		t.Fatalf("InitSchema() returned error: %v", err)
-	}
+	q, db := newTestQueueWithOpts(t, opts...)
 	if err := MigrateGroupKey(db); err != nil {
 		t.Fatalf("MigrateGroupKey() returned error: %v", err)
-	}
-	logger := slog.New(slog.NewTextHandler(testWriter{t}, nil))
-	q, err := New(db, logger, opts...)
-	if err != nil {
-		t.Fatalf("New() returned error: %v", err)
 	}
 	return q, db
 }
@@ -66,10 +57,8 @@ func queryColumnMeta(t *testing.T, db *sql.DB, table, column string) (colType st
 	return "", 0, "", false
 }
 
-// seedJobFullWithGroupKey inserts a job row with group_key set. When the
-// group_key column does not exist in the schema, the INSERT fails and the
-// test is failed — this is expected for tests that run before the migration
-// is implemented.
+// seedJobFullWithGroupKey inserts a job row with every seeded column given;
+// an empty groupKey is the column's default.
 func seedJobFullWithGroupKey(t *testing.T, db *sql.DB, id, typ, key, nonce, status, groupKey string, retryCount int, availableAt, createdAt time.Time) {
 	t.Helper()
 	avail := availableAt.UTC().Format(time.RFC3339)

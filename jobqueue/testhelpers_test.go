@@ -41,16 +41,7 @@ func openTestDB(t *testing.T) *sql.DB {
 // new Queue instance along with the underlying *sql.DB for direct queries.
 func newTestQueue(t *testing.T) (*Queue, *sql.DB) {
 	t.Helper()
-	db := openTestDB(t)
-	if err := InitSchema(db); err != nil {
-		t.Fatalf("InitSchema() returned error: %v", err)
-	}
-	logger := slog.New(slog.NewTextHandler(testWriter{t}, nil))
-	q, err := New(db, logger)
-	if err != nil {
-		t.Fatalf("New() returned error: %v", err)
-	}
-	return q, db
+	return newTestQueueWithOpts(t)
 }
 
 // registerTestHandler registers a no-op handler for the given type name.
@@ -67,16 +58,8 @@ func registerTestHandler(t *testing.T, q *Queue, typeName string) {
 // seedJob inserts a job row directly into the database for test setup.
 func seedJob(t *testing.T, db *sql.DB, id, typ, key, nonce, status string) {
 	t.Helper()
-	now := time.Now().UTC().Format(time.RFC3339)
-	_, err := db.Exec(
-		`INSERT INTO jobs (id, type, key, nonce, status, payload, result, error, retry_count, available_at, submitted_by, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, '{}', NULL, NULL, 0, ?, 'test', ?, ?)`,
-		id, typ, key, nonce, status, now, now, now,
-	)
-	if err != nil {
-		t.Fatalf("seedJob(%q, type=%q, key=%q, nonce=%q, status=%q) failed: %v",
-			id, typ, key, nonce, status, err)
-	}
+	now := time.Now()
+	seedJobFull(t, db, id, typ, key, nonce, status, 0, now, now)
 }
 
 // columnInfo holds metadata for a single table column from PRAGMA table_info.
@@ -133,17 +116,7 @@ func newTestQueueWithOpts(t *testing.T, opts ...Option) (*Queue, *sql.DB) {
 // and created_at for test scenarios that need precise timing or retry state.
 func seedJobFull(t *testing.T, db *sql.DB, id, typ, key, nonce, status string, retryCount int, availableAt, createdAt time.Time) {
 	t.Helper()
-	avail := availableAt.UTC().Format(time.RFC3339)
-	created := createdAt.UTC().Format(time.RFC3339)
-	_, err := db.Exec(
-		`INSERT INTO jobs (id, type, key, nonce, status, payload, result, error, retry_count, available_at, submitted_by, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, '{}', NULL, NULL, ?, ?, 'test', ?, ?)`,
-		id, typ, key, nonce, status, retryCount, avail, created, created,
-	)
-	if err != nil {
-		t.Fatalf("seedJobFull(%q, type=%q, key=%q, status=%q, retry=%d) failed: %v",
-			id, typ, key, status, retryCount, err)
-	}
+	seedJobFullWithGroupKey(t, db, id, typ, key, nonce, status, "", retryCount, availableAt, createdAt)
 }
 
 // waitForStatus polls the database until the job reaches the target status

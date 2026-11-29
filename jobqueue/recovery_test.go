@@ -211,19 +211,7 @@ func TestRecovery_NoRunningJobsNoRecoveryActions(t *testing.T) {
 
 func TestRecovery_DatabaseQueryFailure(t *testing.T) {
 	// Open a database and initialize schema, then close it to simulate failure.
-	db, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-
-	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
-		t.Fatalf("failed to set WAL mode: %v", err)
-	}
-	if _, err := db.Exec("PRAGMA busy_timeout=5000"); err != nil {
-		t.Fatalf("failed to set busy_timeout: %v", err)
-	}
+	db := openTestDB(t)
 	if err := InitSchema(db); err != nil {
 		t.Fatalf("InitSchema() failed: %v", err)
 	}
