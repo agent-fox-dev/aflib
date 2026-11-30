@@ -107,12 +107,15 @@ type Issue struct {
 	IsPR      bool       `json:"is_pr"`
 }
 
-// IssueThread represents an issue and its comments.
+// IssueThread represents an issue and the first page of its comments.
+// CommentsNext is the position ListComments continues them at, with a page
+// size of 100, and empty when there are no more. CommentsErr is the failure
+// of the comment read, the issue being read all the same.
 type IssueThread struct {
-	Issue       Issue     `json:"issue"`
-	Comments    []Comment `json:"comments"`
-	Truncated   bool      `json:"truncated"`
-	CommentsErr error     `json:"comments_err,omitempty"`
+	Issue        Issue     `json:"issue"`
+	Comments     []Comment `json:"comments"`
+	CommentsNext string    `json:"comments_next,omitempty"`
+	CommentsErr  error     `json:"comments_err,omitempty"`
 }
 
 // PullRequest represents a pull request or merge request.
@@ -201,19 +204,6 @@ type IssueFilter struct {
 	Assignee  string   `json:"assignee,omitempty"`
 	Sort      string   `json:"sort,omitempty"`
 	Direction string   `json:"direction,omitempty"`
-	Limit     int      `json:"limit,omitempty"`
-}
-
-// IssueList contains issues returned from a query.
-type IssueList struct {
-	Issues     []Issue `json:"issues"`
-	Incomplete bool    `json:"incomplete"`
-}
-
-// CommentList contains comments returned from an issue.
-type CommentList struct {
-	Comments  []Comment `json:"comments"`
-	Truncated bool      `json:"truncated"`
 }
 
 // CreateIssueRequest specifies parameters for creating an issue.

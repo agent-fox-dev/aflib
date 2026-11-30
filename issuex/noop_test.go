@@ -56,20 +56,20 @@ func TestNoOpClientIssueOperations_TS_01_28(t *testing.T) {
 		t.Errorf("ReadIssue: expected zero-value IssueThread, got %+v", thread)
 	}
 
-	list, err := client.ListIssues(ctx, ref.Repo, issuex.IssueFilter{})
+	list, err := client.ListIssues(ctx, ref.Repo, issuex.IssueFilter{}, issuex.Page{Size: 10})
 	if err != nil {
 		t.Errorf("ListIssues: expected nil error, got %v", err)
 	}
-	if !reflect.DeepEqual(list, issuex.IssueList{}) {
-		t.Errorf("ListIssues: expected zero-value IssueList, got %+v", list)
+	if !reflect.DeepEqual(list, issuex.List[issuex.Issue]{}) {
+		t.Errorf("ListIssues: expected an empty List, got %+v", list)
 	}
 
-	clist, err := client.ListComments(ctx, ref)
+	clist, err := client.ListComments(ctx, ref, issuex.Page{Size: 10})
 	if err != nil {
 		t.Errorf("ListComments: expected nil error, got %v", err)
 	}
-	if !reflect.DeepEqual(clist, issuex.CommentList{}) {
-		t.Errorf("ListComments: expected zero-value CommentList, got %+v", clist)
+	if !reflect.DeepEqual(clist, issuex.List[issuex.Comment]{}) {
+		t.Errorf("ListComments: expected an empty List, got %+v", clist)
 	}
 
 	// Writes

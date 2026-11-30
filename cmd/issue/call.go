@@ -143,12 +143,27 @@ func (c *call) readRepository() *envelope.ErrorInfo {
 	return nil
 }
 
+// maxComments is the most comments a read of a thread writes.
+const maxComments = 500
+
 // readThread is the read of an issue or pull request: the thread, and for a
 // pull request its state and what the read flags ask for.
 func (c *call) readThread(ref issuex.IssueRef) *envelope.ErrorInfo {
 	th, isPR, failure := c.fetchThread(ref)
 	if failure != nil {
 		return failure
+	}
+	// The thread holds the first page of its comments; the rest are read
+	// again from the start, up to maxComments. A failure there is a comment
+	// read that failed, as one in the thread's own read is.
+	truncated := false
+	if th.CommentsErr == nil && th.CommentsNext != "" {
+		comments, more, err := issuex.ReadAllComments(c.ctx, c.client, ref, maxComments)
+		if err != nil {
+			th.Comments, th.CommentsErr = nil, err
+		} else {
+			th.Comments, truncated = comments, more
+		}
 	}
 	ref.IsPullRequest = isPR
 	res := c.result
@@ -160,7 +175,7 @@ func (c *call) readThread(ref issuex.IssueRef) *envelope.ErrorInfo {
 		c.run.warn(envelope.WarnCommentsUnreadable, envelope.SeverityHigh, "read",
 			"the comments of %s could not be read (%v); the result has none", res.Ref, th.CommentsErr)
 	}
-	if th.Truncated {
+	if truncated {
 		res.CommentsTruncated = true
 		c.run.warn(envelope.WarnCommentsTruncated, envelope.SeverityLow, "read",
 			"%s has more comments than the %d read", res.Ref, len(th.Comments))
@@ -232,23 +247,23 @@ func (c *call) fetchThread(ref issuex.IssueRef) (issuex.IssueThread, bool, *enve
 // list is the list form.
 func (c *call) list() *envelope.ErrorInfo {
 	o := c.opts
-	filter := issuex.IssueFilter{State: o.state, Labels: o.labels, Sort: o.sort, Direction: o.direction, Limit: o.limit}
+	filter := issuex.IssueFilter{State: o.state, Labels: o.labels, Sort: o.sort, Direction: o.direction}
 	if len(o.assignees) == 1 {
 		filter.Assignee = o.assignees[0]
 	}
-	list, err := c.client.ListIssues(c.ctx, c.repo, filter)
+	issues, more, err := issuex.ReadAllIssues(c.ctx, c.client, c.repo, filter, o.limit)
 	if err != nil {
 		return c.classify("read", "listing the issues of "+c.repo.String(), err)
 	}
-	c.result.Issues = nonNil(list.Issues)
-	c.result.Incomplete = list.Incomplete
+	c.result.Issues = nonNil(issues)
+	c.result.Incomplete = more
 	state := o.state + " "
 	if o.state == "all" {
 		state = ""
 	}
-	n := len(list.Issues)
+	n := len(issues)
 	c.summary = fmt.Sprintf("issue: %d %s%s in %s", n, state, plural(n, "issue", "issues"), c.repo)
-	if list.Incomplete {
+	if more {
 		c.summary += fmt.Sprintf("; more match than --limit %d", o.limit)
 		c.next = append(c.next, envelope.Next{Tool: tool, Input: c.input,
 			Flags: withValue(c.flagArgs, "limit", strconv.Itoa(o.limit*2)),

@@ -81,7 +81,8 @@ func (c *gitlabClient) CreateIssue(ctx context.Context, repo Repo, req CreateIss
 	return raw.toIssue(), nil
 }
 
-// ReadIssue reads an issue and its comments by issue iid.
+// ReadIssue reads an issue or merge request by iid with the first page of
+// its comments, 100 of them, and the position that continues them.
 func (c *gitlabClient) ReadIssue(ctx context.Context, ref IssueRef) (IssueThread, error) {
 	ref.Repo = ref.Repo.or(c.repo)
 
@@ -96,7 +97,7 @@ func (c *gitlabClient) ReadIssue(ctx context.Context, ref IssueRef) (IssueThread
 
 	issue := raw.toIssue()
 	issue.IsPR = issue.IsPR || ref.IsPullRequest
-	cmts, cErr := c.ListComments(ctx, ref)
+	cmts, cErr := c.ListComments(ctx, ref, Page{Size: maxPageSize})
 	if cErr != nil {
 		return IssueThread{
 			Issue:       issue,
@@ -104,9 +105,9 @@ func (c *gitlabClient) ReadIssue(ctx context.Context, ref IssueRef) (IssueThread
 		}, nil
 	}
 	return IssueThread{
-		Issue:     issue,
-		Comments:  cmts.Comments,
-		Truncated: cmts.Truncated,
+		Issue:        issue,
+		Comments:     cmts.Items,
+		CommentsNext: cmts.Next,
 	}, nil
 }
 
@@ -162,86 +163,52 @@ func (c *gitlabClient) CloseIssue(ctx context.Context, ref IssueRef, comment str
 	return err
 }
 
-// ListIssues lists issues in a repository matching the provided filter criteria.
-func (c *gitlabClient) ListIssues(ctx context.Context, repo Repo, filter IssueFilter) (IssueList, error) {
+// gitlabIssueStates are GitLab's names of the filter's states.
+var gitlabIssueStates = map[string]string{"open": "opened", "closed": "closed", "all": "all"}
+
+// ListIssues reads one page of the project's issues the filter selects, in
+// GitLab's terms: state opened for open, order_by created_at or updated_at,
+// and sort for the direction.
+func (c *gitlabClient) ListIssues(ctx context.Context, repo Repo, filter IssueFilter, page Page) (List[Issue], error) {
 	repo = repo.or(c.repo)
-
-	limit := filter.Limit
-	if limit <= 0 {
-		limit = 100
+	filter, err := checkFilter(filter)
+	if err != nil {
+		return List[Issue]{}, err
 	}
-
-	var glState string
-	switch filter.State {
-	case "open":
-		glState = "opened"
-	case "closed":
-		glState = "closed"
-	case "all":
-		glState = "all"
-	default:
-		glState = "opened"
-	}
-
-	orderBy := "created_at"
-	switch filter.Sort {
-	case "updated":
-		orderBy = "updated_at"
-	case "created":
-		orderBy = "created_at"
-	}
-
-	sortDir := "desc"
-	if filter.Direction != "" {
-		sortDir = filter.Direction
+	pos, err := startPage(issuesScope(repo, filter), page)
+	if err != nil {
+		return List[Issue]{}, err
 	}
 
 	q := make(url.Values)
-	q.Set("state", glState)
-	q.Set("order_by", orderBy)
-	q.Set("sort", sortDir)
-	q.Set("per_page", "100")
+	q.Set("state", gitlabIssueStates[filter.State])
+	q.Set("order_by", filter.Sort+"_at")
+	q.Set("sort", filter.Direction)
 	if len(filter.Labels) > 0 {
 		q.Set("labels", strings.Join(filter.Labels, ","))
 	}
 	if filter.Assignee != "" {
 		q.Set("assignee_username", filter.Assignee)
 	}
-
-	var (
-		collected []Issue
-		page      = 1
-	)
-
-	for {
-		q.Set("page", strconv.Itoa(page))
-		path := fmt.Sprintf("/projects/%s/issues?%s", projectPath(repo), q.Encode())
-		var batch []gitlabIssue
-		resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
-		if err != nil {
-			return IssueList{}, err
-		}
-		if len(batch) == 0 {
-			break
-		}
-
-		for _, item := range batch {
-			if len(collected) >= limit {
-				return IssueList{Issues: collected, Incomplete: true}, nil
-			}
-			collected = append(collected, item.toIssue())
-		}
-		// GitLab leaves X-Next-Page empty on the last page.
-		if resp == nil || resp.Header.Get("X-Next-Page") == "" {
-			break
-		}
-		if len(collected) >= limit {
-			return IssueList{Issues: collected, Incomplete: true}, nil
-		}
-		page++
+	q.Set("per_page", strconv.Itoa(pos.Size))
+	q.Set("page", strconv.Itoa(pos.Page))
+	path := fmt.Sprintf("/projects/%s/issues?%s", projectPath(repo), q.Encode())
+	var batch []gitlabIssue
+	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
+	if err != nil {
+		return List[Issue]{}, err
 	}
+	issues := make([]Issue, 0, len(batch))
+	for _, item := range batch {
+		issues = append(issues, item.toIssue())
+	}
+	return List[Issue]{Items: issues, Next: pos.next(gitlabHasNextPage(resp))}, nil
+}
 
-	return IssueList{Issues: collected}, nil
+// gitlabHasNextPage reports whether GitLab announced a page after resp's:
+// it leaves X-Next-Page empty on the last one.
+func gitlabHasNextPage(resp *http.Response) bool {
+	return resp != nil && resp.Header.Get("X-Next-Page") != ""
 }
 
 // AddComment posts a new note (comment) to an issue.
@@ -283,50 +250,39 @@ func threadKind(ref IssueRef) string {
 	return "issues"
 }
 
-// ListComments retrieves chronological comments on an issue up to 500 total notes, filtering out system notes.
-func (c *gitlabClient) ListComments(ctx context.Context, ref IssueRef) (CommentList, error) {
+// ListComments reads one page of the notes of an issue or merge request,
+// oldest first, and leaves out GitLab's system notes, so a page may hold
+// fewer comments than its size.
+func (c *gitlabClient) ListComments(ctx context.Context, ref IssueRef, page Page) (List[Comment], error) {
 	ref.Repo = ref.Repo.or(c.repo)
-
-	var (
-		all       []Comment
-		truncated bool
-	)
-
-	for page := 1; page <= 5; page++ {
-		path := fmt.Sprintf("/projects/%s/%s/%d/notes?per_page=100&page=%d&sort=asc&order_by=created_at",
-			projectPath(ref.Repo), threadKind(ref), ref.Number, page)
-		var batch []gitlabNote
-		resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
-		if err != nil {
-			return CommentList{}, err
-		}
-		for _, n := range batch {
-			if n.System {
-				continue
-			}
-			htmlURL := n.WebURL
-			if htmlURL == "" {
-				htmlURL = c.noteURL(ref, n.ID)
-			}
-			all = append(all, Comment{
-				Body:      n.Body,
-				User:      User{Login: n.Author.Username},
-				CreatedAt: n.CreatedAt,
-				HTMLURL:   htmlURL,
-			})
-		}
-		if resp == nil || resp.Header.Get("X-Next-Page") == "" {
-			break
-		}
-		if page == 5 {
-			truncated = true
-		}
+	pos, err := startPage(threadScope("comments", ref), page)
+	if err != nil {
+		return List[Comment]{}, err
 	}
-
-	return CommentList{
-		Comments:  all,
-		Truncated: truncated,
-	}, nil
+	path := fmt.Sprintf("/projects/%s/%s/%d/notes?per_page=%d&page=%d&sort=asc&order_by=created_at",
+		projectPath(ref.Repo), threadKind(ref), ref.Number, pos.Size, pos.Page)
+	var batch []gitlabNote
+	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
+	if err != nil {
+		return List[Comment]{}, err
+	}
+	comments := make([]Comment, 0, len(batch))
+	for _, n := range batch {
+		if n.System {
+			continue
+		}
+		htmlURL := n.WebURL
+		if htmlURL == "" {
+			htmlURL = c.noteURL(ref, n.ID)
+		}
+		comments = append(comments, Comment{
+			Body:      n.Body,
+			User:      User{Login: n.Author.Username},
+			CreatedAt: n.CreatedAt,
+			HTMLURL:   htmlURL,
+		})
+	}
+	return List[Comment]{Items: comments, Next: pos.next(gitlabHasNextPage(resp))}, nil
 }
 
 // AddLabels adds one or more labels to an issue.

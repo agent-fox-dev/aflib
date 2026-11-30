@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
+	"net/url"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -146,68 +148,49 @@ func TestGitHub_Issue_Unauthenticated_ErrNoToken_TS_02_8(t *testing.T) {
 	}
 }
 
-type testHeaderRoundTripper struct {
-	rt   http.RoundTripper
-	name string
-	val  string
-}
-
-func (h *testHeaderRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	req.Header.Set(h.name, h.val)
-	return h.rt.RoundTrip(req)
-}
-
-// TestGitHub_Issue_Read_TS_02_9 verifies TS-02-9:
-// ReadIssue fetches issue metadata, sets IsPR, and handles comment retrieval and partial failures.
-// Verifies: 02-REQ-3.3, 02-REQ-3.4
+// TestGitHub_Issue_Read_TS_02_9: ReadIssue returns the issue, a pull request
+// when GitHub says so, with its first page of 100 comments and the position
+// that continues them; a failed comment read still returns the issue, with
+// CommentsErr.
 func TestGitHub_Issue_Read_TS_02_9(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/comments") {
-			if r.Header.Get("X-Fail-Comments") == "1" {
-				w.WriteHeader(http.StatusInternalServerError)
+	ctx := context.Background()
+	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 7}
+	forge := func(failComments int) string {
+		comments := listHandler(ForgeTypeGitHub, datedComments(ForgeTypeGitHub, 150), failComments, &recorder{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/comments") {
+				comments(w, r)
 				return
 			}
-			w.Write([]byte(`[{"body": "first comment", "user": {"login": "bob"}, "html_url": "https://cmt/1"}]`))
-			return
-		}
-		w.Write([]byte(`{
-			"number": 42,
-			"title": "PR issue",
-			"pull_request": {"url": "https://api.github.com/repos/o/r/pulls/42"}
-		}`))
-	}))
-	defer srv.Close()
+			_, _ = w.Write([]byte(`{"number": 7, "title": "PR issue", "pull_request": {"url": "https://api.github.com/repos/o/r/pulls/7"}}`))
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
 
-	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
-	thread, err := c.ReadIssue(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 42})
+	c := newTestGitHubClient(Config{APIURL: forge(0), Token: "tok"})
+	thread, err := c.ReadIssue(ctx, ref)
 	if err != nil {
 		t.Fatalf("unexpected error on ReadIssue: %v", err)
 	}
-	if !thread.Issue.IsPR {
-		t.Errorf("expected IsPR true, got false")
+	if !thread.Issue.IsPR || thread.Issue.Number != 7 {
+		t.Errorf("issue %+v, want number 7, a pull request", thread.Issue)
 	}
-	if len(thread.Comments) != 1 {
-		t.Fatalf("expected 1 comment, got %d", len(thread.Comments))
+	if len(thread.Comments) != 100 || thread.CommentsNext == "" {
+		t.Fatalf("got %d comments and next %q, want the first 100 and a position", len(thread.Comments), thread.CommentsNext)
 	}
-	if thread.Comments[0].Body != "first comment" {
-		t.Errorf("expected comment body 'first comment', got %s", thread.Comments[0].Body)
+	rest, err := c.ListComments(ctx, ref, Page{Size: 100, Position: thread.CommentsNext})
+	if err != nil || len(rest.Items) != 50 || rest.Next != "" {
+		t.Fatalf("continuing gave %d comments, next %q, err %v; want the last 50", len(rest.Items), rest.Next, err)
 	}
+	inCreationOrder(t, append(thread.Comments, rest.Items...))
 
-	// Test partial comment failure resilience
-	cFail := newTestGitHubClient(Config{
-		APIURL:    srv.URL,
-		Token:     "tok",
-		Transport: &testHeaderRoundTripper{rt: http.DefaultTransport, name: "X-Fail-Comments", val: "1"},
-	})
-	threadFail, errFail := cFail.ReadIssue(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 42})
+	threadFail, errFail := newTestGitHubClient(Config{APIURL: forge(1), Token: "tok"}).ReadIssue(ctx, ref)
 	if errFail != nil {
 		t.Fatalf("expected nil error on ReadIssue with comment failure, got: %v", errFail)
 	}
-	if threadFail.Issue.Number != 42 {
-		t.Errorf("expected issue number 42, got %d", threadFail.Issue.Number)
-	}
-	if threadFail.CommentsErr == nil {
-		t.Errorf("expected non-nil CommentsErr, got nil")
+	if threadFail.Issue.Number != 7 || threadFail.CommentsErr == nil {
+		t.Errorf("issue %d, CommentsErr %v; want issue 7 and the comment read's failure", threadFail.Issue.Number, threadFail.CommentsErr)
 	}
 }
 
@@ -287,73 +270,54 @@ func TestGitHub_Issue_UpdateAndClose_TS_02_11(t *testing.T) {
 	}
 }
 
-// TestGitHub_Issue_List_TS_02_12 verifies TS-02-12:
-// ListIssues paginates issue results, applies query filters, excludes pull requests, and flags incomplete results.
-// Verifies: 02-REQ-3.8
+// TestGitHub_Issue_List_TS_02_12: ListIssues asks GitHub for one page of the
+// filter's issues, an empty filter's defaults filled in, and leaves out the
+// pull requests the issue list holds.
 func TestGitHub_Issue_List_TS_02_12(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		if q.Get("state") != "open" {
-			t.Errorf("expected state open, got %s", q.Get("state"))
+	ctx := context.Background()
+	repo := Repo{Owner: "o", Name: "r"}
+	t.Run("pull requests left out", func(t *testing.T) {
+		items := []string{fmt.Sprintf(ghIssueJSON, 1), fmt.Sprintf(ghPullJSON, 2), fmt.Sprintf(ghIssueJSON, 3)}
+		srv, _ := listServer(t, ForgeTypeGitHub, items, 0)
+		c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+		first, err := c.ListIssues(ctx, repo, IssueFilter{}, Page{Size: 2})
+		if err != nil || len(first.Items) != 1 || first.Items[0].Number != 1 || first.Items[0].IsPR || first.Next == "" {
+			t.Fatalf("first page %+v, err %v; want issue 1 and a next position", first, err)
 		}
-		if q.Get("labels") != "bug,p1" {
-			t.Errorf("expected labels bug,p1, got %s", q.Get("labels"))
+		second, err := c.ListIssues(ctx, repo, IssueFilter{}, Page{Size: 2, Position: first.Next})
+		if err != nil || len(second.Items) != 1 || second.Items[0].Number != 3 || second.Next != "" {
+			t.Errorf("second page %+v, err %v; want issue 3 and no next position", second, err)
 		}
-		if q.Get("assignee") != "alice" {
-			t.Errorf("expected assignee alice, got %s", q.Get("assignee"))
-		}
-		if q.Get("sort") != "updated" {
-			t.Errorf("expected sort updated, got %s", q.Get("sort"))
-		}
-		if q.Get("direction") != "desc" {
-			t.Errorf("expected direction desc, got %s", q.Get("direction"))
-		}
-		w.Write([]byte(`[
-			{"number": 1, "title": "Genuine issue 1"},
-			{"number": 2, "title": "Pull Request 2", "pull_request": {}},
-			{"number": 3, "title": "Genuine issue 3"}
-		]`))
-	}))
-	defer srv.Close()
-
-	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
-	list, err := c.ListIssues(context.Background(), Repo{Owner: "o", Name: "r"}, IssueFilter{
-		State: "open", Labels: []string{"bug", "p1"}, Assignee: "alice", Sort: "updated", Direction: "desc", Limit: 2,
 	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	cases := []struct {
+		name   string
+		filter IssueFilter
+		want   url.Values
+	}{
+		{"an empty filter", IssueFilter{}, url.Values{"state": {"open"}, "sort": {"created"}, "direction": {"desc"}}},
+		{"every field", IssueFilter{State: "all", Sort: "updated", Direction: "asc", Labels: []string{"bug", "p1"}, Assignee: "ada"},
+			url.Values{"state": {"all"}, "sort": {"updated"}, "direction": {"asc"}, "labels": {"bug,p1"}, "assignee": {"ada"}}},
+		{"closed", IssueFilter{State: "closed"}, url.Values{"state": {"closed"}, "sort": {"created"}, "direction": {"desc"}}},
 	}
-	if len(list.Issues) != 2 {
-		t.Fatalf("expected 2 issues, got %d", len(list.Issues))
-	}
-	if list.Issues[0].Number != 1 {
-		t.Errorf("expected issue 1, got %d", list.Issues[0].Number)
-	}
-	if list.Issues[1].Number != 3 {
-		t.Errorf("expected issue 3, got %d", list.Issues[1].Number)
-	}
-	if list.Incomplete {
-		t.Errorf("expected Incomplete false, got true")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, rec := listServer(t, ForgeTypeGitHub, nil, 0)
+			_, err := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"}).ListIssues(ctx, repo, tc.filter, Page{Size: 10})
+			tc.want.Set("per_page", "10")
+			tc.want.Set("page", "1")
+			reqs := rec.all()
+			if err != nil || len(reqs) != 1 || !reflect.DeepEqual(reqs[0].Query, tc.want) {
+				t.Errorf("the forge saw %+v (err %v), want one request with the query %v", reqs, err, tc.want)
+			}
+		})
 	}
 }
 
-// TestGitHub_Comment_Operations_TS_02_13 verifies TS-02-13:
-// AddComment posts comment and returns URL, and ListComments paginates up to 500 cap with truncation flag.
-// Verifies: 02-REQ-4.1, 02-REQ-4.2
+// TestGitHub_Comment_Operations_TS_02_13: AddComment posts a comment and
+// returns its URL, and ListComments reads the comments a page at a time,
+// oldest first.
 func TestGitHub_Comment_Operations_TS_02_13(t *testing.T) {
-	makeCommentPageJSON := func(n int) []byte {
-		var items []map[string]any
-		for i := 0; i < n; i++ {
-			items = append(items, map[string]any{
-				"id":   i + 1,
-				"body": fmt.Sprintf("comment %d", i+1),
-				"user": map[string]any{"login": "user"},
-			})
-		}
-		b, _ := json.Marshal(items)
-		return b
-	}
-
+	comments := listHandler(ForgeTypeGitHub, datedComments(ForgeTypeGitHub, 150), 0, &recorder{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
 			var body map[string]string
@@ -362,21 +326,18 @@ func TestGitHub_Comment_Operations_TS_02_13(t *testing.T) {
 				t.Errorf("expected body 'test comment', got %s", body["body"])
 			}
 			w.WriteHeader(http.StatusCreated)
-			w.Write([]byte(`{"html_url": "https://github.com/o/r/issues/1#issuecomment-1"}`))
+			_, _ = w.Write([]byte(`{"html_url": "https://github.com/o/r/issues/1#issuecomment-1"}`))
 			return
 		}
-		// More than 500 comments exist: every page is full and GitHub
-		// announces the next one.
-		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-		githubNext(w, r, page+1)
-		w.Write(makeCommentPageJSON(100))
+		comments(w, r)
 	}))
 	defer srv.Close()
 
 	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+	ctx := context.Background()
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 1}
 
-	url, err := c.AddComment(context.Background(), ref, "test comment")
+	url, err := c.AddComment(ctx, ref, "test comment")
 	if err != nil {
 		t.Fatalf("unexpected error on AddComment: %v", err)
 	}
@@ -384,16 +345,19 @@ func TestGitHub_Comment_Operations_TS_02_13(t *testing.T) {
 		t.Errorf("expected html_url 'https://github.com/o/r/issues/1#issuecomment-1', got %s", url)
 	}
 
-	cmts, errList := c.ListComments(context.Background(), ref)
-	if errList != nil {
-		t.Fatalf("unexpected error on ListComments: %v", errList)
+	first, err := c.ListComments(ctx, ref, Page{Size: 100})
+	if err != nil || len(first.Items) != 100 || first.Next == "" {
+		t.Fatalf("first page: %d comments, next %q, err %v; want 100 and a position", len(first.Items), first.Next, err)
 	}
-	if len(cmts.Comments) != 500 {
-		t.Errorf("expected 500 comments, got %d", len(cmts.Comments))
+	rest, err := c.ListComments(ctx, ref, Page{Size: 100, Position: first.Next})
+	if err != nil || len(rest.Items) != 50 || rest.Next != "" {
+		t.Fatalf("second page: %d comments, next %q, err %v; want the last 50", len(rest.Items), rest.Next, err)
 	}
-	if !cmts.Truncated {
-		t.Errorf("expected Truncated true, got false")
+	all := append(first.Items, rest.Items...)
+	if !slices.Equal(commentNumbers(all), upTo(150)) {
+		t.Errorf("comments %v, want 1 to 150", commentNumbers(all))
 	}
+	inCreationOrder(t, all)
 }
 
 // TestGitHub_Label_Add_TS_02_14 verifies TS-02-14:

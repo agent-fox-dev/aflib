@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,6 +49,23 @@ func TestGitLabReadMergeRequest(t *testing.T) {
 	}
 	if res.PullRequest == nil || res.PullRequest.HeadBranch != "speed" || res.Issue.State != "open" || len(res.Comments) != 1 {
 		t.Errorf("pull request %+v issue %+v comments %v", res.PullRequest, res.Issue, res.Comments)
+	}
+
+	for _, tc := range []struct {
+		notes, want int
+		truncated   bool
+	}{{120, 120, false}, {501, 500, true}} {
+		t.Run(fmt.Sprintf("%d notes", tc.notes), func(t *testing.T) {
+			f := newFakeForge(t)
+			gitlabEnv(t, f, "tok")
+			f.on("GET", glProject+"/merge_requests/5", 200, glMR(5, "opened"))
+			notes := make([]any, tc.notes)
+			for i := range notes {
+				notes[i] = map[string]any{"id": i + 1, "body": fmt.Sprintf("comment %d", i+1), "author": map[string]any{"username": "carol"}}
+			}
+			f.onFunc("GET", glProject+"/merge_requests/5/notes", paged(true, notes))
+			checkCommentsRead(t, runIssue(t, "", "g/s/p!5"), tc.want, tc.truncated)
+		})
 	}
 }
 
@@ -130,4 +148,6 @@ func TestGitLabList(t *testing.T) {
 	if got := []int{o.env.Result.Issues[0].Number, o.env.Result.Issues[1].Number}; !slices.Equal(got, []int{2, 1}) {
 		t.Errorf("issues %v", got)
 	}
+
+	checkListLimits(t, gitlabEnv, glProject+"/issues", []any{glIssue(3, "opened"), glIssue(2, "opened"), glIssue(1, "opened")}, "g/s/p")
 }

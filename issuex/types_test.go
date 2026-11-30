@@ -92,8 +92,8 @@ func TestDomainModelsInstantiation_TS_01_5(t *testing.T) {
 		t.Errorf("Issue instantiation mismatch: %+v", iss)
 	}
 
-	thread := issuex.IssueThread{Issue: iss, Comments: []issuex.Comment{{Body: "cmt"}}, Truncated: false, CommentsErr: nil}
-	if len(thread.Comments) != 1 || thread.Comments[0].Body != "cmt" || thread.Truncated || thread.CommentsErr != nil {
+	thread := issuex.IssueThread{Issue: iss, Comments: []issuex.Comment{{Body: "cmt"}}, CommentsNext: "", CommentsErr: nil}
+	if len(thread.Comments) != 1 || thread.Comments[0].Body != "cmt" || thread.CommentsNext != "" || thread.CommentsErr != nil {
 		t.Errorf("IssueThread instantiation mismatch: %+v", thread)
 	}
 
@@ -131,19 +131,14 @@ func TestConfigurationAndRequestModels_TS_01_6(t *testing.T) {
 		t.Errorf("Label instantiation mismatch: %+v", lbl)
 	}
 
-	filt := issuex.IssueFilter{State: "open", Limit: 100}
-	if filt.State != "open" || filt.Limit != 100 {
+	filt := issuex.IssueFilter{State: "open"}
+	if filt.State != "open" {
 		t.Errorf("IssueFilter instantiation mismatch: %+v", filt)
 	}
 
-	list := issuex.IssueList{Issues: []issuex.Issue{{Number: 1}}, Incomplete: false}
-	if len(list.Issues) != 1 || list.Issues[0].Number != 1 || list.Incomplete {
-		t.Errorf("IssueList instantiation mismatch: %+v", list)
-	}
-
-	clist := issuex.CommentList{Comments: []issuex.Comment{{Body: "ok"}}, Truncated: false}
-	if len(clist.Comments) != 1 || clist.Comments[0].Body != "ok" || clist.Truncated {
-		t.Errorf("CommentList instantiation mismatch: %+v", clist)
+	list := issuex.List[issuex.Issue]{Items: []issuex.Issue{{Number: 1}}, Next: ""}
+	if len(list.Items) != 1 || list.Items[0].Number != 1 || list.Next != "" {
+		t.Errorf("List instantiation mismatch: %+v", list)
 	}
 
 	req := issuex.CreateIssueRequest{Title: "T", Body: "B", Labels: []string{"bug"}}

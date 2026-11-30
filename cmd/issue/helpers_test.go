@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -28,10 +30,12 @@ type request struct {
 
 func (r request) String() string { return r.Method + " " + r.Path }
 
-// reply is what a route answers: a status and a JSON body.
+// reply is what a route answers: a status, a JSON body and, beside the
+// content type, any headers.
 type reply struct {
 	status int
 	body   any
+	header http.Header
 }
 
 // fakeForge is an httptest stand-in for a forge's API. Routes are keyed by
@@ -60,6 +64,9 @@ func newFakeForge(t *testing.T) *fakeForge {
 		if h != nil {
 			rep = h(req)
 		}
+		for k, v := range rep.header {
+			w.Header()[k] = v
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(rep.status)
 		if rep.body != nil {
@@ -74,7 +81,7 @@ func newFakeForge(t *testing.T) *fakeForge {
 func (f *fakeForge) on(method, path string, status int, body any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.routes[method+" "+path] = func(request) reply { return reply{status, body} }
+	f.routes[method+" "+path] = func(request) reply { return reply{status: status, body: body} }
 }
 
 // onFunc answers method path with what h returns.
@@ -82,6 +89,34 @@ func (f *fakeForge) onFunc(method, path string, h func(request) reply) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.routes[method+" "+path] = h
+}
+
+// paged answers a list route with items, a page at a time as the forge pages
+// it: the page and per_page of the query, and while items remain, GitHub's
+// rel="next" Link or GitLab's X-Next-Page.
+func paged(gitlab bool, items []any) func(request) reply {
+	return func(r request) reply {
+		q, _ := url.ParseQuery(r.Query)
+		page, err := strconv.Atoi(q.Get("page"))
+		if err != nil || page < 1 {
+			page = 1
+		}
+		size, err := strconv.Atoi(q.Get("per_page"))
+		if err != nil || size < 1 {
+			size = 20
+		}
+		start := min((page-1)*size, len(items))
+		end := min(start+size, len(items))
+		h := http.Header{}
+		if end < len(items) {
+			if gitlab {
+				h.Set("X-Next-Page", strconv.Itoa(page+1))
+			} else {
+				h.Set("Link", fmt.Sprintf(`<%s?page=%d>; rel="next"`, r.Path, page+1))
+			}
+		}
+		return reply{status: http.StatusOK, body: items[start:end], header: h}
+	}
 }
 
 // requests returns what the forge received, as "METHOD path" strings.

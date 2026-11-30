@@ -55,9 +55,9 @@ func (c *NoOpClient) CloseIssue(ctx context.Context, ref IssueRef, comment strin
 	return nil
 }
 
-// ListIssues returns a zero-value IssueList and nil.
-func (c *NoOpClient) ListIssues(ctx context.Context, repo Repo, filter IssueFilter) (IssueList, error) {
-	return IssueList{}, nil
+// ListIssues returns an empty List and nil.
+func (c *NoOpClient) ListIssues(ctx context.Context, repo Repo, filter IssueFilter, page Page) (List[Issue], error) {
+	return List[Issue]{}, nil
 }
 
 // AddComment performs no remote operation and returns an empty ID and nil.
@@ -65,9 +65,9 @@ func (c *NoOpClient) AddComment(ctx context.Context, ref IssueRef, body string) 
 	return "", nil
 }
 
-// ListComments returns a zero-value CommentList and nil.
-func (c *NoOpClient) ListComments(ctx context.Context, ref IssueRef) (CommentList, error) {
-	return CommentList{}, nil
+// ListComments returns an empty List and nil.
+func (c *NoOpClient) ListComments(ctx context.Context, ref IssueRef, page Page) (List[Comment], error) {
+	return List[Comment]{}, nil
 }
 
 // AddLabels performs no remote operation and returns nil.

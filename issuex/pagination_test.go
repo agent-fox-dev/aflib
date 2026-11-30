@@ -2,37 +2,57 @@ package issuex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
-// pagedServer serves pages (JSON arrays) in order, one per ?page=N, and
-// answers an unknown page with []. announceNext is called for every response
-// with the next page number when one exists, and is where a test says how its
-// forge signals "there is another page": GitHub's Link header, GitLab's
-// X-Next-Page. A server whose last page is exactly full signals nothing.
-func pagedServer(t *testing.T, pages []string, announceNext func(w http.ResponseWriter, r *http.Request, next int)) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// listHandler answers every request with a page of items the way forge pages
+// a list: the page and per_page of the query, a next-page header while items
+// remain, and 500 for the page failAt. It records every request in rec.
+func listHandler(forge ForgeType, items []string, failAt int, rec *recorder) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		rec.record(request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query()})
 		page, err := strconv.Atoi(r.URL.Query().Get("page"))
 		if err != nil || page < 1 {
 			page = 1
 		}
-		if page < len(pages) {
-			announceNext(w, r, page+1)
+		size, err := strconv.Atoi(r.URL.Query().Get("per_page"))
+		if err != nil || size < 1 {
+			size = 20
 		}
-		if page > len(pages) {
-			_, _ = w.Write([]byte(`[]`))
+		w.Header().Set("Content-Type", "application/json")
+		if page == failAt {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message": "the list is unavailable"}`))
 			return
 		}
-		_, _ = w.Write([]byte(pages[page-1]))
-	}))
+		start := min((page-1)*size, len(items))
+		end := min(start+size, len(items))
+		if end < len(items) {
+			if forge == ForgeTypeGitLab {
+				gitlabNext(w, r, page+1)
+			} else {
+				githubNext(w, r, page+1)
+			}
+		}
+		_, _ = w.Write([]byte("[" + strings.Join(items[start:end], ",") + "]"))
+	}
+}
+
+// listServer is a forge holding items, served by listHandler.
+func listServer(t *testing.T, forge ForgeType, items []string, failAt int) (*httptest.Server, *recorder) {
+	t.Helper()
+	rec := &recorder{}
+	srv := httptest.NewServer(listHandler(forge, items, failAt, rec))
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, rec
 }
 
 func githubNext(w http.ResponseWriter, r *http.Request, next int) {
@@ -43,138 +63,353 @@ func gitlabNext(w http.ResponseWriter, _ *http.Request, next int) {
 	w.Header().Set("X-Next-Page", strconv.Itoa(next))
 }
 
-// jsonItems renders n objects of the form format, which takes the object's
-// running number, numbered from first.
-func jsonItems(first, n int, format string) string {
+// jsonItems is n objects of the form format, which takes the object's running
+// number, numbered from first.
+func jsonItems(first, n int, format string) []string {
 	items := make([]string, n)
 	for i := range items {
 		items[i] = fmt.Sprintf(format, first+i)
 	}
-	return "[" + strings.Join(items, ",") + "]"
+	return items
 }
 
 const (
-	ghIssueJSON   = `{"number": %d, "title": "issue"}`
-	ghPullJSON    = `{"number": %d, "title": "pull", "pull_request": {}}`
-	ghCommentJSON = `{"body": "comment %d"}`
-	glIssueJSON   = `{"iid": %d, "title": "issue", "state": "opened"}`
+	ghIssueJSON = `{"number": %d, "title": "issue"}`
+	ghPullJSON  = `{"number": %d, "title": "pull", "pull_request": {}}`
+	glIssueJSON = `{"iid": %d, "title": "issue", "state": "opened"}`
 )
 
-func glNotes(first, n int) string {
+// datedComments is n comments as the forge writes them, numbered from 1 and
+// created a minute apart; on GitLab the notes at the indexes system are
+// system notes.
+func datedComments(forge ForgeType, n int, system ...int) []string {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	items := make([]string, n)
 	for i := range items {
-		items[i] = fmt.Sprintf(`{"id": %d, "body": "note", "system": false}`, first+i)
-	}
-	return "[" + strings.Join(items, ",") + "]"
-}
-
-// TestListIssues_IncompleteMeansMoreRemain verifies 02-REQ-3.8 and 03-REQ-3.8:
-// Incomplete is set when results reach the limit while further issues remain,
-// not when the last page happens to hold exactly a page of them.
-func TestListIssues_IncompleteMeansMoreRemain(t *testing.T) {
-	cases := []struct {
-		name           string
-		forge          string
-		pages          []string
-		limit          int
-		wantIssues     int
-		wantIncomplete bool
-	}{
-		{"github: last page exactly the limit", "github", []string{jsonItems(1, 100, ghIssueJSON)}, 100, 100, false},
-		{"github: limit reached, a further page has an issue", "github", []string{jsonItems(1, 100, ghIssueJSON), jsonItems(101, 1, ghIssueJSON)}, 100, 100, true},
-		{"github: limit reached, further pages hold only pull requests", "github", []string{jsonItems(1, 100, ghIssueJSON), jsonItems(101, 3, ghPullJSON)}, 100, 100, false},
-		{"github: limit reached mid page", "github", []string{jsonItems(1, 100, ghIssueJSON)}, 50, 50, true},
-		{"github: under the limit across pages", "github", []string{jsonItems(1, 100, ghIssueJSON), jsonItems(101, 20, ghIssueJSON)}, 500, 120, false},
-		{"gitlab: last page exactly the limit", "gitlab", []string{jsonItems(1, 100, glIssueJSON)}, 100, 100, false},
-		{"gitlab: limit reached, a further page exists", "gitlab", []string{jsonItems(1, 100, glIssueJSON), jsonItems(101, 1, glIssueJSON)}, 100, 100, true},
-		{"gitlab: limit reached mid page", "gitlab", []string{jsonItems(1, 100, glIssueJSON)}, 50, 50, true},
-		{"gitlab: under the limit across pages", "gitlab", []string{jsonItems(1, 100, glIssueJSON), jsonItems(101, 20, glIssueJSON)}, 500, 120, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var (
-				list IssueList
-				err  error
-			)
-			repo := Repo{Owner: "org", Name: "repo"}
-			filter := IssueFilter{Limit: tc.limit}
-			if tc.forge == "github" {
-				srv := pagedServer(t, tc.pages, githubNext)
-				list, err = newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"}).ListIssues(context.Background(), repo, filter)
-			} else {
-				srv := pagedServer(t, tc.pages, gitlabNext)
-				c, cErr := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL, Token: "tok"})
-				if cErr != nil {
-					t.Fatalf("New failed: %v", cErr)
-				}
-				list, err = c.ListIssues(context.Background(), repo, filter)
-			}
-			if err != nil {
-				t.Fatalf("ListIssues failed: %v", err)
-			}
-			if len(list.Issues) != tc.wantIssues {
-				t.Errorf("got %d issues, want %d", len(list.Issues), tc.wantIssues)
-			}
-			if list.Incomplete != tc.wantIncomplete {
-				t.Errorf("Incomplete = %v, want %v", list.Incomplete, tc.wantIncomplete)
-			}
-		})
-	}
-}
-
-// TestListComments_TruncatedMeansMoreRemain verifies 02-REQ-4.2 and 03-REQ-4.2:
-// Truncated is set when the 500-comment cap is hit and further comments exist
-// on the server, not when the 500th comment is the last one.
-func TestListComments_TruncatedMeansMoreRemain(t *testing.T) {
-	five := func(format string) []string {
-		pages := make([]string, 5)
-		for i := range pages {
-			pages[i] = jsonItems(i*100+1, 100, format)
+		at := start.Add(time.Duration(i) * time.Minute).Format(time.RFC3339)
+		if forge == ForgeTypeGitLab {
+			items[i] = fmt.Sprintf(`{"id": %d, "body": "comment %d", "system": %t, "created_at": %q}`, i+1, i+1, slices.Contains(system, i), at)
+		} else {
+			items[i] = fmt.Sprintf(`{"id": %d, "body": "comment %d", "created_at": %q}`, i+1, i+1, at)
 		}
-		return pages
 	}
+	return items
+}
+
+// inCreationOrder fails the test unless the comments were created one after
+// the other.
+func inCreationOrder(t *testing.T, comments []Comment) {
+	t.Helper()
+	for i := 1; i < len(comments); i++ {
+		if !comments[i].CreatedAt.After(comments[i-1].CreatedAt) {
+			t.Errorf("comment %d was created at %v, not after %v", i, comments[i].CreatedAt, comments[i-1].CreatedAt)
+			return
+		}
+	}
+}
+
+func issueNumbers(issues []Issue) []int {
+	out := make([]int, len(issues))
+	for i, is := range issues {
+		out[i] = is.Number
+	}
+	return out
+}
+
+// commentNumbers is the running numbers datedComments gave the comments.
+func commentNumbers(comments []Comment) []int {
+	out := make([]int, len(comments))
+	for i, c := range comments {
+		out[i], _ = strconv.Atoi(strings.TrimPrefix(c.Body, "comment "))
+	}
+	return out
+}
+
+// upTo is 1 to n.
+func upTo(n int) []int {
+	out := make([]int, n)
+	for i := range out {
+		out[i] = i + 1
+	}
+	return out
+}
+
+func forgeClient(t *testing.T, forge ForgeType, apiURL string) Client {
+	t.Helper()
+	c, err := New(Config{Forge: forge, APIURL: apiURL, Token: "tok"})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	return c
+}
+
+var (
+	listRepo = Repo{Owner: "o", Name: "r"}
+	listRef  = IssueRef{Repo: listRepo, Number: 1}
+)
+
+// pagedRead is one of the paged reads on one forge: the list it reads, one
+// page of it, and its read-all form, each giving the items' running numbers.
+type pagedRead struct {
+	name  string
+	forge ForgeType
+	items func(n int) []string
+	page  func(c Client, p Page) ([]int, string, error)
+	all   func(c Client, max int) ([]int, bool, error)
+}
+
+func pagedReads() []pagedRead {
+	ctx := context.Background()
+	issues := func(c Client, p Page) ([]int, string, error) {
+		l, err := c.ListIssues(ctx, listRepo, IssueFilter{}, p)
+		return issueNumbers(l.Items), l.Next, err
+	}
+	allIssues := func(c Client, max int) ([]int, bool, error) {
+		items, more, err := ReadAllIssues(ctx, c, listRepo, IssueFilter{}, max)
+		return issueNumbers(items), more, err
+	}
+	comments := func(c Client, p Page) ([]int, string, error) {
+		l, err := c.ListComments(ctx, listRef, p)
+		return commentNumbers(l.Items), l.Next, err
+	}
+	allComments := func(c Client, max int) ([]int, bool, error) {
+		items, more, err := ReadAllComments(ctx, c, listRef, max)
+		return commentNumbers(items), more, err
+	}
+	formatted := func(format string) func(int) []string {
+		return func(n int) []string { return jsonItems(1, n, format) }
+	}
+	dated := func(forge ForgeType) func(int) []string {
+		return func(n int) []string { return datedComments(forge, n) }
+	}
+	return []pagedRead{
+		{"github issues", ForgeTypeGitHub, formatted(ghIssueJSON), issues, allIssues},
+		{"github comments", ForgeTypeGitHub, dated(ForgeTypeGitHub), comments, allComments},
+		{"gitlab issues", ForgeTypeGitLab, formatted(glIssueJSON), issues, allIssues},
+		{"gitlab comments", ForgeTypeGitLab, dated(ForgeTypeGitLab), comments, allComments},
+	}
+}
+
+func TestPagedReads_FirstPage(t *testing.T) {
 	cases := []struct {
-		name          string
-		forge         string
-		pages         []string
-		wantComments  int
-		wantTruncated bool
-	}{
-		{"github: exactly 500 comments", "github", five(ghCommentJSON), 500, false},
-		{"github: more than 500 comments", "github", append(five(ghCommentJSON), jsonItems(501, 1, ghCommentJSON)), 500, true},
-		{"github: under the cap across pages", "github", []string{jsonItems(1, 100, ghCommentJSON), jsonItems(101, 30, ghCommentJSON)}, 130, false},
-		{"gitlab: exactly 500 notes", "gitlab", []string{glNotes(1, 100), glNotes(101, 100), glNotes(201, 100), glNotes(301, 100), glNotes(401, 100)}, 500, false},
-		{"gitlab: more than 500 notes", "gitlab", []string{glNotes(1, 100), glNotes(101, 100), glNotes(201, 100), glNotes(301, 100), glNotes(401, 100), glNotes(501, 1)}, 500, true},
-		{"gitlab: under the cap across pages", "gitlab", []string{glNotes(1, 100), glNotes(101, 30)}, 130, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var (
-				list CommentList
-				err  error
-			)
-			ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 1}
-			if tc.forge == "github" {
-				srv := pagedServer(t, tc.pages, githubNext)
-				list, err = newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"}).ListComments(context.Background(), ref)
-			} else {
-				srv := pagedServer(t, tc.pages, gitlabNext)
-				c, cErr := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL, Token: "tok"})
-				if cErr != nil {
-					t.Fatalf("New failed: %v", cErr)
+		size, items int
+		next        bool
+	}{{2, 2, true}, {5, 5, false}, {100, 5, false}}
+	for _, read := range pagedReads() {
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("%s, size %d", read.name, tc.size), func(t *testing.T) {
+				srv, rec := listServer(t, read.forge, read.items(5), 0)
+				got, next, err := read.page(forgeClient(t, read.forge, srv.URL), Page{Size: tc.size})
+				if err != nil {
+					t.Fatalf("read failed: %v", err)
 				}
-				list, err = c.ListComments(context.Background(), ref)
+				if !slices.Equal(got, upTo(tc.items)) || (next != "") != tc.next {
+					t.Errorf("items %v next %q, want %v and a next position %v", got, next, upTo(tc.items), tc.next)
+				}
+				reqs := rec.all()
+				if len(reqs) != 1 || reqs[0].Query.Get("per_page") != strconv.Itoa(tc.size) {
+					t.Errorf("the forge saw %+v, want one request with per_page=%d", reqs, tc.size)
+				}
+			})
+		}
+	}
+}
+
+func TestPagedReads_FollowingPositionsReadsEachItemOnce(t *testing.T) {
+	for _, read := range pagedReads() {
+		t.Run(read.name, func(t *testing.T) {
+			srv, rec := listServer(t, read.forge, read.items(5), 0)
+			c := forgeClient(t, read.forge, srv.URL)
+			var all []int
+			p := Page{Size: 2}
+			for {
+				got, next, err := read.page(c, p)
+				if err != nil {
+					t.Fatalf("read failed: %v", err)
+				}
+				all = append(all, got...)
+				if next == "" {
+					break
+				}
+				if len(rec.all()) > 5 {
+					t.Fatalf("the positions do not end; read %v", all)
+				}
+				p.Position = next
 			}
-			if err != nil {
-				t.Fatalf("ListComments failed: %v", err)
-			}
-			if len(list.Comments) != tc.wantComments {
-				t.Errorf("got %d comments, want %d", len(list.Comments), tc.wantComments)
-			}
-			if list.Truncated != tc.wantTruncated {
-				t.Errorf("Truncated = %v, want %v", list.Truncated, tc.wantTruncated)
+			if !slices.Equal(all, upTo(5)) || len(rec.all()) != 3 {
+				t.Errorf("read %v in %d requests, want %v in 3", all, len(rec.all()), upTo(5))
 			}
 		})
+	}
+}
+
+func TestPagedReads_RefuseASizeOutsideOneTo100(t *testing.T) {
+	for _, read := range pagedReads() {
+		for _, size := range []int{0, -1, 101, 1, 100} {
+			t.Run(fmt.Sprintf("%s, size %d", read.name, size), func(t *testing.T) {
+				srv, rec := listServer(t, read.forge, read.items(5), 0)
+				got, next, err := read.page(forgeClient(t, read.forge, srv.URL), Page{Size: size})
+				if size == 1 || size == 100 {
+					if err != nil {
+						t.Errorf("size %d refused: %v", size, err)
+					}
+					return
+				}
+				if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), fmt.Sprintf("size %d", size)) {
+					t.Errorf("err = %v, want ErrInvalidRequest naming the size", err)
+				}
+				if len(got) != 0 || next != "" || len(rec.all()) != 0 {
+					t.Errorf("items %v next %q and %d requests, want nothing", got, next, len(rec.all()))
+				}
+			})
+		}
+	}
+}
+
+func TestPagedReads_RefuseAPositionOfAnotherList(t *testing.T) {
+	// One object that reads as an issue and as a comment on both forges.
+	const item = `{"number": %[1]d, "iid": %[1]d, "id": %[1]d, "body": "comment %[1]d"}`
+	for _, forge := range []ForgeType{ForgeTypeGitHub, ForgeTypeGitLab} {
+		t.Run(string(forge), func(t *testing.T) {
+			srv, rec := listServer(t, forge, jsonItems(1, 5, item), 0)
+			c := forgeClient(t, forge, srv.URL)
+			ctx := context.Background()
+			open := IssueFilter{State: "open"}
+			issues, err := c.ListIssues(ctx, listRepo, open, Page{Size: 2})
+			if err != nil || issues.Next == "" {
+				t.Fatalf("ListIssues = %+v, %v; want a next position", issues, err)
+			}
+			comments, err := c.ListComments(ctx, listRef, Page{Size: 2})
+			if err != nil || comments.Next == "" {
+				t.Fatalf("ListComments = %+v, %v; want a next position", comments, err)
+			}
+			p, cp := issues.Next, comments.Next
+			edited := p[:len(p)-1] + "A"
+			if strings.HasSuffix(p, "A") {
+				edited = p[:len(p)-1] + "B"
+			}
+			listIssues := func(repo Repo, f IssueFilter, page Page) func() error {
+				return func() error { _, err := c.ListIssues(ctx, repo, f, page); return err }
+			}
+			listComments := func(ref IssueRef, page Page) func() error {
+				return func() error { _, err := c.ListComments(ctx, ref, page); return err }
+			}
+			misuses := []struct {
+				name string
+				read func() error
+			}{
+				{"an issue list's position for comments", listComments(listRef, Page{Size: 2, Position: p})},
+				{"another repository", listIssues(Repo{Owner: "o", Name: "other"}, open, Page{Size: 2, Position: p})},
+				{"another state", listIssues(listRepo, IssueFilter{State: "closed"}, Page{Size: 2, Position: p})},
+				{"another label", listIssues(listRepo, IssueFilter{State: "open", Labels: []string{"bug"}}, Page{Size: 2, Position: p})},
+				{"another page size", listIssues(listRepo, open, Page{Size: 3, Position: p})},
+				{"another thread's comments", listComments(IssueRef{Repo: listRepo, Number: 2}, Page{Size: 2, Position: cp})},
+				{"a string that is no position", listIssues(listRepo, open, Page{Size: 2, Position: "garbage"})},
+				{"an edited position", listIssues(listRepo, open, Page{Size: 2, Position: edited})},
+			}
+			for _, m := range misuses {
+				before := len(rec.all())
+				if err := m.read(); !errors.Is(err, ErrInvalidRequest) {
+					t.Errorf("%s: err = %v, want ErrInvalidRequest", m.name, err)
+				}
+				if sent := len(rec.all()) - before; sent != 0 {
+					t.Errorf("%s: %d requests sent, want none", m.name, sent)
+				}
+			}
+		})
+	}
+}
+
+func TestListIssues_RefusesAFilterValueOutsideItsValues(t *testing.T) {
+	cases := []struct {
+		filter       IssueFilter
+		field, value string
+	}{
+		{IssueFilter{State: "opened"}, "state", "opened"},
+		{IssueFilter{Sort: "comments"}, "sort", "comments"},
+		{IssueFilter{Direction: "up"}, "direction", "up"},
+	}
+	for _, forge := range []ForgeType{ForgeTypeGitHub, ForgeTypeGitLab} {
+		for _, tc := range cases {
+			t.Run(string(forge)+", "+tc.field, func(t *testing.T) {
+				srv, rec := listServer(t, forge, nil, 0)
+				_, err := forgeClient(t, forge, srv.URL).ListIssues(context.Background(), listRepo, tc.filter, Page{Size: 10})
+				if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), tc.field) || !strings.Contains(err.Error(), tc.value) {
+					t.Errorf("err = %v, want ErrInvalidRequest naming %s %q", err, tc.field, tc.value)
+				}
+				if len(rec.all()) != 0 {
+					t.Errorf("%d requests sent, want none", len(rec.all()))
+				}
+			})
+		}
+	}
+}
+
+func TestReadAll_ReadsEveryItem(t *testing.T) {
+	for _, read := range pagedReads() {
+		for _, max := range []int{250, 1000} {
+			t.Run(fmt.Sprintf("%s, max %d", read.name, max), func(t *testing.T) {
+				srv, _ := listServer(t, read.forge, read.items(250), 0)
+				got, more, err := read.all(forgeClient(t, read.forge, srv.URL), max)
+				if err != nil || more || !slices.Equal(got, upTo(250)) {
+					t.Errorf("read %d items (more %v, err %v), want the 250 in order", len(got), more, err)
+				}
+			})
+		}
+	}
+}
+
+func TestReadAll_StopsAtTheMaximum(t *testing.T) {
+	for _, read := range pagedReads() {
+		for _, max := range []int{1, 100, 249, 250} {
+			t.Run(fmt.Sprintf("%s, max %d", read.name, max), func(t *testing.T) {
+				srv, _ := listServer(t, read.forge, read.items(250), 0)
+				got, more, err := read.all(forgeClient(t, read.forge, srv.URL), max)
+				if err != nil || !slices.Equal(got, upTo(max)) || more != (max < 250) {
+					t.Errorf("read %d items (more %v, err %v), want the first %d and more %v", len(got), more, err, max, max < 250)
+				}
+			})
+		}
+	}
+	t.Run("github issues followed only by pull requests", func(t *testing.T) {
+		srv, _ := listServer(t, ForgeTypeGitHub, append(jsonItems(1, 3, ghIssueJSON), jsonItems(4, 200, ghPullJSON)...), 0)
+		got, more, err := ReadAllIssues(context.Background(), forgeClient(t, ForgeTypeGitHub, srv.URL), listRepo, IssueFilter{}, 3)
+		if err != nil || more || !slices.Equal(issueNumbers(got), upTo(3)) {
+			t.Errorf("read %v (more %v, err %v), want issues 1 to 3 and no more", issueNumbers(got), more, err)
+		}
+	})
+}
+
+func TestReadAll_ReturnsWhatWasReadWithALaterPagesFailure(t *testing.T) {
+	for _, read := range pagedReads() {
+		for _, failAt := range []int{2, 1} {
+			t.Run(fmt.Sprintf("%s, page %d fails", read.name, failAt), func(t *testing.T) {
+				srv, _ := listServer(t, read.forge, read.items(250), failAt)
+				got, more, err := read.all(forgeClient(t, read.forge, srv.URL), 1000)
+				want := upTo(100 * (failAt - 1))
+				if !slices.Equal(got, want) || more {
+					t.Errorf("read %d items (more %v), want the %d before the failing page", len(got), more, len(want))
+				}
+				var e *Error
+				if !errors.As(err, &e) || e.Kind != KindStatus || e.Status != http.StatusInternalServerError {
+					t.Errorf("err = %v, want the failing page's *Error of status 500", err)
+				}
+			})
+		}
+	}
+}
+
+func TestReadAll_RefusesAMaximumBelowOne(t *testing.T) {
+	for _, read := range pagedReads() {
+		for _, max := range []int{0, -5} {
+			t.Run(fmt.Sprintf("%s, max %d", read.name, max), func(t *testing.T) {
+				srv, rec := listServer(t, read.forge, read.items(5), 0)
+				got, _, err := read.all(forgeClient(t, read.forge, srv.URL), max)
+				if !errors.Is(err, ErrInvalidRequest) || len(got) != 0 || len(rec.all()) != 0 {
+					t.Errorf("read %v with %d requests (err %v), want ErrInvalidRequest and nothing sent", got, len(rec.all()), err)
+				}
+			})
+		}
 	}
 }
 

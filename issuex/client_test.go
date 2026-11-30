@@ -24,9 +24,9 @@ func TestClientInterfaceDeclaration_TS_01_1(t *testing.T) {
 		ReadIssue(ctx context.Context, ref issuex.IssueRef) (issuex.IssueThread, error)
 		UpdateIssue(ctx context.Context, ref issuex.IssueRef, req issuex.UpdateIssueRequest) (issuex.Issue, error)
 		CloseIssue(ctx context.Context, ref issuex.IssueRef, comment string) error
-		ListIssues(ctx context.Context, repo issuex.Repo, filter issuex.IssueFilter) (issuex.IssueList, error)
+		ListIssues(ctx context.Context, repo issuex.Repo, filter issuex.IssueFilter, page issuex.Page) (issuex.List[issuex.Issue], error)
 		AddComment(ctx context.Context, ref issuex.IssueRef, body string) (string, error)
-		ListComments(ctx context.Context, ref issuex.IssueRef) (issuex.CommentList, error)
+		ListComments(ctx context.Context, ref issuex.IssueRef, page issuex.Page) (issuex.List[issuex.Comment], error)
 		AddLabels(ctx context.Context, ref issuex.IssueRef, labels []string) error
 		RemoveLabel(ctx context.Context, ref issuex.IssueRef, label string) error
 		CreateLabel(ctx context.Context, repo issuex.Repo, label issuex.Label) error

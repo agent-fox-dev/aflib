@@ -81,7 +81,8 @@ func (c *githubClient) CreateIssue(ctx context.Context, repo Repo, req CreateIss
 	return out, nil
 }
 
-// ReadIssue retrieves an issue and its comments by issue number.
+// ReadIssue retrieves an issue by number with the first page of its
+// comments, 100 of them, and the position that continues them.
 func (c *githubClient) ReadIssue(ctx context.Context, ref IssueRef) (IssueThread, error) {
 	ref.Repo = ref.Repo.or(c.repo)
 	var raw ghIssue
@@ -90,7 +91,7 @@ func (c *githubClient) ReadIssue(ctx context.Context, ref IssueRef) (IssueThread
 		return IssueThread{}, err
 	}
 	issue := raw.toIssue()
-	cmts, cErr := c.ListComments(ctx, ref)
+	cmts, cErr := c.ListComments(ctx, ref, Page{Size: maxPageSize})
 	if cErr != nil {
 		return IssueThread{
 			Issue:       issue,
@@ -98,9 +99,9 @@ func (c *githubClient) ReadIssue(ctx context.Context, ref IssueRef) (IssueThread
 		}, nil
 	}
 	return IssueThread{
-		Issue:     issue,
-		Comments:  cmts.Comments,
-		Truncated: cmts.Truncated,
+		Issue:        issue,
+		Comments:     cmts.Items,
+		CommentsNext: cmts.Next,
 	}, nil
 }
 
@@ -150,69 +151,45 @@ func (c *githubClient) CloseIssue(ctx context.Context, ref IssueRef, comment str
 	return c.do(ctx, http.MethodPatch, path, payload, nil)
 }
 
-// ListIssues lists issues in a repository matching the provided filter criteria.
-func (c *githubClient) ListIssues(ctx context.Context, repo Repo, filter IssueFilter) (IssueList, error) {
+// ListIssues reads one page of the repository's issues the filter selects.
+// GitHub's issue list holds pull requests too; they are left out, so a page
+// may hold fewer issues than its size, or none, and still have a next one.
+func (c *githubClient) ListIssues(ctx context.Context, repo Repo, filter IssueFilter, page Page) (List[Issue], error) {
 	repo = repo.or(c.repo)
-	limit := filter.Limit
-	if limit <= 0 {
-		limit = 100
+	filter, err := checkFilter(filter)
+	if err != nil {
+		return List[Issue]{}, err
 	}
-	state := filter.State
-	if state == "" {
-		state = "open"
+	pos, err := startPage(issuesScope(repo, filter), page)
+	if err != nil {
+		return List[Issue]{}, err
 	}
 
 	q := make(url.Values)
-	q.Set("state", state)
-	q.Set("per_page", "100")
+	q.Set("state", filter.State)
+	q.Set("sort", filter.Sort)
+	q.Set("direction", filter.Direction)
 	if len(filter.Labels) > 0 {
 		q.Set("labels", strings.Join(filter.Labels, ","))
 	}
 	if filter.Assignee != "" {
 		q.Set("assignee", filter.Assignee)
 	}
-	if filter.Sort != "" {
-		q.Set("sort", filter.Sort)
+	q.Set("per_page", strconv.Itoa(pos.Size))
+	q.Set("page", strconv.Itoa(pos.Page))
+	path := fmt.Sprintf("/repos/%s/%s/issues?%s", repo.Owner, repo.Name, q.Encode())
+	var batch []ghIssue
+	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
+	if err != nil {
+		return List[Issue]{}, err
 	}
-	if filter.Direction != "" {
-		q.Set("direction", filter.Direction)
+	issues := make([]Issue, 0, len(batch))
+	for _, item := range batch {
+		if item.PullRequest == nil {
+			issues = append(issues, item.toIssue())
+		}
 	}
-
-	var (
-		collected []Issue
-		page      = 1
-	)
-
-	for {
-		q.Set("page", strconv.Itoa(page))
-		path := fmt.Sprintf("/repos/%s/%s/issues?%s", repo.Owner, repo.Name, q.Encode())
-		var batch []ghIssue
-		resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
-		if err != nil {
-			return IssueList{}, err
-		}
-		if len(batch) == 0 {
-			break
-		}
-		for _, item := range batch {
-			if item.PullRequest != nil {
-				continue
-			}
-			if len(collected) >= limit {
-				// An issue beyond the limit: more remain. Pull requests
-				// do not count, and the issues endpoint lists them, so
-				// a next page alone does not prove it.
-				return IssueList{Issues: collected, Incomplete: true}, nil
-			}
-			collected = append(collected, item.toIssue())
-		}
-		if !hasNextPage(resp) {
-			break
-		}
-		page++
-	}
-
-	return IssueList{Issues: collected}, nil
+	return List[Issue]{Items: issues, Next: pos.next(hasNextPage(resp))}, nil
 }
 
 // AddComment posts a new comment to an issue or pull request.
@@ -232,32 +209,28 @@ func (c *githubClient) AddComment(ctx context.Context, ref IssueRef, body string
 	return out.HTMLURL, nil
 }
 
-// ListComments retrieves chronological comments on an issue up to 500 total comments.
-func (c *githubClient) ListComments(ctx context.Context, ref IssueRef) (CommentList, error) {
+// ListComments reads one page of the comments of an issue or pull request,
+// oldest first, GitHub's order for them.
+func (c *githubClient) ListComments(ctx context.Context, ref IssueRef, page Page) (List[Comment], error) {
 	ref.Repo = ref.Repo.or(c.repo)
-	var (
-		all       []Comment
-		truncated bool
-	)
-	for page := 1; page <= 5; page++ {
-		path := fmt.Sprintf("/repos/%s/%s/issues/%d/comments?per_page=100&page=%d", ref.Repo.Owner, ref.Repo.Name, ref.Number, page)
-		var batch []Comment
-		resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
-		if err != nil {
-			return CommentList{}, err
-		}
-		all = append(all, batch...)
-		if !hasNextPage(resp) {
-			break
-		}
-		if page == 5 {
-			truncated = true
-		}
+	// GitHub numbers issues and pull requests together, and their comments
+	// are one list, so the position does not depend on which ref names.
+	thread := ref
+	thread.IsPullRequest = false
+	pos, err := startPage(threadScope("comments", thread), page)
+	if err != nil {
+		return List[Comment]{}, err
 	}
-	return CommentList{
-		Comments:  all,
-		Truncated: truncated,
-	}, nil
+	path := fmt.Sprintf("/repos/%s/%s/issues/%d/comments?per_page=%d&page=%d", ref.Repo.Owner, ref.Repo.Name, ref.Number, pos.Size, pos.Page)
+	var batch []Comment
+	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
+	if err != nil {
+		return List[Comment]{}, err
+	}
+	if batch == nil {
+		batch = []Comment{}
+	}
+	return List[Comment]{Items: batch, Next: pos.next(hasNextPage(resp))}, nil
 }
 
 // AddLabels adds one or more labels to an issue.

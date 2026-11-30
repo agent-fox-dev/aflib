@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -116,24 +118,23 @@ func TestGitLab_UnauthenticatedMutations_TS_03_10(t *testing.T) {
 	}
 }
 
-// TS-03-11: ReadIssue fetches issue details and chronologically appends discussion comments
+// TestGitLab_ReadIssue_TS_03_11: ReadIssue returns the issue with its first
+// page of 100 notes, system notes left out, and the position that continues
+// them.
 func TestGitLab_ReadIssue_TS_03_11(t *testing.T) {
+	notes := listHandler(ForgeTypeGitLab, datedComments(ForgeTypeGitLab, 150, 10, 20, 30), 0, &recorder{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.EscapedPath() == "/api/v4/projects/org%2Frepo/issues/5" {
-			w.Write([]byte(`{
+		switch r.URL.EscapedPath() {
+		case "/api/v4/projects/org%2Frepo/issues/5":
+			_, _ = w.Write([]byte(`{
 				"iid": 5, "title": "Title", "description": "Desc", "state": "opened",
 				"author": {"username": "bob"}, "web_url": "https://gitlab.com/org/repo/-/issues/5"
 			}`))
-			return
+		case "/api/v4/projects/org%2Frepo/issues/5/notes":
+			notes(w, r)
+		default:
+			http.NotFound(w, r)
 		}
-		if r.URL.EscapedPath() == "/api/v4/projects/org%2Frepo/issues/5/notes" {
-			w.Write([]byte(`[
-				{"id": 1, "body": "Comment 1", "system": false, "author": {"username": "carol"}},
-				{"id": 2, "body": "system note", "system": true, "author": {"username": "gitlab-bot"}}
-			]`))
-			return
-		}
-		http.NotFound(w, r)
 	}))
 	defer srv.Close()
 
@@ -141,25 +142,22 @@ func TestGitLab_ReadIssue_TS_03_11(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New failed: %v", err)
 	}
-	thread, err := c.ReadIssue(context.Background(), IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 5})
+	ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 5}
+	thread, err := c.ReadIssue(context.Background(), ref)
 	if err != nil {
 		t.Fatalf("ReadIssue failed: %v", err)
 	}
-	if thread.Issue.Number != 5 {
-		t.Errorf("expected Number 5, got %d", thread.Issue.Number)
+	if thread.Issue.Number != 5 || thread.Issue.State != "open" || thread.Issue.IsPR {
+		t.Errorf("issue %+v, want number 5, open, not a merge request", thread.Issue)
 	}
-	if thread.Issue.State != "open" {
-		t.Errorf("expected State 'open', got %s", thread.Issue.State)
+	if len(thread.Comments) != 97 || thread.CommentsNext == "" {
+		t.Fatalf("got %d comments and next %q, want the 97 of the first page and a position", len(thread.Comments), thread.CommentsNext)
 	}
-	if thread.Issue.IsPR != false {
-		t.Errorf("expected IsPR false, got %v", thread.Issue.IsPR)
+	rest, err := c.ListComments(context.Background(), ref, Page{Size: 100, Position: thread.CommentsNext})
+	if err != nil || len(rest.Items) != 50 || rest.Next != "" {
+		t.Fatalf("continuing gave %d comments, next %q, err %v; want the last 50", len(rest.Items), rest.Next, err)
 	}
-	if len(thread.Comments) != 1 {
-		t.Fatalf("expected 1 comment, got %d", len(thread.Comments))
-	}
-	if thread.Comments[0].Body != "Comment 1" {
-		t.Errorf("expected comment body 'Comment 1', got %s", thread.Comments[0].Body)
-	}
+	inCreationOrder(t, append(thread.Comments, rest.Items...))
 }
 
 // TS-03-12: ReadIssue handles comment fetch failure gracefully and annotates unauthenticated 404 errors
@@ -194,8 +192,8 @@ func TestGitLab_ReadIssue_CommentsErrAndUnauth404_TS_03_12(t *testing.T) {
 	if thread.Issue.Number != 7 {
 		t.Errorf("expected Issue.Number 7, got %d", thread.Issue.Number)
 	}
-	if thread.CommentsErr == nil {
-		t.Errorf("expected non-nil CommentsErr, got nil")
+	if thread.CommentsErr == nil || len(thread.Comments) != 0 || thread.CommentsNext != "" {
+		t.Errorf("CommentsErr %v, %d comments, next %q; want the failure and no comments", thread.CommentsErr, len(thread.Comments), thread.CommentsNext)
 	}
 
 	cUnauth, err := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL})
@@ -273,74 +271,51 @@ func TestGitLab_UpdateAndCloseIssue_TS_03_13(t *testing.T) {
 	}
 }
 
-// TS-03-14: ListIssues paginates issues matching filters and flags incomplete results when limit is reached
+// TestGitLab_ListIssues_TS_03_14: ListIssues asks GitLab for one page of the
+// filter's issues in GitLab's terms, an empty filter's defaults filled in.
 func TestGitLab_ListIssues_TS_03_14(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			t.Errorf("expected GET, got %s", r.Method)
-		}
-		if r.URL.Query().Get("state") != "opened" {
-			t.Errorf("expected state 'opened', got %s", r.URL.Query().Get("state"))
-		}
-		if r.URL.Query().Get("labels") != "feature,v1" {
-			t.Errorf("expected labels 'feature,v1', got %s", r.URL.Query().Get("labels"))
-		}
-		if r.URL.Query().Get("assignee_username") != "alice" {
-			t.Errorf("expected assignee_username 'alice', got %s", r.URL.Query().Get("assignee_username"))
-		}
-		if r.URL.Query().Get("order_by") != "created_at" {
-			t.Errorf("expected order_by 'created_at', got %s", r.URL.Query().Get("order_by"))
-		}
-		if r.URL.Query().Get("sort") != "desc" {
-			t.Errorf("expected sort 'desc', got %s", r.URL.Query().Get("sort"))
-		}
-		w.Header().Set("X-Next-Page", "2")
-		w.Write([]byte(`[{"iid": 1, "title": "Issue 1", "state": "opened", "author": {"username": "a"}}]`))
-	}))
-	defer srv.Close()
-
-	c, err := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL, Token: "tok"})
-	if err != nil {
-		t.Fatalf("New failed: %v", err)
+	cases := []struct {
+		name   string
+		filter IssueFilter
+		want   url.Values
+	}{
+		{"an empty filter", IssueFilter{}, url.Values{"state": {"opened"}, "order_by": {"created_at"}, "sort": {"desc"}}},
+		{"every field", IssueFilter{State: "all", Sort: "updated", Direction: "asc", Labels: []string{"bug", "p1"}, Assignee: "ada"},
+			url.Values{"state": {"all"}, "order_by": {"updated_at"}, "sort": {"asc"}, "labels": {"bug,p1"}, "assignee_username": {"ada"}}},
+		{"closed", IssueFilter{State: "closed"}, url.Values{"state": {"closed"}, "order_by": {"created_at"}, "sort": {"desc"}}},
 	}
-	list, err := c.ListIssues(context.Background(), Repo{Owner: "org", Name: "repo"}, IssueFilter{
-		State:     "open",
-		Labels:    []string{"feature", "v1"},
-		Assignee:  "alice",
-		Sort:      "created",
-		Direction: "desc",
-		Limit:     1,
-	})
-	if err != nil {
-		t.Fatalf("ListIssues failed: %v", err)
-	}
-	if len(list.Issues) != 1 {
-		t.Fatalf("expected 1 issue, got %d", len(list.Issues))
-	}
-	if !list.Incomplete {
-		t.Errorf("expected Incomplete true, got false")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, rec := listServer(t, ForgeTypeGitLab, jsonItems(1, 3, glIssueJSON), 0)
+			list, err := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"}).ListIssues(context.Background(), Repo{Owner: "org", Name: "repo"}, tc.filter, Page{Size: 10})
+			tc.want.Set("per_page", "10")
+			tc.want.Set("page", "1")
+			reqs := rec.all()
+			if err != nil || len(reqs) != 1 || !reflect.DeepEqual(reqs[0].Query, tc.want) {
+				t.Errorf("the forge saw %+v (err %v), want one request with the query %v", reqs, err, tc.want)
+			}
+			if len(list.Items) != 3 || list.Next != "" {
+				t.Errorf("list %+v, want the 3 issues and no next position", list)
+			}
+		})
 	}
 }
 
-// TS-03-15: AddComment posts a note and ListComments paginates user notes up to 500 cap filtering system notes
+// TestGitLab_Comments_TS_03_15: AddComment posts a note, and ListComments
+// reads the notes a page at a time, oldest first, system notes left out.
 func TestGitLab_Comments_TS_03_15(t *testing.T) {
+	rec := &recorder{}
+	notes := listHandler(ForgeTypeGitLab, datedComments(ForgeTypeGitLab, 150, 10, 20, 30), 0, rec)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/notes") {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/notes"):
 			w.WriteHeader(http.StatusCreated)
-			w.Write([]byte(`{"id": 42, "body": "a note", "web_url": "https://gitlab.com/note/42"}`))
-			return
+			_, _ = w.Write([]byte(`{"id": 42, "body": "a note", "web_url": "https://gitlab.com/note/42"}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/notes"):
+			notes(w, r)
+		default:
+			http.NotFound(w, r)
 		}
-		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/notes") {
-			page := r.URL.Query().Get("page")
-			if page == "1" {
-				w.Header().Set("X-Next-Page", "2")
-				w.Write([]byte(`[{"id": 1, "body": "user note", "system": false, "author": {"username": "u"}}, {"id": 2, "body": "audit", "system": true, "author": {"username": "bot"}}]`))
-			} else {
-				w.Write([]byte(`[]`))
-			}
-			return
-		}
-		http.NotFound(w, r)
 	}))
 	defer srv.Close()
 
@@ -348,27 +323,35 @@ func TestGitLab_Comments_TS_03_15(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New failed: %v", err)
 	}
+	ctx := context.Background()
 	ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 1}
-	url, err := c.AddComment(context.Background(), ref, "a note")
+	link, err := c.AddComment(ctx, ref, "a note")
 	if err != nil {
 		t.Fatalf("AddComment failed: %v", err)
 	}
-	if url != "https://gitlab.com/note/42" {
-		t.Errorf("expected url https://gitlab.com/note/42, got %s", url)
+	if link != "https://gitlab.com/note/42" {
+		t.Errorf("expected url https://gitlab.com/note/42, got %s", link)
 	}
 
-	comments, errList := c.ListComments(context.Background(), ref)
-	if errList != nil {
-		t.Fatalf("ListComments failed: %v", errList)
+	first, err := c.ListComments(ctx, ref, Page{Size: 100})
+	if err != nil || len(first.Items) != 97 || first.Next == "" {
+		t.Fatalf("first page: %d comments, next %q, err %v; want the 97 that are no system notes and a position", len(first.Items), first.Next, err)
 	}
-	if len(comments.Comments) != 1 {
-		t.Fatalf("expected 1 comment, got %d", len(comments.Comments))
+	rest, err := c.ListComments(ctx, ref, Page{Size: 100, Position: first.Next})
+	if err != nil || len(rest.Items) != 50 || rest.Next != "" {
+		t.Fatalf("second page: %d comments, next %q, err %v; want the last 50", len(rest.Items), rest.Next, err)
 	}
-	if comments.Comments[0].Body != "user note" {
-		t.Errorf("expected comment 'user note', got %s", comments.Comments[0].Body)
+	all := append(first.Items, rest.Items...)
+	for _, cm := range all {
+		if n := commentNumbers([]Comment{cm})[0]; n == 11 || n == 21 || n == 31 {
+			t.Errorf("system note %d is among the comments", n)
+		}
 	}
-	if comments.Truncated {
-		t.Errorf("expected Truncated false, got true")
+	inCreationOrder(t, all)
+	for _, q := range rec.all() {
+		if q.Query.Get("sort") != "asc" || q.Query.Get("order_by") != "created_at" {
+			t.Errorf("notes asked for with %v, want sort=asc and order_by=created_at", q.Query)
+		}
 	}
 }
 
@@ -416,15 +399,15 @@ func TestGitLab_NoteURLFallback(t *testing.T) {
 				t.Errorf("AddComment URL = %q, want %q", got, want)
 			}
 
-			list, err := c.ListComments(context.Background(), ref)
+			list, err := c.ListComments(context.Background(), ref, Page{Size: 100})
 			if err != nil {
 				t.Fatalf("ListComments failed: %v", err)
 			}
-			if len(list.Comments) != 1 {
-				t.Fatalf("expected 1 comment, got %d", len(list.Comments))
+			if len(list.Items) != 1 {
+				t.Fatalf("expected 1 comment, got %d", len(list.Items))
 			}
-			if list.Comments[0].HTMLURL != want {
-				t.Errorf("ListComments HTMLURL = %q, want %q", list.Comments[0].HTMLURL, want)
+			if list.Items[0].HTMLURL != want {
+				t.Errorf("ListComments HTMLURL = %q, want %q", list.Items[0].HTMLURL, want)
 			}
 		})
 	}

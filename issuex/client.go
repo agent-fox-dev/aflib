@@ -20,9 +20,9 @@ type Client interface {
 	ReadIssue(ctx context.Context, ref IssueRef) (IssueThread, error)
 	UpdateIssue(ctx context.Context, ref IssueRef, req UpdateIssueRequest) (Issue, error)
 	CloseIssue(ctx context.Context, ref IssueRef, comment string) error
-	ListIssues(ctx context.Context, repo Repo, filter IssueFilter) (IssueList, error)
+	ListIssues(ctx context.Context, repo Repo, filter IssueFilter, page Page) (List[Issue], error)
 	AddComment(ctx context.Context, ref IssueRef, body string) (string, error)
-	ListComments(ctx context.Context, ref IssueRef) (CommentList, error)
+	ListComments(ctx context.Context, ref IssueRef, page Page) (List[Comment], error)
 	AddLabels(ctx context.Context, ref IssueRef, labels []string) error
 	RemoveLabel(ctx context.Context, ref IssueRef, label string) error
 	CreateLabel(ctx context.Context, repo Repo, label Label) error
