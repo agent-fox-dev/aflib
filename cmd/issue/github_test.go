@@ -322,6 +322,27 @@ func TestEdit(t *testing.T) {
 	if o.env.Result.Issue == nil || o.env.Result.Issue.Title != "New title" {
 		t.Errorf("issue not read back: %+v", o.env.Result.Issue)
 	}
+
+	t.Run("an empty body clears it", func(t *testing.T) {
+		f := newFakeForge(t)
+		githubEnv(t, f, "tok")
+		f.on("GET", "/repos/o/r/issues/42", 200, ghIssue(42, "open", "t", false))
+		f.on("GET", "/repos/o/r/issues/42/comments", 200, []any{})
+		f.on("PATCH", "/repos/o/r/issues/42", 200, ghIssue(42, "open", "t", false))
+		o := runIssue(t, "", "o/r#42", "--edit", "--body", "")
+		if o.code != 0 {
+			t.Fatalf("exit %d: %s", o.code, o.stdout)
+		}
+		if p := f.find(t, "PATCH", "/repos/o/r/issues/42").Body; len(p) != 1 || p["body"] != "" {
+			t.Errorf("PATCH payload %v, want only an empty body", p)
+		}
+		if len(o.env.SideEffects) != 1 || o.env.SideEffects[0].Action != "edit" || !o.env.SideEffects[0].OK {
+			t.Errorf("side_effects %+v", o.env.SideEffects)
+		}
+		if want := "issue: edited o/r#42 (edit an empty body)"; o.env.Summary != want {
+			t.Errorf("summary %q\nwant    %q", o.env.Summary, want)
+		}
+	})
 }
 
 func TestCloseClosedIsNoChange(t *testing.T) {

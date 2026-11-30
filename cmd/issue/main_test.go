@@ -65,6 +65,8 @@ func TestUsageErrors(t *testing.T) {
 		{"thread form on a repository", []string{"o/r", "--close"}, `--close works on an issue or pull request, and "o/r" names a repository`, nil},
 		{"repository form on a thread", []string{"o/r#3", "--list"}, "--list works on a repository", nil},
 		{"empty body", []string{"o/r#1", "--comment", "--body", " "}, "--body is empty", nil},
+		{"blank body on edit", []string{"o/r#1", "--edit", "--body", " "}, "--body is empty", nil},
+		{"empty body on comment", []string{"o/r#1", "--comment", "--body", ""}, "--body is empty", nil},
 		{"two bodies", []string{"o/r#1", "--comment", "--body", "x", "--body-file", "f"}, "--body and --body-file are two bodies", nil},
 		{"edit without change", []string{"o/r#1", "--edit"}, "--edit needs a change", nil},
 		{"add and remove", []string{"o/r#1", "--edit", "--add-label", "a,b", "--remove-label", "b"}, `both name "b"`, nil},

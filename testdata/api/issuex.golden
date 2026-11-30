@@ -381,11 +381,11 @@ type Review struct {
 func ReadAllReviews(ctx context.Context, c Client, ref IssueRef, max int) ([]Review, bool, error)
 
 type UpdateIssueRequest struct {
-	Title     string   `json:"title,omitempty"`
-	Body      string   `json:"body,omitempty"`
-	State     string   `json:"state,omitempty"`
-	Labels    []string `json:"labels,omitempty"`
-	Assignees []string `json:"assignees,omitempty"`
+	Title     *string   `json:"title,omitempty"`
+	Body      *string   `json:"body,omitempty"`
+	State     *string   `json:"state,omitempty"`
+	Labels    *[]string `json:"labels,omitempty"`
+	Assignees *[]string `json:"assignees,omitempty"`
 }
 
 type User struct {

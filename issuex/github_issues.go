@@ -110,22 +110,27 @@ func (c *githubClient) UpdateIssue(ctx context.Context, ref IssueRef, req Update
 	if !c.Authenticated() {
 		return Issue{}, ErrNoToken
 	}
+	if err := req.check(); err != nil {
+		return Issue{}, err
+	}
 	ref.Repo = ref.Repo.or(c.repo)
+	// A set field is sent even when empty: GitHub clears the body, and
+	// removes every label or assignee, on an empty value.
 	payload := make(map[string]any)
-	if req.Title != "" {
-		payload["title"] = req.Title
+	if req.Title != nil {
+		payload["title"] = *req.Title
 	}
-	if req.Body != "" {
-		payload["body"] = req.Body
+	if req.Body != nil {
+		payload["body"] = *req.Body
 	}
-	if req.State != "" {
-		payload["state"] = req.State
+	if req.State != nil {
+		payload["state"] = *req.State
 	}
-	if len(req.Labels) > 0 {
-		payload["labels"] = req.Labels
+	if req.Labels != nil {
+		payload["labels"] = emptyIfNil(*req.Labels)
 	}
-	if len(req.Assignees) > 0 {
-		payload["assignees"] = req.Assignees
+	if req.Assignees != nil {
+		payload["assignees"] = emptyIfNil(*req.Assignees)
 	}
 	var raw ghIssue
 	path := fmt.Sprintf("/repos/%s/%s/issues/%d", ref.Repo.Owner, ref.Repo.Name, ref.Number)
@@ -133,6 +138,15 @@ func (c *githubClient) UpdateIssue(ctx context.Context, ref IssueRef, req Update
 		return Issue{}, err
 	}
 	return raw.toIssue(), nil
+}
+
+// emptyIfNil is l, or an empty list when l is nil, so that it is sent as []
+// and not as null.
+func emptyIfNil(l []string) []string {
+	if l == nil {
+		return []string{}
+	}
+	return l
 }
 
 // CloseIssue closes an issue with an optional closing comment.

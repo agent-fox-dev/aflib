@@ -461,7 +461,7 @@ func (c *call) writeThread(f form, ref issuex.IssueRef, body string) *envelope.E
 			return c.noChange(name, "open")
 		}
 		steps = []step{planned("reopen", "", func() (string, error) {
-			_, err := c.client.UpdateIssue(c.ctx, ref, issuex.UpdateIssueRequest{State: "open"})
+			_, err := c.client.UpdateIssue(c.ctx, ref, issuex.UpdateIssueRequest{State: new("open")})
 			return "", err
 		})}
 		verb = "reopened"
@@ -510,16 +510,23 @@ func (c *call) writeThread(f form, ref issuex.IssueRef, body string) *envelope.E
 func (c *call) editSteps(ref issuex.IssueRef, planned func(string, string, func() (string, error)) step, body string) []step {
 	o := c.opts
 	var steps []step
-	req := issuex.UpdateIssueRequest{Title: o.title, Body: body, Assignees: c.assigneesFor("--edit")}
+	var req issuex.UpdateIssueRequest
 	var fields []string
-	if req.Title != "" {
-		fields = append(fields, "title "+quote(req.Title))
+	if o.title != "" {
+		req.Title = &o.title
+		fields = append(fields, "title "+quote(o.title))
 	}
-	if req.Body != "" {
-		fields = append(fields, withBody(req.Body))
+	if o.given["body"] || o.given["body-file"] {
+		req.Body = &body
+		if body == "" {
+			fields = append(fields, "an empty body")
+		} else {
+			fields = append(fields, withBody(body))
+		}
 	}
-	if len(req.Assignees) > 0 {
-		fields = append(fields, listDetail("assignee", req.Assignees))
+	if a := c.assigneesFor("--edit"); len(a) > 0 {
+		req.Assignees = &a
+		fields = append(fields, listDetail("assignee", a))
 	}
 	if len(fields) > 0 {
 		steps = append(steps, planned("edit", strings.Join(fields, ", "), func() (string, error) {

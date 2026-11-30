@@ -146,8 +146,8 @@ func TestConfigurationAndRequestModels_TS_01_6(t *testing.T) {
 		t.Errorf("CreateIssueRequest instantiation mismatch: %+v", req)
 	}
 
-	upReq := issuex.UpdateIssueRequest{Title: "T2", Body: "B2"}
-	if upReq.Title != "T2" || upReq.Body != "B2" {
+	upReq := issuex.UpdateIssueRequest{Title: new("T2"), Body: new("")}
+	if *upReq.Title != "T2" || *upReq.Body != "" || upReq.State != nil {
 		t.Errorf("UpdateIssueRequest instantiation mismatch: %+v", upReq)
 	}
 

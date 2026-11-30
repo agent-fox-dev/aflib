@@ -42,7 +42,7 @@ func TestAGitLabMergeRequestRefUsesTheMergeRequestEndpoints(t *testing.T) {
 	if _, err := c.ReadIssue(ctx, ref); err != nil {
 		t.Fatalf("ReadIssue: %v", err)
 	}
-	if _, err := c.UpdateIssue(ctx, ref, UpdateIssueRequest{Body: "b"}); err != nil {
+	if _, err := c.UpdateIssue(ctx, ref, UpdateIssueRequest{Body: new("b")}); err != nil {
 		t.Fatalf("UpdateIssue: %v", err)
 	}
 	if _, err := c.AddComment(ctx, ref, "c"); err != nil {

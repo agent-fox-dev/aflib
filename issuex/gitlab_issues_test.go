@@ -3,6 +3,7 @@ package issuex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -248,7 +249,7 @@ func TestGitLab_UpdateAndCloseIssue_TS_03_13(t *testing.T) {
 	}
 	ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 12}
 	newBody := "new body"
-	iss, err := c.UpdateIssue(context.Background(), ref, UpdateIssueRequest{Body: newBody})
+	iss, err := c.UpdateIssue(context.Background(), ref, UpdateIssueRequest{Body: &newBody})
 	if err != nil {
 		t.Fatalf("UpdateIssue failed: %v", err)
 	}
@@ -268,6 +269,75 @@ func TestGitLab_UpdateAndCloseIssue_TS_03_13(t *testing.T) {
 	}
 	if stateEvent != "close" {
 		t.Errorf("expected state_event 'close', got %s", stateEvent)
+	}
+
+	// An update sends the fields it sets in GitLab's terms, an empty value
+	// included, and no other; GitLab does not take assignees by name, so
+	// they are left out.
+	for _, tc := range []struct {
+		name string
+		req  UpdateIssueRequest
+		want map[string]any
+	}{
+		{"only the title", UpdateIssueRequest{Title: new("t")}, map[string]any{"title": "t"}},
+		{"only the state", UpdateIssueRequest{State: new("closed")}, map[string]any{"state_event": "close"}},
+		{"reopened", UpdateIssueRequest{State: new("open")}, map[string]any{"state_event": "reopen"}},
+		{"title and labels", UpdateIssueRequest{Title: new("t"), Labels: new([]string{"bug", "p1"})}, map[string]any{"title": "t", "labels": "bug,p1"}},
+		{"an empty body", UpdateIssueRequest{Body: new("")}, map[string]any{"description": ""}},
+		{"no labels", UpdateIssueRequest{Labels: new([]string{})}, map[string]any{"labels": ""}},
+		{"title and assignees", UpdateIssueRequest{Title: new("t"), Assignees: new([]string{"ada"})}, map[string]any{"title": "t"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, rec := recordingServer(t, func(request) (int, string) {
+				return 200, `{"iid": 12, "title": "from the forge", "state": "closed"}`
+			})
+			c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			iss, err := c.UpdateIssue(context.Background(), ref, tc.req)
+			if err != nil || iss.Number != 12 || iss.Title != "from the forge" || iss.State != "closed" {
+				t.Fatalf("UpdateIssue = %+v, %v; want the issue the forge answered", iss, err)
+			}
+			reqs := rec.all()
+			if len(reqs) != 1 || reqs[0].Method != http.MethodPut || reqs[0].Path != "/api/v4/projects/org/repo/issues/12" {
+				t.Fatalf("requests %+v, want one PUT of issue 12", reqs)
+			}
+			if !reflect.DeepEqual(reqs[0].Body, tc.want) {
+				t.Errorf("PUT body %v, want %v", reqs[0].Body, tc.want)
+			}
+		})
+	}
+}
+
+// TestGitLab_UpdateIssue_RefusesWhatItCannotSend: an update that sets
+// nothing, only assignees (which GitLab does not take by name) or a state
+// GitLab does not have is refused before anything is sent.
+func TestGitLab_UpdateIssue_RefusesWhatItCannotSend(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		req  UpdateIssueRequest
+		is   error
+		want []string
+	}{
+		{"nothing set", UpdateIssueRequest{}, ErrInvalidRequest, []string{"sets nothing"}},
+		{"only assignees", UpdateIssueRequest{Assignees: new([]string{"ada"})}, ErrUnsupportedForge, []string{"gitlab", "assignees"}},
+		{"only no assignees", UpdateIssueRequest{Assignees: new([]string{})}, ErrUnsupportedForge, []string{"gitlab", "assignees"}},
+		{"an unknown state", UpdateIssueRequest{State: new("done")}, ErrInvalidRequest, []string{`"done"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, rec := recordingServer(t, func(request) (int, string) { return 200, `{"iid": 12}` })
+			c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			iss, err := c.UpdateIssue(context.Background(), IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 12}, tc.req)
+			if !errors.Is(err, tc.is) || !reflect.DeepEqual(iss, Issue{}) {
+				t.Fatalf("UpdateIssue = %+v, %v; want the zero Issue and %v", iss, err, tc.is)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q does not name %s", err, w)
+				}
+			}
+			if n := len(rec.all()); n != 0 {
+				t.Errorf("%d requests sent, want none", n)
+			}
+		})
 	}
 }
 

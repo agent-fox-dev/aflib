@@ -3,7 +3,7 @@
   "spec_id": "03",
   "spec_name": "issuex_paged_reads_and_writes",
   "schema_version": 3,
-  "updated_at": "2026-11-30T19:58:45Z",
+  "updated_at": "2026-11-30T20:04:24Z",
   "tasks": [
     {
       "id": 1,
@@ -445,7 +445,211 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "no_red": "Both adapters already sent exactly the non-empty fields they were given, as the forge's names (GitLab: description, state_event, labels comma-joined), and returned the forge's answer; with non-empty values a set field and a sent field were already the same. What is new is that a field can be set to an empty value, which REQ-4.2's cases cover and which failed first.",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_Issue_UpdateAndClose_TS_02_11/only_the_title",
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHub_Issue_UpdateAndClose_TS_02_11/only_the_state",
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHub_Issue_UpdateAndClose_TS_02_11/title_and_labels",
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_UpdateAndCloseIssue_TS_03_13/only_the_title",
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_UpdateAndCloseIssue_TS_03_13/only_the_state",
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_UpdateAndCloseIssue_TS_03_13/title_and_labels",
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_Issue_UpdateAndClose_TS_02_11/an_empty_body",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHub_Issue_UpdateAndClose_TS_02_11/no_labels",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHub_Issue_UpdateAndClose_TS_02_11/a_nil_label_list",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHub_Issue_UpdateAndClose_TS_02_11/no_assignees",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_UpdateAndCloseIssue_TS_03_13/an_empty_body",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_UpdateAndCloseIssue_TS_03_13/no_labels",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_UpdateIssue_RefusesWhatItCannotSend/nothing_set",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_UpdateIssue_RefusesWhatItCannotSend/nothing_set",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "no_red": "The GitLab adapter never sent assignees: an update setting a title and assignees already sent the title alone and succeeded.",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLab_UpdateAndCloseIssue_TS_03_13/title_and_assignees",
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLab_UpdateIssue_RefusesWhatItCannotSend/only_assignees",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_UpdateIssue_RefusesWhatItCannotSend/only_no_assignees",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.3",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestEdit",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 4,

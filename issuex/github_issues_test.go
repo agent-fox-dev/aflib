@@ -3,6 +3,7 @@ package issuex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -97,7 +98,7 @@ func TestGitHub_Issue_Unauthenticated_ErrNoToken_TS_02_8(t *testing.T) {
 		t.Errorf("CreateIssue: expected IsNoToken, got %v", err1)
 	}
 
-	_, err2 := c.UpdateIssue(ctx, ref, UpdateIssueRequest{Title: "t"})
+	_, err2 := c.UpdateIssue(ctx, ref, UpdateIssueRequest{Title: new("t")})
 	if !IsNoToken(err2) {
 		t.Errorf("UpdateIssue: expected IsNoToken, got %v", err2)
 	}
@@ -244,7 +245,7 @@ func TestGitHub_Issue_UpdateAndClose_TS_02_11(t *testing.T) {
 	ctx := context.Background()
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 5}
 
-	upd, errUpd := c.UpdateIssue(ctx, ref, UpdateIssueRequest{Title: "New Title"})
+	upd, errUpd := c.UpdateIssue(ctx, ref, UpdateIssueRequest{Title: new("New Title")})
 	if errUpd != nil {
 		t.Fatalf("unexpected error on UpdateIssue: %v", errUpd)
 	}
@@ -267,6 +268,66 @@ func TestGitHub_Issue_UpdateAndClose_TS_02_11(t *testing.T) {
 	}
 	if calls[2] != "PATCH /repos/o/r/issues/5" {
 		t.Errorf("expected call[2] to be issue PATCH, got %s", calls[2])
+	}
+
+	// An update sends the fields it sets, an empty value included, and no
+	// other.
+	for _, tc := range []struct {
+		name string
+		req  UpdateIssueRequest
+		want map[string]any
+	}{
+		{"only the title", UpdateIssueRequest{Title: new("t")}, map[string]any{"title": "t"}},
+		{"only the state", UpdateIssueRequest{State: new("closed")}, map[string]any{"state": "closed"}},
+		{"title and labels", UpdateIssueRequest{Title: new("t"), Labels: new([]string{"bug"})}, map[string]any{"title": "t", "labels": []any{"bug"}}},
+		{"an empty body", UpdateIssueRequest{Body: new("")}, map[string]any{"body": ""}},
+		{"no labels", UpdateIssueRequest{Labels: new([]string{})}, map[string]any{"labels": []any{}}},
+		{"a nil label list", UpdateIssueRequest{Labels: new([]string(nil))}, map[string]any{"labels": []any{}}},
+		{"no assignees", UpdateIssueRequest{Assignees: new([]string{})}, map[string]any{"assignees": []any{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, rec := recordingServer(t, func(request) (int, string) {
+				return 200, `{"number": 5, "title": "from the forge", "state": "closed"}`
+			})
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+			iss, err := c.UpdateIssue(ctx, ref, tc.req)
+			if err != nil || iss.Number != 5 || iss.Title != "from the forge" || iss.State != "closed" {
+				t.Fatalf("UpdateIssue = %+v, %v; want the issue the forge answered", iss, err)
+			}
+			reqs := rec.all()
+			if len(reqs) != 1 || reqs[0].Method != http.MethodPatch || reqs[0].Path != "/repos/o/r/issues/5" {
+				t.Fatalf("requests %+v, want one PATCH /repos/o/r/issues/5", reqs)
+			}
+			if !reflect.DeepEqual(reqs[0].Body, tc.want) {
+				t.Errorf("PATCH body %v, want %v", reqs[0].Body, tc.want)
+			}
+		})
+	}
+}
+
+// TestGitHub_UpdateIssue_RefusesWhatItCannotSend: an update that sets
+// nothing, or a state GitHub does not have, is refused before anything is
+// sent.
+func TestGitHub_UpdateIssue_RefusesWhatItCannotSend(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		req  UpdateIssueRequest
+		want string
+	}{
+		{"nothing set", UpdateIssueRequest{}, "sets nothing"},
+		{"an unknown state", UpdateIssueRequest{State: new("done")}, `"done"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, rec := recordingServer(t, func(request) (int, string) { return 200, `{"number": 5}` })
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+			iss, err := c.UpdateIssue(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 5}, tc.req)
+			if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(fmt.Sprint(err), tc.want) || !reflect.DeepEqual(iss, Issue{}) {
+				t.Errorf("UpdateIssue = %+v, %v; want the zero Issue and ErrInvalidRequest naming %s", iss, err, tc.want)
+			}
+			if n := len(rec.all()); n != 0 {
+				t.Errorf("%d requests sent, want none", n)
+			}
+		})
 	}
 }
 

@@ -116,24 +116,34 @@ func (c *gitlabClient) UpdateIssue(ctx context.Context, ref IssueRef, req Update
 	if !c.Authenticated() {
 		return Issue{}, ErrNoToken
 	}
+	if err := req.check(); err != nil {
+		return Issue{}, err
+	}
+	// GitLab takes assignees by user id, not by name, so they are never
+	// sent; an update that would send nothing else is refused.
+	if req.Title == nil && req.Body == nil && req.State == nil && req.Labels == nil {
+		return Issue{}, fmt.Errorf("%w: gitlab does not take assignees by name, and the update sets nothing but assignees", ErrUnsupportedForge)
+	}
 	ref.Repo = ref.Repo.or(c.repo)
 
+	// A set field is sent even when empty: an empty description clears the
+	// body and an empty labels value removes every label.
 	payload := make(map[string]any)
-	if req.Title != "" {
-		payload["title"] = req.Title
+	if req.Title != nil {
+		payload["title"] = *req.Title
 	}
-	if req.Body != "" {
-		payload["description"] = req.Body
+	if req.Body != nil {
+		payload["description"] = *req.Body
 	}
-	if req.State != "" {
-		if req.State == "closed" {
-			payload["state_event"] = "close"
-		} else if req.State == "open" || req.State == "opened" {
-			payload["state_event"] = "reopen"
+	if req.State != nil {
+		event := "reopen"
+		if *req.State == "closed" {
+			event = "close"
 		}
+		payload["state_event"] = event
 	}
-	if len(req.Labels) > 0 {
-		payload["labels"] = strings.Join(req.Labels, ",")
+	if req.Labels != nil {
+		payload["labels"] = strings.Join(*req.Labels, ",")
 	}
 
 	path := fmt.Sprintf("/projects/%s/%s/%d", projectPath(ref.Repo), threadKind(ref), ref.Number)
