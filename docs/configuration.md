@@ -17,7 +17,8 @@ directory and the user agent) into an explicit `Config` for `issuex.New`.
 `Env.ParseRemote` and `Env.ParseIssueURL` also use the two API URL variables,
 to recognise the host of a self-hosted forge. The package functions
 `ParseRemote` and `ParseIssueURL` read no variable and recognise a host only by
-`github` or `gitlab` in its name.
+the rules of the registered forges: `github` or `gitlab` in its name for the two
+built-in forges.
 
 | Variable | Meaning | Read in |
 |---|---|---|
@@ -34,7 +35,7 @@ it leaves empty (`withDefaults` in `issuex/options.go`):
 
 | Field | Default |
 |---|---|
-| `APIURL` | the forge's default for the host of `Repo`, else of `RemoteURL`: `https://api.github.com` for `github.com` or no host, `https://<host>/api/v3` for another GitHub host, `https://gitlab.com/api/v4` for `gitlab.com` or no host, `https://<host>/api/v4` for another GitLab host |
+| `APIURL` | the registered default of the forge for the host of `Repo`, else of `RemoteURL`: `https://api.github.com` for `github.com` or no host, `https://<host>/api/v3` for another GitHub host, `https://gitlab.com/api/v4` for `gitlab.com` or no host, `https://<host>/api/v4` for another GitLab host |
 | `Token` | none: no credential header is sent |
 | `UserAgent` | `agent-fox` |
 | `Transport` | `http.DefaultTransport` (its proxy rule is Go's) |
@@ -43,9 +44,11 @@ it leaves empty (`withDefaults` in `issuex/options.go`):
 | `Timeout` | 30 seconds for one request's whole answer, a rate-limit wait and its retry included |
 | `MaxResponseBytes` | 8 MiB (8,388,608 bytes) |
 
-With no `Forge` named, the API URL decides when it names exactly one of
-`github` and `gitlab`, else the host of `RemoteURL`. If neither decides, the
-result is `ErrAmbiguousForge` and nothing is sent. An API URL that is not an
+With no `Forge` named, the API URL decides when exactly one registered forge
+recognises it (GitHub and GitLab: `github` or `gitlab` in the URL), else the
+host of `RemoteURL` when exactly one forge recognises it. If neither decides,
+or two forges recognise the value, the result is `ErrAmbiguousForge` and
+nothing is sent; the order the forges were registered in never decides. An API URL that is not an
 absolute `https` or `http` URL with a host, or that has userinfo, a query or a
 fragment, is `ErrInvalidConfig`.
 
@@ -67,9 +70,11 @@ is another. `GITHUB_TOKEN` is used before `GH_TOKEN`.
 
 1. The host of the request's remote URL, else of its repository. A host is
    classified by `GITHUB_API_URL` or `GITLAB_API_URL` when one names it, then
-   by `github` or `gitlab` in its name. A forge the request names must be that
-   host's.
-2. For a repository without a host: the forge the request names.
+   by the registered forge that recognises it (`github` or `gitlab` in its
+   name). A forge the request names must be that host's.
+2. For a repository without a host: the forge the request names. The five
+   variables are GitHub's and GitLab's: a request naming another registered
+   forge gets that forge's default API URL and no token.
 3. The environment: only GitHub variables set (`GITHUB_API_URL`,
    `GITHUB_TOKEN`, `GH_TOKEN`) means GitHub, only GitLab variables set
    (`GITLAB_API_URL`, `GITLAB_TOKEN`) means GitLab. With both or neither set,
@@ -77,8 +82,8 @@ is another. `GITHUB_TOKEN` is used before `GH_TOKEN`.
 4. The origin remote of the request's directory, or of the working directory
    when it is empty.
 
-A host that names neither forge, and is named by neither API URL variable, is
-`ErrAmbiguousForge`; `Env.Config` then returns no configuration, and no request
+A host that no registered forge recognises, or two do, and that neither API URL
+variable names, is `ErrAmbiguousForge`; `Env.Config` then returns no configuration, and no request
 is sent to it. A self-hosted GitLab or GitHub is named with `GITLAB_API_URL` or
 `GITHUB_API_URL`.
 
