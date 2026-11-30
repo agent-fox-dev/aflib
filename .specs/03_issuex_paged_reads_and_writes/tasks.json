@@ -1,0 +1,174 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "03",
+  "spec_name": "issuex_paged_reads_and_writes",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "make check",
+    "linter": "go vet ./...",
+    "spec_tests": "go test -short ./issuex/... ./cmd/issue/..."
+  },
+  "dependencies": [
+    {
+      "spec": "02",
+      "reason": "the operations run on the client issuex.New builds, under its request rules, and fail with its *issuex.Error"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Page the issue and comment lists and add their read-all forms",
+      "criteria": [
+        "REQ-1",
+        "REQ-3",
+        "REQ-6.1",
+        "REQ-6.2"
+      ],
+      "steps": [
+        "Add the task's behaviours for issues and comments to issuex/pagination_test.go, issuex/github_issues_test.go and issuex/gitlab_issues_test.go, and the list and read cases to cmd/issue/github_test.go and cmd/issue/gitlab_test.go; the tables that range over the five paged reads and the five read-all forms hold the issue and comment rows here and gain the pull request rows in task 2. Confirm they fail",
+        "Add Page (Size, Position), the generic List (Items, Next) and the sentinel ErrInvalidRequest; change Client.ListIssues and Client.ListComments to take a Page and return a List; remove IssueFilter.Limit, IssueList and CommentList",
+        "Refuse, before any request, a size outside 1 to 100 and a state, sort or direction outside its values",
+        "Make a position opaque and bound to its operation, repository, number and filter: a position used for anything else, or a string that is none, is ErrInvalidRequest before any request. One shared encoder and checker serves both adapters",
+        "Request one forge page per call with per_page set to the size; the next position exists exactly when GitHub's Link header has rel=\"next\" or GitLab's X-Next-Page is not empty; leave pull requests out of the GitHub issue page and system notes out of the GitLab comment page",
+        "Change ReadIssue on both adapters to return the first page of 100 comments and IssueThread.CommentsNext, removing IssueThread.Truncated; a failed comment read still returns the issue with CommentsErr",
+        "Add one generic read-all loop and ReadAllIssues and ReadAllComments on it: follow positions up to the maximum, read on at the maximum only until one further item or the last page, return the items read with a later page's failure, refuse a maximum below 1",
+        "Give the no-op client the new methods: empty lists for issues and comments",
+        "Move the list form of cmd/issue/call.go to ReadAllIssues with --limit as the maximum, and the read form to ReadIssue followed, when CommentsNext is not empty, by ReadAllComments with a maximum of 500; the envelope, the truncation warning and the `next` entry stay as they are",
+        "Update docs/api.md for the paged reads and the read-all forms; run `make api-golden` and `make doc`, then `make check`"
+      ],
+      "touches": [
+        "issuex/client.go",
+        "issuex/types.go",
+        "issuex/errors.go",
+        "issuex/page.go",
+        "issuex/github_issues.go",
+        "issuex/gitlab_issues.go",
+        "issuex/noop.go",
+        "issuex/pagination_test.go",
+        "issuex/github_issues_test.go",
+        "issuex/gitlab_issues_test.go",
+        "issuex/noop_test.go",
+        "issuex/smoke_test.go",
+        "cmd/issue/call.go",
+        "cmd/issue/github_test.go",
+        "cmd/issue/gitlab_test.go",
+        "docs/api.md",
+        "testdata/api/issuex.golden",
+        "docs/generated/issuex.txt"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Page a pull request's files, check runs and reviews",
+      "criteria": [
+        "REQ-2"
+      ],
+      "steps": [
+        "Add the task's behaviours to issuex/github_pr_test.go, issuex/gitlab_mr_test.go and issuex/issue222_test.go, extend the size, position and read-all tables of issuex/pagination_test.go to the three pull request reads, and confirm they fail",
+        "Replace ReadChangedFiles, GetCIChecks and GetPRReviews on Client by ListChangedFiles, ListCheckRuns and ListReviews, each taking a Page and returning a List, on the position encoder of task 1; remove fetchPages and maxListPages",
+        "Keep the reviews oldest first on both forges, GitLab's in the order GetPRReviews reports them today",
+        "Make the first page of ListCheckRuns read the pull request's head revision (on GitLab the merge request's latest pipeline) and carry it in the position; a later page reads that revision or pipeline and never the head again",
+        "Answer a pull request with no check runs, and a GitLab merge request with no pipeline, with an empty list and no position",
+        "Add ReadAllChangedFiles, ReadAllCheckRuns and ReadAllReviews on the read-all loop of task 1; the no-op client keeps refusing pull request operations",
+        "Move the pull request read of cmd/issue/call.go to the three read-all forms with a maximum of 3,000 each; the envelope stays as it is",
+        "Update docs/api.md; run `make api-golden` and `make doc`, then `make check`"
+      ],
+      "touches": [
+        "issuex/client.go",
+        "issuex/page.go",
+        "issuex/github_pr.go",
+        "issuex/gitlab_mr.go",
+        "issuex/noop.go",
+        "issuex/github_pr_test.go",
+        "issuex/gitlab_mr_test.go",
+        "issuex/issue222_test.go",
+        "issuex/pagination_test.go",
+        "issuex/noop_test.go",
+        "cmd/issue/call.go",
+        "cmd/issue/github_test.go",
+        "cmd/issue/gitlab_test.go",
+        "docs/api.md",
+        "testdata/api/issuex.golden",
+        "docs/generated/issuex.txt"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Let an issue update set or leave each field",
+      "criteria": [
+        "REQ-4",
+        "REQ-6.3"
+      ],
+      "steps": [
+        "Add the task's behaviours to issuex/github_issues_test.go, issuex/gitlab_issues_test.go and to TestEdit in cmd/issue/github_test.go, and confirm they fail",
+        "Change UpdateIssueRequest so that title, body, state, labels and assignees are each unset or set, an empty value being a set one",
+        "Send exactly the set fields from both adapters, the empty body, label list and assignee list as empty values the forge acts on; refuse an update that sets nothing with ErrInvalidRequest before any request",
+        "On GitLab leave assignees out of the request, and refuse an update that sets only assignees with ErrUnsupportedForge naming gitlab and assignees",
+        "Make the edit form of cmd/issue/call.go set the body exactly when --body or --body-file was given, so that `--body \"\"` clears it, and keep its refusal of an edit whose only change the forge cannot take",
+        "Update docs/cli.md (the edit form can clear the body), docs/api.md and the consequences ADR 01 names: write docs/adr/03-page-every-list-and-make-writes-exact.md recording the paged reads, the read-all bound, the settable update and that the limits ADR 01 names are lifted",
+        "Run `make api-golden` and `make doc`, then `make check`"
+      ],
+      "touches": [
+        "issuex/types.go",
+        "issuex/github_issues.go",
+        "issuex/gitlab_issues.go",
+        "issuex/noop.go",
+        "issuex/github_issues_test.go",
+        "issuex/gitlab_issues_test.go",
+        "issuex/types_test.go",
+        "cmd/issue/call.go",
+        "cmd/issue/github_test.go",
+        "docs/cli.md",
+        "docs/api.md",
+        "docs/adr/03-page-every-list-and-make-writes-exact.md",
+        "testdata/api/issuex.golden",
+        "docs/generated/issuex.txt"
+      ],
+      "depends_on": [
+        1
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Escape path values, refuse long bodies and ensure labels",
+      "criteria": [
+        "REQ-5",
+        "REQ-6.4"
+      ],
+      "steps": [
+        "Add the task's behaviours to issuex/github_issues_test.go, issuex/gitlab_issues_test.go and issuex/bodylimit_test.go, and the create-label cases to cmd/issue/github_test.go and cmd/issue/gitlab_test.go, and confirm they fail",
+        "Escape every owner, repository name and label placed in a GitHub request path with one helper that also escapes `.` and `..` as %2E and %2E%2E and `/` as %2F, and use it in every path the GitHub adapter builds; apply the same rule to the segments projectPath escapes on GitLab",
+        "Set GitLabMaxBodyLength to 1,000,000 and add BodyLimitError (Field, Length, Limit); count the body of CreateIssue, UpdateIssue and CreatePullRequest and the comment of AddComment, CloseIssue and PostReviewComment in Unicode code points and refuse one over the forge's limit before any request",
+        "Replace Client.CreateLabel by EnsureLabel returning the label and whether it existed: create it, and when the forge answers that it exists (GitHub 422 already_exists, GitLab 409 or 400 \"already exists\") read the label by name and return it unchanged; confirm the two forges' read-one-label endpoints against their documentation before relying on them",
+        "Give the no-op client EnsureLabel, returning the given label and false",
+        "Move the create-label form of cmd/issue/call.go to EnsureLabel with the envelope unchanged, and keep the command's own body check on MaxBodyLength",
+        "Update docs/api.md and docs/architecture.md (path escaping, body limits, EnsureLabel); run `make api-golden` and `make doc`, then `make check`"
+      ],
+      "touches": [
+        "issuex/client.go",
+        "issuex/bodylimit.go",
+        "issuex/github.go",
+        "issuex/github_issues.go",
+        "issuex/github_pr.go",
+        "issuex/gitlab.go",
+        "issuex/gitlab_issues.go",
+        "issuex/gitlab_mr.go",
+        "issuex/noop.go",
+        "issuex/bodylimit_test.go",
+        "issuex/github_issues_test.go",
+        "issuex/gitlab_issues_test.go",
+        "issuex/noop_test.go",
+        "cmd/issue/call.go",
+        "cmd/issue/github_test.go",
+        "cmd/issue/gitlab_test.go",
+        "docs/api.md",
+        "docs/architecture.md",
+        "testdata/api/issuex.golden",
+        "docs/generated/issuex.txt"
+      ],
+      "depends_on": [
+        1
+      ]
+    }
+  ]
+}

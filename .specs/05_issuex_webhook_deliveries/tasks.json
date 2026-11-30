@@ -1,0 +1,118 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "05",
+  "spec_name": "issuex_webhook_deliveries",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "make check",
+    "linter": "go vet ./...",
+    "spec_tests": "go test -short ./issuex/... ./internal/..."
+  },
+  "dependencies": [
+    {
+      "spec": "04",
+      "reason": "fills the webhook scheme of the forge registration it defines, for github, gitlab and the test forge"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Recognise and verify deliveries in each forge's scheme",
+      "criteria": [
+        "REQ-1",
+        "REQ-2"
+      ],
+      "steps": [
+        "Add the task's behaviours to new files issuex/webhook_test.go, issuex/github_webhook_test.go and issuex/gitlab_webhook_test.go and to the external test file of package issuex_test, and confirm they fail",
+        "Define in a new file issuex/webhook.go what the Webhook field of issuex.Forge holds, the exported WebhookScheme with Recognises, HeaderOnly, Verify and Reduce, together with Delivery (ID, Event), Reduction (Repository, Sender, Events), Event (Kind, Action, Number, URL, Title, Labels, Label, OnPullRequest, HeadBranch, BaseBranch, Ref, Before, After), the sentinels ErrDeliveryUnverified, ErrDeliveryIdentity and ErrDeliveryMalformed, and DeliveryError with its Field",
+        "Add issuex.DeliveryForge: the first forge of the registry, in registration order, whose scheme recognises the headers; a forge registered without a scheme is passed over",
+        "Add GitHub's scheme in a new file issuex/github_webhook.go and set it on GitHub's registration: recognised by X-Hub-Signature-256, not header-only, verified when that header appears exactly once and equals `sha256=` and the lower-case hex HMAC-SHA256 of the raw body under the secret, compared in constant time; id from X-GitHub-Delivery, event name from X-GitHub-Event",
+        "Add GitLab's scheme in a new file issuex/gitlab_webhook.go and set it on GitLab's registration: recognised by X-Gitlab-Token, header-only, verified when that header appears exactly once and equals the secret, compared in constant time; id from Idempotency-Key, else X-Gitlab-Event-UUID, event name from X-Gitlab-Event",
+        "Refuse every delivery that does not verify, and every delivery under an empty secret, with ErrDeliveryUnverified under one fixed message that holds neither the secret nor a header value, before the id and the event name are looked at",
+        "Check the identity of a verified delivery in one shared helper: an id of 1 to 255 characters from the space to the tilde, and a non-empty event name; otherwise a DeliveryError with Field id or event",
+        "Give the test forge of internal/testforge a scheme of its own (a token header, a delivery header and an event header named for the test forge) and set it on its registration; until tasks 2 and 3 a scheme's Reduce answers no events",
+        "Run `make api-golden` and `make doc`, then `make check`"
+      ],
+      "touches": [
+        "issuex/webhook.go",
+        "issuex/github_webhook.go",
+        "issuex/gitlab_webhook.go",
+        "issuex/registry.go",
+        "issuex/github.go",
+        "issuex/gitlab.go",
+        "internal/testforge",
+        "issuex/webhook_test.go",
+        "issuex/github_webhook_test.go",
+        "issuex/gitlab_webhook_test.go",
+        "issuex/registry_external_test.go",
+        "testdata/api/issuex.golden",
+        "docs/generated/issuex.txt"
+      ],
+      "takes_handoffs": [
+        "04:H-1"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Reduce GitHub deliveries to forge-neutral events",
+      "criteria": [
+        "REQ-3",
+        "REQ-5"
+      ],
+      "steps": [
+        "Confirm the field names of GitHub's issues, issue_comment, pull_request and push payloads against GitHub's webhook documentation, and add one cut-down payload fixture per mapped event and action under issuex/testdata",
+        "Add the task's behaviours to issuex/github_webhook_test.go and the body table to issuex/webhook_test.go, the GitLab rows of the shared tables left for task 3, and confirm they fail",
+        "Add one shared decoder used by every scheme: it accepts exactly one JSON object and nothing after it, else a DeliveryError with ErrDeliveryMalformed and Field body, and reads a required field by its dotted path, answering a DeliveryError naming the path when the field is absent or of another JSON type; a number must be an integer",
+        "Reduce `issues` opened, edited, closed, reopened, labeled and unlabeled to one issue event with number, web URL, title, label names and, for the two label actions, the label; `issue_comment` created to one comment event that says whether the issue is a pull request; `pull_request` opened, reopened, synchronize and closed to one pull request event, a closed one that was merged as merged, with head and base branch; `push` to one push event with ref, before and after",
+        "Answer every other event name and action with no events and no error, and give the repository path from repository.full_name and the sender from sender.login, each empty when the body does not name it",
+        "Pass every text through whole and drop no event: no cut on a title, label, URL or ref",
+        "Reduce the test forge's own payload in internal/testforge to one issue opened event, through the shared decoder",
+        "Run `make api-golden` and `make doc`, then `make check`"
+      ],
+      "touches": [
+        "issuex/webhook.go",
+        "issuex/github_webhook.go",
+        "internal/testforge",
+        "issuex/testdata",
+        "issuex/webhook_test.go",
+        "issuex/github_webhook_test.go",
+        "issuex/registry_external_test.go",
+        "testdata/api/issuex.golden",
+        "docs/generated/issuex.txt"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Reduce GitLab deliveries to the same events",
+      "criteria": [
+        "REQ-4"
+      ],
+      "steps": [
+        "Confirm the field names of GitLab's Issue Hook, Note Hook, Merge Request Hook, Push Hook and Tag Push Hook payloads against GitLab's webhook documentation, and add one cut-down payload fixture per mapped event and action under issuex/testdata",
+        "Add the task's behaviours to issuex/gitlab_webhook_test.go, add the GitLab rows to the shared tables of the rules of every reduction, and confirm they fail",
+        "Reduce `Issue Hook` open, close and reopen to one issue event opened, closed or reopened with number, web URL, title and the titles of the body's labels",
+        "Reduce `Issue Hook` update to an edited event when changes holds a title or a description, then one unlabeled event per label of changes.labels.previous missing from current and one labeled event per label of current missing from previous, each group in ascending name order; an update that changes none of these gives no events",
+        "Reduce `Note Hook` on an issue or a merge request to one comment event with that thread's number and whether it is a merge request, and a note on anything else to no events",
+        "Reduce `Merge Request Hook` open, close, reopen and merge to one pull request event, and update to synchronize only when object_attributes.oldrev is present, with source and target branch; reduce `Push Hook` and `Tag Push Hook` to one push event",
+        "Give the repository path from project.path_with_namespace and the sender from user.username, or user_username in a push body, on the shared decoder of task 2, with its required-field errors",
+        "Write docs/adr/05-verify-and-reduce-webhook-deliveries-in-the-adapter.md: the scheme in the registration, verification before identity, the empty secret, the event vocabulary and what stays with the consumer",
+        "Update docs/api.md and docs/architecture.md (WebhookScheme, DeliveryForge, Delivery, Reduction, Event, the three sentinels and the mapping table) and README.md's description of issuex",
+        "Run `make api-golden` and `make doc`, then `make check`"
+      ],
+      "touches": [
+        "issuex/webhook.go",
+        "issuex/gitlab_webhook.go",
+        "issuex/testdata",
+        "issuex/gitlab_webhook_test.go",
+        "issuex/github_webhook_test.go",
+        "issuex/webhook_test.go",
+        "docs/adr/05-verify-and-reduce-webhook-deliveries-in-the-adapter.md",
+        "docs/api.md",
+        "docs/architecture.md",
+        "README.md",
+        "testdata/api/issuex.golden",
+        "docs/generated/issuex.txt"
+      ]
+    }
+  ]
+}
