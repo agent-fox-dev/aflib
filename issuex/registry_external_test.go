@@ -2,8 +2,13 @@ package issuex_test
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -151,6 +156,78 @@ func TestWebhookScheme_ReducesTheTestForgesOwnPayloadByTheSharedRules(t *testing
 				t.Errorf("Reduce(%s) gave events %+v, want %+v", tc.name, r.Events, tc.events)
 			}
 		})
+	}
+}
+
+// A server that holds a signed GitHub delivery finds its forge from the
+// headers, sees that the body has to be read, verifies the signature and
+// reduces the body to the event it relays; one changed byte undoes the
+// signature.
+func TestDeliveryForge_VerifiesAndReducesASignedGitHubDelivery(t *testing.T) {
+	const secret = "a webhook secret"
+	body, err := os.ReadFile(filepath.Join("testdata", "webhook", "github_issues_labeled.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	h := http.Header{}
+	h.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	h.Set("X-GitHub-Delivery", "72d3162e-cc78-11e3-81ab-4c9367dc0958")
+	h.Set("X-GitHub-Event", "issues")
+
+	f, ok := issuex.DeliveryForge(h)
+	if !ok || f.Name != issuex.ForgeTypeGitHub || f.Webhook.HeaderOnly() {
+		t.Fatalf("DeliveryForge = %q, %v; want github, whose scheme needs the body", f.Name, ok)
+	}
+	d, err := f.Webhook.Verify(h, body, secret)
+	if err != nil || d.ID != "72d3162e-cc78-11e3-81ab-4c9367dc0958" || d.Event != "issues" {
+		t.Fatalf("Verify = %+v, %v; want the header's delivery id and the event issues", d, err)
+	}
+	r, err := f.Webhook.Reduce(d.Event, body)
+	if err != nil || r.Repository != "o/r" || r.Sender != "ada" || len(r.Events) != 1 {
+		t.Fatalf("Reduce = %+v, %v; want o/r, ada and one event", r, err)
+	}
+	if e := r.Events[0]; e.Kind != issuex.EventIssue || e.Action != "labeled" || e.Number != 42 || e.Label != "p1" {
+		t.Errorf("Reduce gave %+v, want issue labeled, number 42, label p1", e)
+	}
+
+	tampered := slices.Clone(body)
+	tampered[len(tampered)/2] ^= 1
+	if _, err := f.Webhook.Verify(h, tampered, secret); !errors.Is(err, issuex.ErrDeliveryUnverified) {
+		t.Errorf("Verify(one body byte changed) error = %v, want ErrDeliveryUnverified", err)
+	}
+}
+
+// A forge registered outside issuex has its deliveries found, verified and
+// reduced through the same calls as GitHub's and GitLab's.
+func TestDeliveryForge_VerifiesAndReducesATestForgeDelivery(t *testing.T) {
+	const secret = "a webhook secret"
+	h := http.Header{}
+	h.Set(testforge.TokenHeader, secret)
+	h.Set(testforge.DeliveryHeader, "d1")
+	h.Set(testforge.EventHeader, "ticket")
+	body := []byte(`{"action":"opened","ticket":{"number":1,"title":"A bug"},"repository":{"path":"o/r"},"sender":{"login":"ada"}}`)
+
+	f, ok := issuex.DeliveryForge(h)
+	if !ok || f.Name != testforge.Name {
+		t.Fatalf("DeliveryForge(the test forge's headers) = %q, %v; want testforge", f.Name, ok)
+	}
+	for _, other := range []string{"X-Hub-Signature-256", "X-Gitlab-Token"} {
+		if g, _ := issuex.DeliveryForge(http.Header{other: {secret}}); g.Name == testforge.Name {
+			t.Errorf("DeliveryForge(%s) = testforge, want GitHub's or GitLab's", other)
+		}
+	}
+	d, err := f.Webhook.Verify(h, body, secret)
+	if err != nil || d.ID != "d1" || d.Event != "ticket" {
+		t.Fatalf("Verify = %+v, %v; want delivery d1 of event ticket", d, err)
+	}
+	if _, err := f.Webhook.Verify(h, body, "another secret"); !errors.Is(err, issuex.ErrDeliveryUnverified) {
+		t.Errorf("Verify(another secret) error = %v, want ErrDeliveryUnverified", err)
+	}
+	r, err := f.Webhook.Reduce(d.Event, body)
+	if err != nil || len(r.Events) != 1 || r.Events[0].Kind != issuex.EventIssue || r.Events[0].Action != "opened" {
+		t.Errorf("Reduce = %+v, %v; want one issue opened event", r, err)
 	}
 }
 
