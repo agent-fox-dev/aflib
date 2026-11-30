@@ -3,7 +3,7 @@
   "spec_id": "03",
   "spec_name": "issuex_paged_reads_and_writes",
   "schema_version": 3,
-  "updated_at": "2026-11-30T20:13:00Z",
+  "updated_at": "2026-11-30T20:14:42Z",
   "tasks": [
     {
       "id": 1,
@@ -860,7 +860,35 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "a path's smoke test, written after every task has landed; the paths it runs are live, so it passes on its first run",
+          "tests": [
+            {
+              "test": "./issuex:TestSmoke_AServerReadsIssuesPageByPage",
+              "passed": {
+                "at": "2026-11-30T20:14:42Z",
+                "tree": "97d419d875b7a411a59e0bd5e6222059cfffa268"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "a path's smoke test, written after every task has landed; the paths it runs are live, so it passes on its first run",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestAnOperatorClearsABodyThenListsIssues",
+              "passed": {
+                "at": "2026-11-30T20:14:42Z",
+                "tree": "97d419d875b7a411a59e0bd5e6222059cfffa268"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

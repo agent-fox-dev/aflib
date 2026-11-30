@@ -291,6 +291,40 @@ func TestCommentFromStdin(t *testing.T) {
 	}
 }
 
+// An operator with GITHUB_TOKEN set clears an issue's body, then lists the
+// repository's issues with --limit 2: the edit sends body "", and the list,
+// read through the read-all form a page at a time, writes two issues,
+// incomplete, and the call that lists more.
+func TestAnOperatorClearsABodyThenListsIssues(t *testing.T) {
+	f := newFakeForge(t)
+	githubEnv(t, f, "tok")
+	f.on("GET", "/repos/o/r/issues/42", 200, ghIssue(42, "open", "Crash on start", false))
+	f.on("GET", "/repos/o/r/issues/42/comments", 200, []any{})
+	f.on("PATCH", "/repos/o/r/issues/42", 200, ghIssue(42, "open", "Crash on start", false))
+	f.onFunc("GET", "/repos/o/r/issues", paged(false, []any{
+		ghIssue(3, "open", "three", false), ghIssue(2, "open", "two", false), ghIssue(1, "open", "one", false),
+	}))
+
+	o := runIssue(t, "", "o/r#42", "--edit", "--body", "")
+	if o.code != 0 {
+		t.Fatalf("edit: exit %d: %s", o.code, o.stdout)
+	}
+	if p := f.find(t, "PATCH", "/repos/o/r/issues/42").Body; p["body"] != "" {
+		t.Errorf("PATCH payload %v, want body \"\"", p)
+	}
+	if len(o.env.SideEffects) != 1 || o.env.SideEffects[0].Action != "edit" || !o.env.SideEffects[0].OK {
+		t.Errorf("side_effects %+v, want the edit", o.env.SideEffects)
+	}
+
+	o = runIssue(t, "", "o/r", "--list", "--limit", "2")
+	if o.code != 0 {
+		t.Fatalf("list: exit %d: %s", o.code, o.stdout)
+	}
+	if res := o.env.Result; len(res.Issues) != 2 || !res.Incomplete || len(o.env.Next) != 1 {
+		t.Errorf("%d issues, incomplete %v, next %+v; want 2, incomplete and a next call", len(res.Issues), res.Incomplete, o.env.Next)
+	}
+}
+
 func TestEdit(t *testing.T) {
 	f := newFakeForge(t)
 	githubEnv(t, f, "tok")

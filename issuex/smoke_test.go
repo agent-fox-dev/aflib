@@ -514,6 +514,79 @@ func TestSmoke_GitHubIssueLifecycle_TS_02_25(t *testing.T) {
 	}
 }
 
+// A server reads a repository's issues page by page: a client built from a
+// Config with no token lists a page of two, then continues with the position
+// it was given and gets the rest and no position. The token in the process's
+// environment is never sent.
+func TestSmoke_AServerReadsIssuesPageByPage(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "env-tok")
+	issues := []map[string]any{
+		{"number": 3, "title": "three", "state": "open"},
+		{"number": 2, "title": "two", "state": "open"},
+		{"number": 1, "title": "one", "state": "open"},
+	}
+	var mu sync.Mutex
+	var lists []*http.Request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/o/r/issues" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		lists = append(lists, r.Clone(context.Background()))
+		mu.Unlock()
+		var page, size int
+		_, _ = fmt.Sscan(r.URL.Query().Get("page"), &page)
+		_, _ = fmt.Sscan(r.URL.Query().Get("per_page"), &size)
+		start := min(max(page-1, 0)*size, len(issues))
+		end := min(start+size, len(issues))
+		if end < len(issues) {
+			w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?page=%d>; rel="next"`, r.Host, r.URL.Path, page+1))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(issues[start:end])
+	}))
+	defer srv.Close()
+
+	c, err := issuex.New(issuex.Config{Forge: issuex.ForgeTypeGitHub, APIURL: srv.URL})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+	ctx := context.Background()
+	repo := issuex.Repo{Owner: "o", Name: "r"}
+
+	a, err := c.ListIssues(ctx, repo, issuex.IssueFilter{}, issuex.Page{Size: 2})
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	b, err := c.ListIssues(ctx, repo, issuex.IssueFilter{}, issuex.Page{Size: 2, Position: a.Next})
+	if err != nil {
+		t.Fatalf("second page: %v", err)
+	}
+
+	var numbers []int
+	for _, iss := range append(a.Items, b.Items...) {
+		numbers = append(numbers, iss.Number)
+	}
+	if len(a.Items) != 2 || len(b.Items) != 1 || !reflect.DeepEqual(numbers, []int{3, 2, 1}) {
+		t.Errorf("pages of %d and %d issues, %v; want 2 and 1, [3 2 1]", len(a.Items), len(b.Items), numbers)
+	}
+	if a.Next == "" || b.Next != "" {
+		t.Errorf("positions %q and %q; want a position, then none", a.Next, b.Next)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(lists) != 2 {
+		t.Fatalf("the forge received %d list requests, want 2", len(lists))
+	}
+	for _, r := range lists {
+		if auth, ok := r.Header["Authorization"]; ok {
+			t.Errorf("a client built with no token sent Authorization %q", auth)
+		}
+	}
+}
+
 // TestSmoke_PullRequestWorkflowAndDefaultMerge_TS_02_26 verifies TS-02-26:
 // Pull request check runs inspection, review commenting, and repository-policy merge end-to-end flow.
 // Verifies: 02-PATH-2
