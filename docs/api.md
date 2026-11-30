@@ -72,10 +72,65 @@ errors were reworked by
 **The client.** `Client` (alias `ForgeClient`) is the interface. Its methods are
 `Authenticated` and `Close`; `GetRepository`; for issues `CreateIssue`,
 `ReadIssue`, `UpdateIssue`, `CloseIssue`, `ListIssues`, `AddComment`,
-`ListComments`, `AddLabels`, `RemoveLabel` and `CreateLabel`; and for pull or
-merge requests `CreatePullRequest`, `ReadPullRequest`, `ReadChangedFiles`,
-`GetPRState`, `GetCIChecks`, `GetPRReviews`, `PostReviewComment`,
+`ListComments`, `AddLabels`, `RemoveLabel` and `EnsureLabel`; and for pull or
+merge requests `CreatePullRequest`, `ReadPullRequest`, `ListChangedFiles`,
+`GetPRState`, `ListCheckRuns`, `ListReviews`, `PostReviewComment`,
 `MergePullRequest` and `ClosePullRequest`.
+
+**Paged reads.** The five lists (`ListIssues`, `ListComments`,
+`ListChangedFiles`, `ListCheckRuns`, `ListReviews`) read one page per call.
+Each takes a `Page` (`Size`, from 1 to 100, and `Position`) and returns a
+`List[T]` (`Items` and `Next`). An empty `Position` reads the first page; the
+`Next` of a page reads the one after it, and is empty on the last page. There
+is no default size. A position is opaque and continues only the read that
+returned it, for the same repository, number, filter and page size. A size
+outside 1 to 100, or a position used for anything else, is `ErrInvalidRequest`
+before anything is sent. A page holds at most `Size` items and may hold fewer
+before the last: pull requests are left out of the issue list, GitLab's system
+notes out of the comments. Comments and reviews are oldest first. The check
+runs are those of the head revision the first page read; later pages read that
+revision even when the head has moved. A pull request with no check runs, or a
+merge request with no pipeline, is an empty list.
+
+`IssueFilter` has `State` (`open`, `closed` or `all`; default `open`), `Sort`
+(`created` or `updated`; default `created`), `Direction` (`asc` or `desc`;
+default `desc`), `Labels` (an issue carries all of them) and `Assignee` (a
+login). Another value of `State`, `Sort` or `Direction` is `ErrInvalidRequest`
+before anything is sent.
+
+`ReadIssue` returns an `IssueThread`: the issue, the first page of 100
+comments and `CommentsNext`, the position `ListComments` continues them at
+with a page size of 100. A failed comment read still returns the issue, with
+`CommentsErr` set.
+
+**Read-all forms.** `ReadAllIssues(ctx, c, repo, filter, max)`,
+`ReadAllComments(ctx, c, ref, max)`, `ReadAllChangedFiles`, `ReadAllCheckRuns`
+and `ReadAllReviews` (each `(ctx, c, ref, max)`) follow the positions from the
+first page until the last page or `max` items, and return the items and whether
+items remained. At `max` they read on only until they see one further item or
+the last page, so "remained" is true only when one was seen. A page after the
+first that fails ends the read with the items read before it and that page's
+error. A `max` below 1 is `ErrInvalidRequest`, and nothing is sent.
+
+**Writes.** `UpdateIssueRequest`'s fields are pointers (`*string` for `Title`,
+`Body` and `State`, `*[]string` for `Labels` and `Assignees`): a nil field is
+left as it is, and a set one is sent, an empty value included, so `new("")`
+clears the body and `new([]string{})` removes every label or assignee. `State`
+is `open` or `closed`. An update that sets nothing, or a state outside those
+two, is `ErrInvalidRequest` before anything is sent. GitLab does not take
+assignees by name: its adapter leaves them out of an update, and an update that
+sets only assignees is `ErrUnsupportedForge`.
+
+An owner, repository name or label in a request path is escaped so that it
+stays one segment: `/` is `%2F`, and a value `.` or `..` is `%2E` or `%2E%2E`.
+A label `type/bug` reaches the forge as that label.
+
+`EnsureLabel(ctx, repo, label)` returns the label and whether it existed. It
+creates the label and returns it as the forge stored it, with `false`; when the
+forge answers that the label exists (GitHub's 422 `already_exists`, GitLab's
+409 or 400 "already exists"), it reads the label by name and returns it
+unchanged, with `true`. It never changes a label, so of two concurrent callers
+both get the same label.
 
 **Construction.** `New(Config)` builds a client; `NewNoOp` builds the no-op
 client. `Config` has the fields:
@@ -132,7 +187,7 @@ second, else the reset header's instant by `Now` plus one second. A cancelled
 context ends the wait, and the cancellation is the result.
 
 **Vocabulary.** `Repo`, `IssueRef`, `Issue`, `IssueThread`, `Comment`,
-`CommentList`, `IssueList`, `IssueFilter`, `PullRequest`, `ChangedFile`,
+`Page`, `List`, `IssueFilter`, `PullRequest`, `ChangedFile`,
 `PRState`, `CheckRun`, `Review`, `Label`, `Repository`, `RepoPermissions` and
 `User`; the request types `CreateIssueRequest`, `UpdateIssueRequest` and
 `CreatePullRequestRequest`; and `MergeMethod` (`MergeMethodDefault`,
@@ -148,15 +203,20 @@ stated wait of a rate limit, and `Unwrap` gives the cause where there was one.
 context ending is returned as the context's error, not as an `*Error`.
 
 The sentinels are `ErrNoToken`, `ErrNotFound`, `ErrConflict`, `ErrRateLimited`,
-`ErrUnsupportedForge`, `ErrAmbiguousForge` and `ErrInvalidConfig`.
+`ErrUnsupportedForge`, `ErrAmbiguousForge`, `ErrInvalidConfig` and
+`ErrInvalidRequest`, a call refused before anything is sent.
 `errors.Is` on an `*Error` gives `ErrNotFound` for a 404, `ErrConflict` for a
 405, a 409 or GitLab's 406, and `ErrRateLimited` for `KindRateLimited`. The
 predicates `IsNotFound`, `IsConflict`, `IsRateLimited` and `IsNoToken` agree
 with them.
 
-**Limits.** `GitHubMaxBodyLength` and `GitLabMaxBodyLength` are the largest body
-each forge accepts; `MaxBodyLength` returns the limit of a `Client`
-(`BodyLimiter`). `MaxResponseBodyBytes` (alias `MaxResponseBytes`) bounds what
+**Limits.** `GitHubMaxBodyLength` (65,536) and `GitLabMaxBodyLength`
+(1,000,000) are the largest body each forge accepts, in Unicode code points;
+`MaxBodyLength` returns the limit of a `Client` (`BodyLimiter`). The client
+refuses a longer body (`CreateIssue`, `UpdateIssue`, `CreatePullRequest`) or
+comment (`AddComment`, `CloseIssue`, `PostReviewComment`) before anything is
+sent, with a `*BodyLimitError` (`Field`, `body` or `comment`; `Length`;
+`Limit`), which is `ErrInvalidRequest`. `MaxResponseBodyBytes` (alias `MaxResponseBytes`) bounds what
 `ReadResponse`, `ReadResponseBody` and `LimitResponseBody` read, for a caller
 that reads a body itself; they cut a longer body.
 

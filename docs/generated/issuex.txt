@@ -5,12 +5,13 @@ CONSTANTS
 
 const (
 	GitHubMaxBodyLength = 65536
-	GitLabMaxBodyLength = 1048576
+	GitLabMaxBodyLength = 1000000
 )
-    The largest body, in characters, each forge accepts for an issue, a pull
-    or merge request, or a comment. A body over the limit is refused outright
-    (GitHub answers 422), so a caller that renders an unbounded body measures it
-    against MaxBodyLength first.
+    The largest body, in Unicode code points, each forge accepts for an issue,
+    a pull or merge request, or a comment. A body over the limit is refused
+    outright (GitHub answers 422), so the client refuses it before sending
+    anything, and a caller that renders an unbounded body measures it against
+    MaxBodyLength first.
 
 const MaxResponseBodyBytes = 8 << 20
     MaxResponseBodyBytes is the maximum number of bytes read from an HTTP
@@ -44,6 +45,9 @@ var (
 
 	// ErrInvalidConfig indicates a Config a client cannot be built from.
 	ErrInvalidConfig = errors.New("invalid configuration")
+
+	// ErrInvalidRequest indicates a call the client refuses before anything is sent.
+	ErrInvalidRequest = errors.New("invalid request")
 )
     Sentinel errors defined by the issuex package.
 
@@ -73,8 +77,8 @@ func MaxBodyLength(c Client) int
     not report one gets the smallest known limit, GitHub's, so a body measured
     against it fits every forge.
 
-    The limits are in characters; a caller measuring in bytes (len) is safe,
-    because a body never has more characters than bytes.
+    The limits are in code points; a caller measuring in bytes (len) is safe,
+    because a body never has more code points than bytes.
 
 func ReadResponse(resp *http.Response) ([]byte, error)
     ReadResponse reads resp.Body bounded to MaxResponseBodyBytes (8 MB) and
@@ -93,6 +97,24 @@ func RegisterAdapter(forge ForgeType, factory func(Config) (Client, error))
 
 TYPES
 
+type BodyLimitError struct {
+	// Field is the text refused: body, or comment.
+	Field string
+	// Length is the text's length in Unicode code points.
+	Length int
+	// Limit is the forge's limit, in code points.
+	Limit int
+}
+    BodyLimitError is a write the client refused, before sending anything,
+    because a text in it is longer than the forge takes. It is
+    ErrInvalidRequest.
+
+func (e *BodyLimitError) Error() string
+    Error names the field, its length and the limit, never the text.
+
+func (e *BodyLimitError) Unwrap() error
+    Unwrap is ErrInvalidRequest: the write was refused before it was sent.
+
 type BodyLimiter interface {
 	MaxBodyLength() int
 }
@@ -106,6 +128,10 @@ type ChangedFile struct {
 }
     ChangedFile represents a file modified in a pull request.
 
+func ReadAllChangedFiles(ctx context.Context, c Client, ref IssueRef, max int) ([]ChangedFile, bool, error)
+    ReadAllChangedFiles reads the files a pull request changes, through
+    ListChangedFiles, as ReadAllIssues reads issues.
+
 type CheckRun struct {
 	Name       string `json:"name"`
 	Status     string `json:"status"`
@@ -114,6 +140,11 @@ type CheckRun struct {
 	URL        string `json:"url,omitempty"`
 }
     CheckRun represents a CI check run or pipeline job.
+
+func ReadAllCheckRuns(ctx context.Context, c Client, ref IssueRef, max int) ([]CheckRun, bool, error)
+    ReadAllCheckRuns reads the check runs of a pull request's head revision,
+    through ListCheckRuns, as ReadAllIssues reads issues. Every page is of the
+    revision the first page read, however the head moves meanwhile.
 
 type Client interface {
 	// Lifecycle methods
@@ -128,20 +159,20 @@ type Client interface {
 	ReadIssue(ctx context.Context, ref IssueRef) (IssueThread, error)
 	UpdateIssue(ctx context.Context, ref IssueRef, req UpdateIssueRequest) (Issue, error)
 	CloseIssue(ctx context.Context, ref IssueRef, comment string) error
-	ListIssues(ctx context.Context, repo Repo, filter IssueFilter) (IssueList, error)
+	ListIssues(ctx context.Context, repo Repo, filter IssueFilter, page Page) (List[Issue], error)
 	AddComment(ctx context.Context, ref IssueRef, body string) (string, error)
-	ListComments(ctx context.Context, ref IssueRef) (CommentList, error)
+	ListComments(ctx context.Context, ref IssueRef, page Page) (List[Comment], error)
 	AddLabels(ctx context.Context, ref IssueRef, labels []string) error
 	RemoveLabel(ctx context.Context, ref IssueRef, label string) error
-	CreateLabel(ctx context.Context, repo Repo, label Label) error
+	EnsureLabel(ctx context.Context, repo Repo, label Label) (Label, bool, error)
 
 	// Pull request operations
 	CreatePullRequest(ctx context.Context, repo Repo, req CreatePullRequestRequest) (PullRequest, error)
 	ReadPullRequest(ctx context.Context, ref IssueRef) (PullRequest, error)
-	ReadChangedFiles(ctx context.Context, ref IssueRef) ([]ChangedFile, error)
+	ListChangedFiles(ctx context.Context, ref IssueRef, page Page) (List[ChangedFile], error)
 	GetPRState(ctx context.Context, ref IssueRef) (PRState, error)
-	GetCIChecks(ctx context.Context, ref IssueRef) ([]CheckRun, error)
-	GetPRReviews(ctx context.Context, ref IssueRef) ([]Review, error)
+	ListCheckRuns(ctx context.Context, ref IssueRef, page Page) (List[CheckRun], error)
+	ListReviews(ctx context.Context, ref IssueRef, page Page) (List[Review], error)
 	PostReviewComment(ctx context.Context, ref IssueRef, body string) error
 	MergePullRequest(ctx context.Context, ref IssueRef, opts MergeOptions) (MergeResult, error)
 	ClosePullRequest(ctx context.Context, ref IssueRef) error
@@ -172,11 +203,9 @@ type Comment struct {
 }
     Comment represents an issue comment.
 
-type CommentList struct {
-	Comments  []Comment `json:"comments"`
-	Truncated bool      `json:"truncated"`
-}
-    CommentList contains comments returned from an issue.
+func ReadAllComments(ctx context.Context, c Client, ref IssueRef, max int) ([]Comment, bool, error)
+    ReadAllComments reads the comments of the issue or pull request ref,
+    oldest first, through ListComments, as ReadAllIssues reads issues.
 
 type Config struct {
 	// Forge names the forge, github or gitlab. Empty means the forge is told
@@ -362,21 +391,22 @@ type Issue struct {
 }
     Issue represents an issue or pull request metadata.
 
+func ReadAllIssues(ctx context.Context, c Client, repo Repo, filter IssueFilter, max int) ([]Issue, bool, error)
+    ReadAllIssues reads the issues of repo the filter selects, through
+    ListIssues, until the last page or max issues, and reports whether more
+    remained. It reads on at max only until it sees one further issue or the
+    last page, so more is true only when one was seen. A page after the first
+    that fails ends the read with the issues read before it, false, and the
+    failure. A max below 1 is ErrInvalidRequest, and nothing is sent.
+
 type IssueFilter struct {
 	State     string   `json:"state,omitempty"`
 	Labels    []string `json:"labels,omitempty"`
 	Assignee  string   `json:"assignee,omitempty"`
 	Sort      string   `json:"sort,omitempty"`
 	Direction string   `json:"direction,omitempty"`
-	Limit     int      `json:"limit,omitempty"`
 }
     IssueFilter configures issue list filtering.
-
-type IssueList struct {
-	Issues     []Issue `json:"issues"`
-	Incomplete bool    `json:"incomplete"`
-}
-    IssueList contains issues returned from a query.
 
 type IssueRef struct {
 	Repo          Repo `json:"repo"`
@@ -399,12 +429,15 @@ func (r IssueRef) URL() string
     URL returns the canonical web URL for the issue or pull request.
 
 type IssueThread struct {
-	Issue       Issue     `json:"issue"`
-	Comments    []Comment `json:"comments"`
-	Truncated   bool      `json:"truncated"`
-	CommentsErr error     `json:"comments_err,omitempty"`
+	Issue        Issue     `json:"issue"`
+	Comments     []Comment `json:"comments"`
+	CommentsNext string    `json:"comments_next,omitempty"`
+	CommentsErr  error     `json:"comments_err,omitempty"`
 }
-    IssueThread represents an issue and its comments.
+    IssueThread represents an issue and the first page of its comments.
+    CommentsNext is the position ListComments continues them at, with a page
+    size of 100, and empty when there are no more. CommentsErr is the failure of
+    the comment read, the issue being read all the same.
 
 type Kind string
     Kind is the way a request failed.
@@ -425,6 +458,15 @@ type Label struct {
 	Description string `json:"description,omitempty"`
 }
     Label represents an issue label.
+
+type List[T any] struct {
+	Items []T
+	Next  string
+}
+    List is one page of a list: its Items, in the forge's order, and Next, the
+    position of the page that follows, empty on the last page. Next is opaque:
+    it continues only the read that returned it, for the same repository,
+    number, filter and page size; any other use is ErrInvalidRequest.
 
 type MergeMethod string
     MergeMethod defines the strategy used when merging a pull request.
@@ -478,20 +520,12 @@ func (c *NoOpClient) CreateIssue(ctx context.Context, repo Repo, req CreateIssue
     CreateIssue performs no remote operation and returns a zero-value Issue and
     nil.
 
-func (c *NoOpClient) CreateLabel(ctx context.Context, repo Repo, label Label) error
-    CreateLabel performs no remote operation and returns nil.
-
 func (c *NoOpClient) CreatePullRequest(ctx context.Context, repo Repo, req CreatePullRequestRequest) (PullRequest, error)
     CreatePullRequest returns an error indicating that PR operations require an
     active forge client.
 
-func (c *NoOpClient) GetCIChecks(ctx context.Context, ref IssueRef) ([]CheckRun, error)
-    GetCIChecks returns an error indicating that PR operations require an active
-    forge client.
-
-func (c *NoOpClient) GetPRReviews(ctx context.Context, ref IssueRef) ([]Review, error)
-    GetPRReviews returns an error indicating that PR operations require an
-    active forge client.
+func (c *NoOpClient) EnsureLabel(ctx context.Context, repo Repo, label Label) (Label, bool, error)
+    EnsureLabel performs no remote operation and returns label, false and nil.
 
 func (c *NoOpClient) GetPRState(ctx context.Context, ref IssueRef) (PRState, error)
     GetPRState returns an error indicating that PR operations require an active
@@ -500,11 +534,23 @@ func (c *NoOpClient) GetPRState(ctx context.Context, ref IssueRef) (PRState, err
 func (c *NoOpClient) GetRepository(ctx context.Context, repo Repo) (Repository, error)
     GetRepository returns a zero-value Repository and nil error.
 
-func (c *NoOpClient) ListComments(ctx context.Context, ref IssueRef) (CommentList, error)
-    ListComments returns a zero-value CommentList and nil.
+func (c *NoOpClient) ListChangedFiles(ctx context.Context, ref IssueRef, page Page) (List[ChangedFile], error)
+    ListChangedFiles returns an error indicating that PR operations require an
+    active forge client.
 
-func (c *NoOpClient) ListIssues(ctx context.Context, repo Repo, filter IssueFilter) (IssueList, error)
-    ListIssues returns a zero-value IssueList and nil.
+func (c *NoOpClient) ListCheckRuns(ctx context.Context, ref IssueRef, page Page) (List[CheckRun], error)
+    ListCheckRuns returns an error indicating that PR operations require an
+    active forge client.
+
+func (c *NoOpClient) ListComments(ctx context.Context, ref IssueRef, page Page) (List[Comment], error)
+    ListComments returns an empty List and nil.
+
+func (c *NoOpClient) ListIssues(ctx context.Context, repo Repo, filter IssueFilter, page Page) (List[Issue], error)
+    ListIssues returns an empty List and nil.
+
+func (c *NoOpClient) ListReviews(ctx context.Context, ref IssueRef, page Page) (List[Review], error)
+    ListReviews returns an error indicating that PR operations require an active
+    forge client.
 
 func (c *NoOpClient) MergePullRequest(ctx context.Context, ref IssueRef, opts MergeOptions) (MergeResult, error)
     MergePullRequest returns an error indicating that PR operations require an
@@ -512,10 +558,6 @@ func (c *NoOpClient) MergePullRequest(ctx context.Context, ref IssueRef, opts Me
 
 func (c *NoOpClient) PostReviewComment(ctx context.Context, ref IssueRef, body string) error
     PostReviewComment returns an error indicating that PR operations require an
-    active forge client.
-
-func (c *NoOpClient) ReadChangedFiles(ctx context.Context, ref IssueRef) ([]ChangedFile, error)
-    ReadChangedFiles returns an error indicating that PR operations require an
     active forge client.
 
 func (c *NoOpClient) ReadIssue(ctx context.Context, ref IssueRef) (IssueThread, error)
@@ -539,6 +581,15 @@ type PRState struct {
 	HeadSHA string `json:"head_sha"`
 }
     PRState represents lightweight pull request state.
+
+type Page struct {
+	Size     int
+	Position string
+}
+    Page asks a paged read for one page: Size items, from 1 to 100, at Position,
+    the Next of the page before, or the first page when Position is empty.
+    There is no default size: a Size outside 1 to 100 is ErrInvalidRequest,
+    and nothing is sent.
 
 type PullRequest struct {
 	Number     int        `json:"number"`
@@ -615,14 +666,21 @@ type Review struct {
 }
     Review represents a pull request review.
 
+func ReadAllReviews(ctx context.Context, c Client, ref IssueRef, max int) ([]Review, bool, error)
+    ReadAllReviews reads the reviews of a pull request, oldest first, through
+    ListReviews, as ReadAllIssues reads issues.
+
 type UpdateIssueRequest struct {
-	Title     string   `json:"title,omitempty"`
-	Body      string   `json:"body,omitempty"`
-	State     string   `json:"state,omitempty"`
-	Labels    []string `json:"labels,omitempty"`
-	Assignees []string `json:"assignees,omitempty"`
+	Title     *string   `json:"title,omitempty"`
+	Body      *string   `json:"body,omitempty"`
+	State     *string   `json:"state,omitempty"`
+	Labels    *[]string `json:"labels,omitempty"`
+	Assignees *[]string `json:"assignees,omitempty"`
 }
-    UpdateIssueRequest specifies parameters for updating an issue.
+    UpdateIssueRequest specifies the fields an update changes. A nil field is
+    left as it is; a set one is sent, an empty value included, so that new("")
+    clears the body and new([]string{}) removes every label or assignee.
+    State is open or closed.
 
 type User struct {
 	Login string `json:"login"`
