@@ -3,10 +3,13 @@ package issuex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
+	"net/url"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -95,7 +98,7 @@ func TestGitHub_Issue_Unauthenticated_ErrNoToken_TS_02_8(t *testing.T) {
 		t.Errorf("CreateIssue: expected IsNoToken, got %v", err1)
 	}
 
-	_, err2 := c.UpdateIssue(ctx, ref, UpdateIssueRequest{Title: "t"})
+	_, err2 := c.UpdateIssue(ctx, ref, UpdateIssueRequest{Title: new("t")})
 	if !IsNoToken(err2) {
 		t.Errorf("UpdateIssue: expected IsNoToken, got %v", err2)
 	}
@@ -120,9 +123,9 @@ func TestGitHub_Issue_Unauthenticated_ErrNoToken_TS_02_8(t *testing.T) {
 		t.Errorf("RemoveLabel: expected IsNoToken, got %v", err6)
 	}
 
-	err7 := c.CreateLabel(ctx, repo, Label{Name: "lbl"})
+	_, _, err7 := c.EnsureLabel(ctx, repo, Label{Name: "lbl"})
 	if !IsNoToken(err7) {
-		t.Errorf("CreateLabel: expected IsNoToken, got %v", err7)
+		t.Errorf("EnsureLabel: expected IsNoToken, got %v", err7)
 	}
 
 	_, err8 := c.CreatePullRequest(ctx, repo, CreatePullRequestRequest{Title: "t"})
@@ -146,68 +149,49 @@ func TestGitHub_Issue_Unauthenticated_ErrNoToken_TS_02_8(t *testing.T) {
 	}
 }
 
-type testHeaderRoundTripper struct {
-	rt   http.RoundTripper
-	name string
-	val  string
-}
-
-func (h *testHeaderRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	req.Header.Set(h.name, h.val)
-	return h.rt.RoundTrip(req)
-}
-
-// TestGitHub_Issue_Read_TS_02_9 verifies TS-02-9:
-// ReadIssue fetches issue metadata, sets IsPR, and handles comment retrieval and partial failures.
-// Verifies: 02-REQ-3.3, 02-REQ-3.4
+// TestGitHub_Issue_Read_TS_02_9: ReadIssue returns the issue, a pull request
+// when GitHub says so, with its first page of 100 comments and the position
+// that continues them; a failed comment read still returns the issue, with
+// CommentsErr.
 func TestGitHub_Issue_Read_TS_02_9(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/comments") {
-			if r.Header.Get("X-Fail-Comments") == "1" {
-				w.WriteHeader(http.StatusInternalServerError)
+	ctx := context.Background()
+	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 7}
+	forge := func(failComments int) string {
+		comments := listHandler(ForgeTypeGitHub, datedComments(ForgeTypeGitHub, 150), failComments, &recorder{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/comments") {
+				comments(w, r)
 				return
 			}
-			w.Write([]byte(`[{"body": "first comment", "user": {"login": "bob"}, "html_url": "https://cmt/1"}]`))
-			return
-		}
-		w.Write([]byte(`{
-			"number": 42,
-			"title": "PR issue",
-			"pull_request": {"url": "https://api.github.com/repos/o/r/pulls/42"}
-		}`))
-	}))
-	defer srv.Close()
+			_, _ = w.Write([]byte(`{"number": 7, "title": "PR issue", "pull_request": {"url": "https://api.github.com/repos/o/r/pulls/7"}}`))
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
 
-	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
-	thread, err := c.ReadIssue(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 42})
+	c := newTestGitHubClient(Config{APIURL: forge(0), Token: "tok"})
+	thread, err := c.ReadIssue(ctx, ref)
 	if err != nil {
 		t.Fatalf("unexpected error on ReadIssue: %v", err)
 	}
-	if !thread.Issue.IsPR {
-		t.Errorf("expected IsPR true, got false")
+	if !thread.Issue.IsPR || thread.Issue.Number != 7 {
+		t.Errorf("issue %+v, want number 7, a pull request", thread.Issue)
 	}
-	if len(thread.Comments) != 1 {
-		t.Fatalf("expected 1 comment, got %d", len(thread.Comments))
+	if len(thread.Comments) != 100 || thread.CommentsNext == "" {
+		t.Fatalf("got %d comments and next %q, want the first 100 and a position", len(thread.Comments), thread.CommentsNext)
 	}
-	if thread.Comments[0].Body != "first comment" {
-		t.Errorf("expected comment body 'first comment', got %s", thread.Comments[0].Body)
+	rest, err := c.ListComments(ctx, ref, Page{Size: 100, Position: thread.CommentsNext})
+	if err != nil || len(rest.Items) != 50 || rest.Next != "" {
+		t.Fatalf("continuing gave %d comments, next %q, err %v; want the last 50", len(rest.Items), rest.Next, err)
 	}
+	inCreationOrder(t, append(thread.Comments, rest.Items...))
 
-	// Test partial comment failure resilience
-	cFail := newTestGitHubClient(Config{
-		APIURL:    srv.URL,
-		Token:     "tok",
-		Transport: &testHeaderRoundTripper{rt: http.DefaultTransport, name: "X-Fail-Comments", val: "1"},
-	})
-	threadFail, errFail := cFail.ReadIssue(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 42})
+	threadFail, errFail := newTestGitHubClient(Config{APIURL: forge(1), Token: "tok"}).ReadIssue(ctx, ref)
 	if errFail != nil {
 		t.Fatalf("expected nil error on ReadIssue with comment failure, got: %v", errFail)
 	}
-	if threadFail.Issue.Number != 42 {
-		t.Errorf("expected issue number 42, got %d", threadFail.Issue.Number)
-	}
-	if threadFail.CommentsErr == nil {
-		t.Errorf("expected non-nil CommentsErr, got nil")
+	if threadFail.Issue.Number != 7 || threadFail.CommentsErr == nil {
+		t.Errorf("issue %d, CommentsErr %v; want issue 7 and the comment read's failure", threadFail.Issue.Number, threadFail.CommentsErr)
 	}
 }
 
@@ -261,7 +245,7 @@ func TestGitHub_Issue_UpdateAndClose_TS_02_11(t *testing.T) {
 	ctx := context.Background()
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 5}
 
-	upd, errUpd := c.UpdateIssue(ctx, ref, UpdateIssueRequest{Title: "New Title"})
+	upd, errUpd := c.UpdateIssue(ctx, ref, UpdateIssueRequest{Title: new("New Title")})
 	if errUpd != nil {
 		t.Fatalf("unexpected error on UpdateIssue: %v", errUpd)
 	}
@@ -285,75 +269,129 @@ func TestGitHub_Issue_UpdateAndClose_TS_02_11(t *testing.T) {
 	if calls[2] != "PATCH /repos/o/r/issues/5" {
 		t.Errorf("expected call[2] to be issue PATCH, got %s", calls[2])
 	}
-}
 
-// TestGitHub_Issue_List_TS_02_12 verifies TS-02-12:
-// ListIssues paginates issue results, applies query filters, excludes pull requests, and flags incomplete results.
-// Verifies: 02-REQ-3.8
-func TestGitHub_Issue_List_TS_02_12(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		if q.Get("state") != "open" {
-			t.Errorf("expected state open, got %s", q.Get("state"))
-		}
-		if q.Get("labels") != "bug,p1" {
-			t.Errorf("expected labels bug,p1, got %s", q.Get("labels"))
-		}
-		if q.Get("assignee") != "alice" {
-			t.Errorf("expected assignee alice, got %s", q.Get("assignee"))
-		}
-		if q.Get("sort") != "updated" {
-			t.Errorf("expected sort updated, got %s", q.Get("sort"))
-		}
-		if q.Get("direction") != "desc" {
-			t.Errorf("expected direction desc, got %s", q.Get("direction"))
-		}
-		w.Write([]byte(`[
-			{"number": 1, "title": "Genuine issue 1"},
-			{"number": 2, "title": "Pull Request 2", "pull_request": {}},
-			{"number": 3, "title": "Genuine issue 3"}
-		]`))
-	}))
-	defer srv.Close()
-
-	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
-	list, err := c.ListIssues(context.Background(), Repo{Owner: "o", Name: "r"}, IssueFilter{
-		State: "open", Labels: []string{"bug", "p1"}, Assignee: "alice", Sort: "updated", Direction: "desc", Limit: 2,
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(list.Issues) != 2 {
-		t.Fatalf("expected 2 issues, got %d", len(list.Issues))
-	}
-	if list.Issues[0].Number != 1 {
-		t.Errorf("expected issue 1, got %d", list.Issues[0].Number)
-	}
-	if list.Issues[1].Number != 3 {
-		t.Errorf("expected issue 3, got %d", list.Issues[1].Number)
-	}
-	if list.Incomplete {
-		t.Errorf("expected Incomplete false, got true")
-	}
-}
-
-// TestGitHub_Comment_Operations_TS_02_13 verifies TS-02-13:
-// AddComment posts comment and returns URL, and ListComments paginates up to 500 cap with truncation flag.
-// Verifies: 02-REQ-4.1, 02-REQ-4.2
-func TestGitHub_Comment_Operations_TS_02_13(t *testing.T) {
-	makeCommentPageJSON := func(n int) []byte {
-		var items []map[string]any
-		for i := 0; i < n; i++ {
-			items = append(items, map[string]any{
-				"id":   i + 1,
-				"body": fmt.Sprintf("comment %d", i+1),
-				"user": map[string]any{"login": "user"},
+	// An update sends the fields it sets, an empty value included, and no
+	// other.
+	for _, tc := range []struct {
+		name string
+		req  UpdateIssueRequest
+		want map[string]any
+	}{
+		{"only the title", UpdateIssueRequest{Title: new("t")}, map[string]any{"title": "t"}},
+		{"only the state", UpdateIssueRequest{State: new("closed")}, map[string]any{"state": "closed"}},
+		{"title and labels", UpdateIssueRequest{Title: new("t"), Labels: new([]string{"bug"})}, map[string]any{"title": "t", "labels": []any{"bug"}}},
+		{"an empty body", UpdateIssueRequest{Body: new("")}, map[string]any{"body": ""}},
+		{"no labels", UpdateIssueRequest{Labels: new([]string{})}, map[string]any{"labels": []any{}}},
+		{"a nil label list", UpdateIssueRequest{Labels: new([]string(nil))}, map[string]any{"labels": []any{}}},
+		{"no assignees", UpdateIssueRequest{Assignees: new([]string{})}, map[string]any{"assignees": []any{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, rec := recordingServer(t, func(request) (int, string) {
+				return 200, `{"number": 5, "title": "from the forge", "state": "closed"}`
 			})
-		}
-		b, _ := json.Marshal(items)
-		return b
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+			iss, err := c.UpdateIssue(ctx, ref, tc.req)
+			if err != nil || iss.Number != 5 || iss.Title != "from the forge" || iss.State != "closed" {
+				t.Fatalf("UpdateIssue = %+v, %v; want the issue the forge answered", iss, err)
+			}
+			reqs := rec.all()
+			if len(reqs) != 1 || reqs[0].Method != http.MethodPatch || reqs[0].Path != "/repos/o/r/issues/5" {
+				t.Fatalf("requests %+v, want one PATCH /repos/o/r/issues/5", reqs)
+			}
+			if !reflect.DeepEqual(reqs[0].Body, tc.want) {
+				t.Errorf("PATCH body %v, want %v", reqs[0].Body, tc.want)
+			}
+		})
 	}
+}
 
+// TestGitHub_UpdateIssue_RefusesWhatItCannotSend: an update that sets
+// nothing, or a state GitHub does not have, is refused before anything is
+// sent.
+func TestGitHub_UpdateIssue_RefusesWhatItCannotSend(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		req  UpdateIssueRequest
+		want string
+	}{
+		{"nothing set", UpdateIssueRequest{}, "sets nothing"},
+		{"an unknown state", UpdateIssueRequest{State: new("done")}, `"done"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, rec := recordingServer(t, func(request) (int, string) { return 200, `{"number": 5}` })
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+			iss, err := c.UpdateIssue(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 5}, tc.req)
+			if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(fmt.Sprint(err), tc.want) || !reflect.DeepEqual(iss, Issue{}) {
+				t.Errorf("UpdateIssue = %+v, %v; want the zero Issue and ErrInvalidRequest naming %s", iss, err, tc.want)
+			}
+			if n := len(rec.all()); n != 0 {
+				t.Errorf("%d requests sent, want none", n)
+			}
+		})
+	}
+}
+
+// TestGitHub_Issue_List_TS_02_12: ListIssues asks GitHub for one page of the
+// filter's issues, an empty filter's defaults filled in, and leaves out the
+// pull requests the issue list holds.
+func TestGitHub_Issue_List_TS_02_12(t *testing.T) {
+	ctx := context.Background()
+	repo := Repo{Owner: "o", Name: "r"}
+	t.Run("pull requests left out", func(t *testing.T) {
+		items := []string{fmt.Sprintf(ghIssueJSON, 1), fmt.Sprintf(ghPullJSON, 2), fmt.Sprintf(ghIssueJSON, 3)}
+		srv, _ := listServer(t, ForgeTypeGitHub, items, 0)
+		c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+		first, err := c.ListIssues(ctx, repo, IssueFilter{}, Page{Size: 2})
+		if err != nil || len(first.Items) != 1 || first.Items[0].Number != 1 || first.Items[0].IsPR || first.Next == "" {
+			t.Fatalf("first page %+v, err %v; want issue 1 and a next position", first, err)
+		}
+		second, err := c.ListIssues(ctx, repo, IssueFilter{}, Page{Size: 2, Position: first.Next})
+		if err != nil || len(second.Items) != 1 || second.Items[0].Number != 3 || second.Next != "" {
+			t.Errorf("second page %+v, err %v; want issue 3 and no next position", second, err)
+		}
+	})
+	t.Run("a page of pull requests only", func(t *testing.T) {
+		items := []string{fmt.Sprintf(ghPullJSON, 1), fmt.Sprintf(ghPullJSON, 2), fmt.Sprintf(ghIssueJSON, 3)}
+		srv, _ := listServer(t, ForgeTypeGitHub, items, 0)
+		c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+		first, err := c.ListIssues(ctx, repo, IssueFilter{}, Page{Size: 2})
+		if err != nil || len(first.Items) != 0 || first.Next == "" {
+			t.Fatalf("first page %+v, err %v; want no issues and a next position", first, err)
+		}
+		second, err := c.ListIssues(ctx, repo, IssueFilter{}, Page{Size: 2, Position: first.Next})
+		if err != nil || len(second.Items) != 1 || second.Items[0].Number != 3 || second.Next != "" {
+			t.Errorf("second page %+v, err %v; want issue 3 and no next position", second, err)
+		}
+	})
+	cases := []struct {
+		name   string
+		filter IssueFilter
+		want   url.Values
+	}{
+		{"an empty filter", IssueFilter{}, url.Values{"state": {"open"}, "sort": {"created"}, "direction": {"desc"}}},
+		{"every field", IssueFilter{State: "all", Sort: "updated", Direction: "asc", Labels: []string{"bug", "p1"}, Assignee: "ada"},
+			url.Values{"state": {"all"}, "sort": {"updated"}, "direction": {"asc"}, "labels": {"bug,p1"}, "assignee": {"ada"}}},
+		{"closed", IssueFilter{State: "closed"}, url.Values{"state": {"closed"}, "sort": {"created"}, "direction": {"desc"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, rec := listServer(t, ForgeTypeGitHub, nil, 0)
+			_, err := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"}).ListIssues(ctx, repo, tc.filter, Page{Size: 10})
+			tc.want.Set("per_page", "10")
+			tc.want.Set("page", "1")
+			reqs := rec.all()
+			if err != nil || len(reqs) != 1 || !reflect.DeepEqual(reqs[0].Query, tc.want) {
+				t.Errorf("the forge saw %+v (err %v), want one request with the query %v", reqs, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestGitHub_Comment_Operations_TS_02_13: AddComment posts a comment and
+// returns its URL, and ListComments reads the comments a page at a time,
+// oldest first.
+func TestGitHub_Comment_Operations_TS_02_13(t *testing.T) {
+	comments := listHandler(ForgeTypeGitHub, datedComments(ForgeTypeGitHub, 150), 0, &recorder{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
 			var body map[string]string
@@ -362,21 +400,18 @@ func TestGitHub_Comment_Operations_TS_02_13(t *testing.T) {
 				t.Errorf("expected body 'test comment', got %s", body["body"])
 			}
 			w.WriteHeader(http.StatusCreated)
-			w.Write([]byte(`{"html_url": "https://github.com/o/r/issues/1#issuecomment-1"}`))
+			_, _ = w.Write([]byte(`{"html_url": "https://github.com/o/r/issues/1#issuecomment-1"}`))
 			return
 		}
-		// More than 500 comments exist: every page is full and GitHub
-		// announces the next one.
-		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-		githubNext(w, r, page+1)
-		w.Write(makeCommentPageJSON(100))
+		comments(w, r)
 	}))
 	defer srv.Close()
 
 	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+	ctx := context.Background()
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 1}
 
-	url, err := c.AddComment(context.Background(), ref, "test comment")
+	url, err := c.AddComment(ctx, ref, "test comment")
 	if err != nil {
 		t.Fatalf("unexpected error on AddComment: %v", err)
 	}
@@ -384,16 +419,19 @@ func TestGitHub_Comment_Operations_TS_02_13(t *testing.T) {
 		t.Errorf("expected html_url 'https://github.com/o/r/issues/1#issuecomment-1', got %s", url)
 	}
 
-	cmts, errList := c.ListComments(context.Background(), ref)
-	if errList != nil {
-		t.Fatalf("unexpected error on ListComments: %v", errList)
+	first, err := c.ListComments(ctx, ref, Page{Size: 100})
+	if err != nil || len(first.Items) != 100 || first.Next == "" {
+		t.Fatalf("first page: %d comments, next %q, err %v; want 100 and a position", len(first.Items), first.Next, err)
 	}
-	if len(cmts.Comments) != 500 {
-		t.Errorf("expected 500 comments, got %d", len(cmts.Comments))
+	rest, err := c.ListComments(ctx, ref, Page{Size: 100, Position: first.Next})
+	if err != nil || len(rest.Items) != 50 || rest.Next != "" {
+		t.Fatalf("second page: %d comments, next %q, err %v; want the last 50", len(rest.Items), rest.Next, err)
 	}
-	if !cmts.Truncated {
-		t.Errorf("expected Truncated true, got false")
+	all := append(first.Items, rest.Items...)
+	if !slices.Equal(commentNumbers(all), upTo(150)) {
+		t.Errorf("comments %v, want 1 to 150", commentNumbers(all))
 	}
+	inCreationOrder(t, all)
 }
 
 // TestGitHub_Label_Add_TS_02_14 verifies TS-02-14:
@@ -440,43 +478,187 @@ func TestGitHub_Label_Add_TS_02_14(t *testing.T) {
 	}
 }
 
-// TestGitHub_Label_Idempotent_TS_02_15 verifies TS-02-15:
-// RemoveLabel and CreateLabel perform idempotent label mutations on GitHub.
-// Verifies: 02-REQ-4.5, 02-REQ-4.6
+// TestGitHub_Label_Idempotent_TS_02_15: RemoveLabel treats a missing label
+// as removed, every owner, name and label in a path stays one segment, and
+// EnsureLabel creates a label or returns the one the repository holds,
+// unchanged.
 func TestGitHub_Label_Idempotent_TS_02_15(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "DELETE" {
-			if r.URL.EscapedPath() != "/repos/o/r/issues/10/labels/special%20label" {
-				t.Errorf("expected /repos/o/r/issues/10/labels/special%%20label, got %s", r.URL.EscapedPath())
-			}
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		if r.Method == "POST" {
-			var body map[string]string
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			if body["color"] != "ff0000" {
-				t.Errorf("expected color 'ff0000', got %s", body["color"])
-			}
-			w.WriteHeader(http.StatusUnprocessableEntity)
-			w.Write([]byte(`{"message": "Validation Failed", "errors": [{"resource": "Label", "code": "already_exists", "field": "name"}]}`))
-			return
-		}
-	}))
-	defer srv.Close()
+	ctx := context.Background()
+	repo := Repo{Owner: "o", Name: "r"}
 
-	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
-	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 10}
+	t.Run("a missing label is removed", func(t *testing.T) {
+		srv, _ := recordingServer(t, func(request) (int, string) { return http.StatusNotFound, `{}` })
+		c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+		if err := c.RemoveLabel(ctx, IssueRef{Repo: repo, Number: 10}, "special label"); err != nil {
+			t.Errorf("RemoveLabel on 404: %v", err)
+		}
+	})
 
-	errRem := c.RemoveLabel(context.Background(), ref, "special label")
-	if errRem != nil {
-		t.Errorf("expected nil error on RemoveLabel 404, got %v", errRem)
+	checkGitHubPathValues(t, repo)
+
+	// held is a repository holding the label bug, coloured 00ff00, whose
+	// create of an existing label is GitHub's 422 already_exists.
+	held := func(r request) (int, string) {
+		switch {
+		case r.Method == http.MethodPost && r.Body["name"] == "bug":
+			return http.StatusUnprocessableEntity, `{"message": "Validation Failed", "errors": [{"resource": "Label", "code": "already_exists", "field": "name"}]}`
+		case r.Method == http.MethodPost:
+			return http.StatusCreated, fmt.Sprintf(`{"name": %q, "color": "aa0000", "description": null}`, r.Body["name"])
+		case r.Method == http.MethodGet && r.Path == "/repos/o/r/labels/bug":
+			return http.StatusOK, `{"name": "bug", "color": "00ff00", "description": "held"}`
+		}
+		return http.StatusNotFound, `{"message": "Not Found"}`
+	}
+	for _, tc := range []struct {
+		name    string
+		label   Label
+		want    Label
+		existed bool
+	}{
+		{"a new label is created", Label{Name: "p0", Color: "#ff0000"}, Label{Name: "p0", Color: "aa0000"}, false},
+		{"a held label is returned unchanged", Label{Name: "bug", Color: "ff0000", Description: "new"}, Label{Name: "bug", Color: "00ff00", Description: "held"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, rec := recordingServer(t, held)
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+			l, existed, err := c.EnsureLabel(ctx, repo, tc.label)
+			if err != nil || existed != tc.existed || l != tc.want {
+				t.Errorf("EnsureLabel = %+v, %v, %v; want %+v, %v", l, existed, err, tc.want, tc.existed)
+			}
+			creates := rec.find(http.MethodPost, "/repos/o/r/labels")
+			if len(creates) != 1 || creates[0].Body["color"] != "ff0000" {
+				t.Errorf("creates %+v, want one with color ff0000", creates)
+			}
+			for _, q := range rec.all() {
+				if q.Method == http.MethodPatch || q.Method == http.MethodPut {
+					t.Errorf("a label was changed: %s %s", q.Method, q.Path)
+				}
+			}
+		})
 	}
 
-	errCreate := c.CreateLabel(context.Background(), Repo{Owner: "o", Name: "r"}, Label{
-		Name: "special label", Color: "#ff0000", Description: "desc",
+	t.Run("a refused create is a failure", func(t *testing.T) {
+		srv, rec := recordingServer(t, func(request) (int, string) {
+			return http.StatusUnprocessableEntity, `{"message": "Validation Failed", "errors": [{"resource": "Label", "code": "invalid", "field": "color"}]}`
+		})
+		c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+		if _, _, err := c.EnsureLabel(ctx, repo, Label{Name: "bug", Color: "zz"}); err == nil || len(rec.all()) != 1 {
+			t.Errorf("err %v after %d requests; want the 422 and no read", err, len(rec.all()))
+		}
 	})
-	if errCreate != nil {
-		t.Errorf("expected nil error on CreateLabel 422 already_exists, got %v", errCreate)
+
+	t.Run("two callers create it once", func(t *testing.T) {
+		var mu sync.Mutex
+		created := false
+		srv, _ := recordingServer(t, func(r request) (int, string) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case r.Method == http.MethodPost && !created:
+				created = true
+				return http.StatusCreated, `{"name": "p1", "color": "ff0000", "description": null}`
+			case r.Method == http.MethodPost:
+				return http.StatusUnprocessableEntity, `{"message": "Validation Failed", "errors": [{"resource": "Label", "code": "already_exists", "field": "name"}]}`
+			case r.Method == http.MethodGet && created:
+				return http.StatusOK, `{"name": "p1", "color": "ff0000", "description": null}`
+			}
+			return http.StatusNotFound, `{"message": "Not Found"}`
+		})
+		c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+		checkConcurrentEnsure(t, c, repo, Label{Name: "p1", Color: "ff0000"})
+	})
+}
+
+// checkGitHubPathValues checks, as subtests of t, that every label, owner
+// and repository name GitHub's paths carry stays one segment and reads back
+// unchanged.
+func checkGitHubPathValues(t *testing.T, repo Repo) {
+	ctx := context.Background()
+	for _, tc := range []struct{ label, escaped string }{
+		{".", "%2E"},
+		{"..", "%2E%2E"},
+		{"type/bug", "type%2Fbug"},
+		{"needs triage", "needs%20triage"},
+		{"a?b", "a%3Fb"},
+		{"a#b", "a%23b"},
+		{"100%", "100%25"},
+	} {
+		t.Run("label "+tc.escaped, func(t *testing.T) {
+			rt := &RecordingTransport{Respond: func(r *http.Request) *http.Response {
+				if r.Method == http.MethodPost {
+					return Answer(r, http.StatusUnprocessableEntity, `{"message": "Validation Failed", "errors": [{"resource": "Label", "code": "already_exists", "field": "name"}]}`)
+				}
+				return Answer(r, http.StatusOK, `{"name": "x"}`)
+			}}
+			c := newTestGitHubClient(Config{Token: "tok", Transport: rt})
+			if err := c.RemoveLabel(ctx, IssueRef{Repo: repo, Number: 1}, tc.label); err != nil {
+				t.Fatal(err)
+			}
+			checkPathValue(t, rt.Last(), "/repos/o/r/issues/1/labels/"+tc.escaped, 7, tc.label)
+			if _, _, err := c.EnsureLabel(ctx, repo, Label{Name: tc.label}); err != nil {
+				t.Fatal(err)
+			}
+			checkPathValue(t, rt.Last(), "/repos/o/r/labels/"+tc.escaped, 5, tc.label)
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		repo Repo
+		want string
+	}{
+		{"owner %2E%2E", Repo{Owner: "..", Name: "r"}, "/repos/%2E%2E/r"},
+		{"name %2E%2E", Repo{Owner: "o", Name: ".."}, "/repos/o/%2E%2E"},
+		{"name a%2Fb", Repo{Owner: "o", Name: "a/b"}, "/repos/o/a%2Fb"},
+	} {
+		t.Run("repository "+tc.name, func(t *testing.T) {
+			rt := &RecordingTransport{}
+			c := newTestGitHubClient(Config{Token: "tok", Transport: rt})
+			if _, err := c.GetRepository(ctx, tc.repo); err != nil {
+				t.Fatal(err)
+			}
+			checkPathValue(t, rt.Last(), tc.want, 3, tc.repo.Name)
+		})
+	}
+}
+
+// checkPathValue checks that req went to the escaped request URI want, of
+// segments segments, whose last segment reads back as value.
+func checkPathValue(t *testing.T, req *http.Request, want string, segments int, value string) {
+	t.Helper()
+	if req == nil {
+		t.Fatalf("no request sent, want %s", want)
+	}
+	uri := req.URL.RequestURI()
+	if uri != want {
+		t.Errorf("request URI %s, want %s", uri, want)
+	}
+	parts := strings.Split(strings.TrimPrefix(uri, "/"), "/")
+	if len(parts) != segments {
+		t.Errorf("request URI %s has %d segments, want %d", uri, len(parts), segments)
+	}
+	if got, err := url.PathUnescape(parts[len(parts)-1]); err != nil || got != value {
+		t.Errorf("last segment reads %q (%v), want %q", got, err, value)
+	}
+}
+
+// checkConcurrentEnsure has two callers ensure label at once, against a
+// forge that creates it once: both get the same label, and exactly one of
+// them created it.
+func checkConcurrentEnsure(t *testing.T, c Client, repo Repo, label Label) {
+	t.Helper()
+	var wg sync.WaitGroup
+	labels := make([]Label, 2)
+	existed := make([]bool, 2)
+	errs := make([]error, 2)
+	for i := range 2 {
+		wg.Go(func() { labels[i], existed[i], errs[i] = c.EnsureLabel(context.Background(), repo, label) })
+	}
+	wg.Wait()
+	if errs[0] != nil || errs[1] != nil {
+		t.Fatalf("errors %v", errs)
+	}
+	if labels[0] != labels[1] || labels[0].Name != label.Name || existed[0] == existed[1] {
+		t.Errorf("labels %+v, existed %v; want the same label, created once", labels, existed)
 	}
 }

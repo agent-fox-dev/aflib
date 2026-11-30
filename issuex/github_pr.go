@@ -102,6 +102,9 @@ func (c *githubClient) CreatePullRequest(ctx context.Context, repo Repo, req Cre
 	if !c.Authenticated() {
 		return PullRequest{}, ErrNoToken
 	}
+	if err := checkBodyLength("body", req.Body, c.MaxBodyLength()); err != nil {
+		return PullRequest{}, err
+	}
 	repo = repo.or(c.repo)
 	payload := map[string]any{
 		"title": req.Title,
@@ -111,7 +114,7 @@ func (c *githubClient) CreatePullRequest(ctx context.Context, repo Repo, req Cre
 		"draft": req.Draft,
 	}
 	var raw ghPullRequest
-	path := fmt.Sprintf("/repos/%s/%s/pulls", repo.Owner, repo.Name)
+	path := repoPath(repo) + "/pulls"
 	if err := c.do(ctx, http.MethodPost, path, payload, &raw); err != nil {
 		return PullRequest{}, err
 	}
@@ -124,48 +127,36 @@ func (c *githubClient) CreatePullRequest(ctx context.Context, repo Repo, req Cre
 func (c *githubClient) ReadPullRequest(ctx context.Context, ref IssueRef) (PullRequest, error) {
 	ref.Repo = ref.Repo.or(c.repo)
 	var raw ghPullRequest
-	path := fmt.Sprintf("/repos/%s/%s/pulls/%d", ref.Repo.Owner, ref.Repo.Name, ref.Number)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/pulls/%d", ref.Number)
 	if err := c.do(ctx, http.MethodGet, path, nil, &raw); err != nil {
 		return PullRequest{}, err
 	}
 	return raw.toPullRequest(), nil
 }
 
-// maxListPages bounds how many pages of 100 a list read follows: GitHub
-// itself lists at most 3000 files of a pull request.
-const maxListPages = 30
-
-// fetchPages collects the pages fetch returns, from page 1, until a page
-// holds fewer than 100 items or maxListPages have been read.
-func fetchPages[T any](fetch func(page int) ([]T, error)) ([]T, error) {
-	var all []T
-	for page := 1; page <= maxListPages; page++ {
-		batch, err := fetch(page)
-		if err != nil {
-			return nil, err
-		}
-		all = append(all, batch...)
-		if len(batch) < 100 {
-			break
-		}
-	}
-	return all, nil
+// githubThreadScope is the scope of the read op of a thread's lists.
+// GitHub numbers issues and pull requests together, so a position does not
+// depend on whether the ref says the thread is a pull request.
+func githubThreadScope(op string, ref IssueRef) pageScope {
+	ref.IsPullRequest = false
+	return threadScope(op, ref)
 }
 
-// ReadChangedFiles lists files modified by a pull request, every page of them.
-func (c *githubClient) ReadChangedFiles(ctx context.Context, ref IssueRef) ([]ChangedFile, error) {
+// ListChangedFiles reads one page of the files a pull request changes.
+func (c *githubClient) ListChangedFiles(ctx context.Context, ref IssueRef, page Page) (List[ChangedFile], error) {
 	ref.Repo = ref.Repo.or(c.repo)
-	rawFiles, err := fetchPages(func(page int) ([]ghChangedFile, error) {
-		path := fmt.Sprintf("/repos/%s/%s/pulls/%d/files?per_page=100&page=%d", ref.Repo.Owner, ref.Repo.Name, ref.Number, page)
-		var batch []ghChangedFile
-		err := c.do(ctx, http.MethodGet, path, nil, &batch)
-		return batch, err
-	})
+	pos, err := startPage(githubThreadScope("files", ref), page)
 	if err != nil {
-		return nil, err
+		return List[ChangedFile]{}, err
 	}
-	files := make([]ChangedFile, len(rawFiles))
-	for i, f := range rawFiles {
+	path := repoPath(ref.Repo) + fmt.Sprintf("/pulls/%d/files?per_page=%d&page=%d", ref.Number, pos.Size, pos.Page)
+	var batch []ghChangedFile
+	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
+	if err != nil {
+		return List[ChangedFile]{}, err
+	}
+	files := make([]ChangedFile, len(batch))
+	for i, f := range batch {
 		files[i] = ChangedFile{
 			Filename:  f.Filename,
 			Status:    normalizeFileStatus(f.Status),
@@ -173,7 +164,7 @@ func (c *githubClient) ReadChangedFiles(ctx context.Context, ref IssueRef) ([]Ch
 			Deletions: f.Deletions,
 		}
 	}
-	return files, nil
+	return List[ChangedFile]{Items: files, Next: pos.next(len(batch), hasNextPage(resp))}, nil
 }
 
 // GetPRState retrieves lightweight state information for a pull request.
@@ -203,28 +194,35 @@ func (c *githubClient) ClosePullRequest(ctx context.Context, ref IssueRef) error
 		return ErrNoToken
 	}
 	ref.Repo = ref.Repo.or(c.repo)
-	path := fmt.Sprintf("/repos/%s/%s/pulls/%d", ref.Repo.Owner, ref.Repo.Name, ref.Number)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/pulls/%d", ref.Number)
 	return c.do(ctx, http.MethodPatch, path, map[string]any{"state": "closed"}, nil)
 }
 
-// GetCIChecks retrieves check runs for the pull request's head commit.
-func (c *githubClient) GetCIChecks(ctx context.Context, ref IssueRef) ([]CheckRun, error) {
-	pr, err := c.ReadPullRequest(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
+// ListCheckRuns reads one page of the check runs of the pull request's head
+// commit. The first page reads the head and its position carries the
+// commit, so a later page lists that commit's runs however the head has
+// moved since, and never reads the head again.
+func (c *githubClient) ListCheckRuns(ctx context.Context, ref IssueRef, page Page) (List[CheckRun], error) {
 	ref.Repo = ref.Repo.or(c.repo)
-	runs, err := fetchPages(func(page int) ([]ghCheckRun, error) {
-		path := fmt.Sprintf("/repos/%s/%s/commits/%s/check-runs?per_page=100&page=%d", ref.Repo.Owner, ref.Repo.Name, pr.HeadSHA, page)
-		var batch ghCheckRunsResponse
-		err := c.do(ctx, http.MethodGet, path, nil, &batch)
-		return batch.CheckRuns, err
-	})
+	pos, err := startPage(githubThreadScope("check_runs", ref), page)
 	if err != nil {
-		return nil, err
+		return List[CheckRun]{}, err
 	}
-	checks := make([]CheckRun, len(runs))
-	for i, cr := range runs {
+	if pos.Extra == "" {
+		pr, err := c.ReadPullRequest(ctx, ref)
+		if err != nil {
+			return List[CheckRun]{}, err
+		}
+		pos.Extra = pr.HeadSHA
+	}
+	path := repoPath(ref.Repo) + "/commits/" + pathSegment(pos.Extra) + fmt.Sprintf("/check-runs?per_page=%d&page=%d", pos.Size, pos.Page)
+	var batch ghCheckRunsResponse
+	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
+	if err != nil {
+		return List[CheckRun]{}, err
+	}
+	checks := make([]CheckRun, len(batch.CheckRuns))
+	for i, cr := range batch.CheckRuns {
 		summary := cr.Output.Summary
 		if summary == "" {
 			summary = cr.Output.Title
@@ -237,23 +235,25 @@ func (c *githubClient) GetCIChecks(ctx context.Context, ref IssueRef) ([]CheckRu
 			URL:        cr.HTMLURL,
 		}
 	}
-	return checks, nil
+	return List[CheckRun]{Items: checks, Next: pos.next(len(batch.CheckRuns), hasNextPage(resp))}, nil
 }
 
-// GetPRReviews retrieves review submissions for a pull request.
-func (c *githubClient) GetPRReviews(ctx context.Context, ref IssueRef) ([]Review, error) {
+// ListReviews reads one page of a pull request's reviews, oldest first, the
+// order GitHub lists them in.
+func (c *githubClient) ListReviews(ctx context.Context, ref IssueRef, page Page) (List[Review], error) {
 	ref.Repo = ref.Repo.or(c.repo)
-	rawReviews, err := fetchPages(func(page int) ([]ghReview, error) {
-		path := fmt.Sprintf("/repos/%s/%s/pulls/%d/reviews?per_page=100&page=%d", ref.Repo.Owner, ref.Repo.Name, ref.Number, page)
-		var batch []ghReview
-		err := c.do(ctx, http.MethodGet, path, nil, &batch)
-		return batch, err
-	})
+	pos, err := startPage(githubThreadScope("reviews", ref), page)
 	if err != nil {
-		return nil, err
+		return List[Review]{}, err
 	}
-	reviews := make([]Review, len(rawReviews))
-	for i, r := range rawReviews {
+	path := repoPath(ref.Repo) + fmt.Sprintf("/pulls/%d/reviews?per_page=%d&page=%d", ref.Number, pos.Size, pos.Page)
+	var batch []ghReview
+	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
+	if err != nil {
+		return List[Review]{}, err
+	}
+	reviews := make([]Review, len(batch))
+	for i, r := range batch {
 		reviews[i] = Review{
 			Author:      r.User,
 			State:       strings.ToLower(strings.TrimSpace(r.State)),
@@ -261,7 +261,7 @@ func (c *githubClient) GetPRReviews(ctx context.Context, ref IssueRef) ([]Review
 			SubmittedAt: r.SubmittedAt,
 		}
 	}
-	return reviews, nil
+	return List[Review]{Items: reviews, Next: pos.next(len(batch), hasNextPage(resp))}, nil
 }
 
 // PostReviewComment submits a top-level review comment on a pull request.
@@ -269,8 +269,11 @@ func (c *githubClient) PostReviewComment(ctx context.Context, ref IssueRef, body
 	if !c.Authenticated() {
 		return ErrNoToken
 	}
+	if err := checkBodyLength("comment", body, c.MaxBodyLength()); err != nil {
+		return err
+	}
 	ref.Repo = ref.Repo.or(c.repo)
-	path := fmt.Sprintf("/repos/%s/%s/pulls/%d/reviews", ref.Repo.Owner, ref.Repo.Name, ref.Number)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/pulls/%d/reviews", ref.Number)
 	payload := map[string]any{
 		"event": "COMMENT",
 		"body":  body,
@@ -314,7 +317,7 @@ func (c *githubClient) MergePullRequest(ctx context.Context, ref IssueRef, opts 
 		payload["sha"] = opts.SHA
 	}
 
-	path := fmt.Sprintf("/repos/%s/%s/pulls/%d/merge", ref.Repo.Owner, ref.Repo.Name, ref.Number)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/pulls/%d/merge", ref.Number)
 	var raw ghMergeResponse
 	if err := c.do(ctx, http.MethodPut, path, payload, &raw); err != nil {
 		return MergeResult{}, err

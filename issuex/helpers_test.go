@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os/exec"
 	"strings"
 	"sync"
@@ -92,6 +93,7 @@ func Reply(req *http.Request, status int, header http.Header, body string) *http
 // request is one request a recording server received.
 type request struct {
 	Method, Path string
+	Query        url.Values
 	Header       http.Header
 	Body         map[string]any
 }
@@ -99,6 +101,12 @@ type request struct {
 type recorder struct {
 	mu   sync.Mutex
 	reqs []request
+}
+
+func (r *recorder) record(q request) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reqs = append(r.reqs, q)
 }
 
 func (r *recorder) all() []request {
@@ -119,19 +127,17 @@ func (r *recorder) find(method, path string) []request {
 }
 
 // recordingServer answers every request through respond (status, JSON body) and
-// records each one with its decoded JSON body.
+// records each one with its query and its decoded JSON body.
 func recordingServer(t *testing.T, respond func(r request) (int, string)) (*httptest.Server, *recorder) {
 	t.Helper()
 	rec := &recorder{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := request{Method: r.Method, Path: r.URL.Path, Header: r.Header.Clone()}
+		q := request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Header: r.Header.Clone()}
 		var body map[string]any
 		if json.NewDecoder(r.Body).Decode(&body) == nil {
 			q.Body = body
 		}
-		rec.mu.Lock()
-		rec.reqs = append(rec.reqs, q)
-		rec.mu.Unlock()
+		rec.record(q)
 		status, resp := respond(q)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)

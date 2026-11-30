@@ -1,6 +1,6 @@
 const (
 	GitHubMaxBodyLength = 65536
-	GitLabMaxBodyLength = 1048576
+	GitLabMaxBodyLength = 1000000
 )
 
 const MaxResponseBodyBytes = 8 << 20
@@ -15,6 +15,7 @@ var (
 	ErrUnsupportedForge = errors.New("unsupported forge")
 	ErrAmbiguousForge   = errors.New("ambiguous forge")
 	ErrInvalidConfig    = errors.New("invalid configuration")
+	ErrInvalidRequest   = errors.New("invalid request")
 )
 
 func IsConflict(err error) bool
@@ -35,6 +36,16 @@ func ReadResponseBody(r io.Reader) ([]byte, error)
 
 func RegisterAdapter(forge ForgeType, factory func(Config) (Client, error))
 
+type BodyLimitError struct {
+	Field  string
+	Length int
+	Limit  int
+}
+
+func (e *BodyLimitError) Error() string
+
+func (e *BodyLimitError) Unwrap() error
+
 type BodyLimiter interface {
 	MaxBodyLength() int
 }
@@ -46,6 +57,8 @@ type ChangedFile struct {
 	Deletions int    `json:"deletions"`
 }
 
+func ReadAllChangedFiles(ctx context.Context, c Client, ref IssueRef, max int) ([]ChangedFile, bool, error)
+
 type CheckRun struct {
 	Name       string `json:"name"`
 	Status     string `json:"status"`
@@ -53,6 +66,8 @@ type CheckRun struct {
 	Summary    string `json:"summary,omitempty"`
 	URL        string `json:"url,omitempty"`
 }
+
+func ReadAllCheckRuns(ctx context.Context, c Client, ref IssueRef, max int) ([]CheckRun, bool, error)
 
 type Client interface {
 	Authenticated() bool
@@ -62,18 +77,18 @@ type Client interface {
 	ReadIssue(ctx context.Context, ref IssueRef) (IssueThread, error)
 	UpdateIssue(ctx context.Context, ref IssueRef, req UpdateIssueRequest) (Issue, error)
 	CloseIssue(ctx context.Context, ref IssueRef, comment string) error
-	ListIssues(ctx context.Context, repo Repo, filter IssueFilter) (IssueList, error)
+	ListIssues(ctx context.Context, repo Repo, filter IssueFilter, page Page) (List[Issue], error)
 	AddComment(ctx context.Context, ref IssueRef, body string) (string, error)
-	ListComments(ctx context.Context, ref IssueRef) (CommentList, error)
+	ListComments(ctx context.Context, ref IssueRef, page Page) (List[Comment], error)
 	AddLabels(ctx context.Context, ref IssueRef, labels []string) error
 	RemoveLabel(ctx context.Context, ref IssueRef, label string) error
-	CreateLabel(ctx context.Context, repo Repo, label Label) error
+	EnsureLabel(ctx context.Context, repo Repo, label Label) (Label, bool, error)
 	CreatePullRequest(ctx context.Context, repo Repo, req CreatePullRequestRequest) (PullRequest, error)
 	ReadPullRequest(ctx context.Context, ref IssueRef) (PullRequest, error)
-	ReadChangedFiles(ctx context.Context, ref IssueRef) ([]ChangedFile, error)
+	ListChangedFiles(ctx context.Context, ref IssueRef, page Page) (List[ChangedFile], error)
 	GetPRState(ctx context.Context, ref IssueRef) (PRState, error)
-	GetCIChecks(ctx context.Context, ref IssueRef) ([]CheckRun, error)
-	GetPRReviews(ctx context.Context, ref IssueRef) ([]Review, error)
+	ListCheckRuns(ctx context.Context, ref IssueRef, page Page) (List[CheckRun], error)
+	ListReviews(ctx context.Context, ref IssueRef, page Page) (List[Review], error)
 	PostReviewComment(ctx context.Context, ref IssueRef, body string) error
 	MergePullRequest(ctx context.Context, ref IssueRef, opts MergeOptions) (MergeResult, error)
 	ClosePullRequest(ctx context.Context, ref IssueRef) error
@@ -93,10 +108,7 @@ type Comment struct {
 	HTMLURL   string    `json:"html_url,omitempty"`
 }
 
-type CommentList struct {
-	Comments  []Comment `json:"comments"`
-	Truncated bool      `json:"truncated"`
-}
+func ReadAllComments(ctx context.Context, c Client, ref IssueRef, max int) ([]Comment, bool, error)
 
 type Config struct {
 	Forge            ForgeType
@@ -188,18 +200,14 @@ type Issue struct {
 	IsPR      bool       `json:"is_pr"`
 }
 
+func ReadAllIssues(ctx context.Context, c Client, repo Repo, filter IssueFilter, max int) ([]Issue, bool, error)
+
 type IssueFilter struct {
 	State     string   `json:"state,omitempty"`
 	Labels    []string `json:"labels,omitempty"`
 	Assignee  string   `json:"assignee,omitempty"`
 	Sort      string   `json:"sort,omitempty"`
 	Direction string   `json:"direction,omitempty"`
-	Limit     int      `json:"limit,omitempty"`
-}
-
-type IssueList struct {
-	Issues     []Issue `json:"issues"`
-	Incomplete bool    `json:"incomplete"`
 }
 
 type IssueRef struct {
@@ -215,10 +223,10 @@ func (r IssueRef) String() string
 func (r IssueRef) URL() string
 
 type IssueThread struct {
-	Issue       Issue     `json:"issue"`
-	Comments    []Comment `json:"comments"`
-	Truncated   bool      `json:"truncated"`
-	CommentsErr error     `json:"comments_err,omitempty"`
+	Issue        Issue     `json:"issue"`
+	Comments     []Comment `json:"comments"`
+	CommentsNext string    `json:"comments_next,omitempty"`
+	CommentsErr  error     `json:"comments_err,omitempty"`
 }
 
 type Kind string
@@ -236,6 +244,11 @@ type Label struct {
 	Name        string `json:"name"`
 	Color       string `json:"color,omitempty"`
 	Description string `json:"description,omitempty"`
+}
+
+type List[T any] struct {
+	Items []T
+	Next  string
 }
 
 type MergeMethod string
@@ -276,27 +289,27 @@ func (c *NoOpClient) ClosePullRequest(ctx context.Context, ref IssueRef) error
 
 func (c *NoOpClient) CreateIssue(ctx context.Context, repo Repo, req CreateIssueRequest) (Issue, error)
 
-func (c *NoOpClient) CreateLabel(ctx context.Context, repo Repo, label Label) error
-
 func (c *NoOpClient) CreatePullRequest(ctx context.Context, repo Repo, req CreatePullRequestRequest) (PullRequest, error)
 
-func (c *NoOpClient) GetCIChecks(ctx context.Context, ref IssueRef) ([]CheckRun, error)
-
-func (c *NoOpClient) GetPRReviews(ctx context.Context, ref IssueRef) ([]Review, error)
+func (c *NoOpClient) EnsureLabel(ctx context.Context, repo Repo, label Label) (Label, bool, error)
 
 func (c *NoOpClient) GetPRState(ctx context.Context, ref IssueRef) (PRState, error)
 
 func (c *NoOpClient) GetRepository(ctx context.Context, repo Repo) (Repository, error)
 
-func (c *NoOpClient) ListComments(ctx context.Context, ref IssueRef) (CommentList, error)
+func (c *NoOpClient) ListChangedFiles(ctx context.Context, ref IssueRef, page Page) (List[ChangedFile], error)
 
-func (c *NoOpClient) ListIssues(ctx context.Context, repo Repo, filter IssueFilter) (IssueList, error)
+func (c *NoOpClient) ListCheckRuns(ctx context.Context, ref IssueRef, page Page) (List[CheckRun], error)
+
+func (c *NoOpClient) ListComments(ctx context.Context, ref IssueRef, page Page) (List[Comment], error)
+
+func (c *NoOpClient) ListIssues(ctx context.Context, repo Repo, filter IssueFilter, page Page) (List[Issue], error)
+
+func (c *NoOpClient) ListReviews(ctx context.Context, ref IssueRef, page Page) (List[Review], error)
 
 func (c *NoOpClient) MergePullRequest(ctx context.Context, ref IssueRef, opts MergeOptions) (MergeResult, error)
 
 func (c *NoOpClient) PostReviewComment(ctx context.Context, ref IssueRef, body string) error
-
-func (c *NoOpClient) ReadChangedFiles(ctx context.Context, ref IssueRef) ([]ChangedFile, error)
 
 func (c *NoOpClient) ReadIssue(ctx context.Context, ref IssueRef) (IssueThread, error)
 
@@ -311,6 +324,11 @@ type PRState struct {
 	State   string `json:"state"`
 	Merged  bool   `json:"merged"`
 	HeadSHA string `json:"head_sha"`
+}
+
+type Page struct {
+	Size     int
+	Position string
 }
 
 type PullRequest struct {
@@ -370,12 +388,14 @@ type Review struct {
 	SubmittedAt time.Time `json:"submitted_at"`
 }
 
+func ReadAllReviews(ctx context.Context, c Client, ref IssueRef, max int) ([]Review, bool, error)
+
 type UpdateIssueRequest struct {
-	Title     string   `json:"title,omitempty"`
-	Body      string   `json:"body,omitempty"`
-	State     string   `json:"state,omitempty"`
-	Labels    []string `json:"labels,omitempty"`
-	Assignees []string `json:"assignees,omitempty"`
+	Title     *string   `json:"title,omitempty"`
+	Body      *string   `json:"body,omitempty"`
+	State     *string   `json:"state,omitempty"`
+	Labels    *[]string `json:"labels,omitempty"`
+	Assignees *[]string `json:"assignees,omitempty"`
 }
 
 type User struct {

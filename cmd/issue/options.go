@@ -280,7 +280,9 @@ func (o *options) checkValues(f form, add func(*envelope.FixHint, string, ...any
 	}
 	for name, v := range map[string]string{"body": o.body, "title": o.title, "body-file": o.bodyFile, "head": o.head, "base": o.base,
 		"sha": o.sha, "commit-title": o.commitTitle, "commit-message": o.commitMessage, "color": o.color, "description": o.description} {
-		if o.given[name] && strings.TrimSpace(v) == "" {
+		// An empty --body on --edit clears the thread's body; a blank one is
+		// refused there too, as a body made of spaces is likely a mistake.
+		if o.given[name] && strings.TrimSpace(v) == "" && !(f == formEdit && name == "body" && v == "") {
 			add(nil, "--%s is empty: leave it out instead", name)
 		}
 	}

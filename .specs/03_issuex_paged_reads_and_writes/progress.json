@@ -3,27 +3,892 @@
   "spec_id": "03",
   "spec_name": "issuex_paged_reads_and_writes",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-11-30T20:14:42Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./issuex:TestPagedReads_FirstPage",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./issuex:TestPagedReads_FollowingPositionsReadsEachItemOnce",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./issuex:TestPagedReads_RefuseASizeOutsideOneTo100",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./issuex:TestPagedReads_RefuseAPositionOfAnotherList",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_Issue_List_TS_02_12",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.6",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_Issue_List_TS_02_12",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_ListIssues_TS_03_14",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.7",
+          "tests": [
+            {
+              "test": "./issuex:TestListIssues_RefusesAFilterValueOutsideItsValues",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.8",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_Issue_Read_TS_02_9",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHub_Comment_Operations_TS_02_13",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_ReadIssue_TS_03_11",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_ReadIssue_CommentsErrAndUnauth404_TS_03_12",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_Comments_TS_03_15",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./issuex:TestReadAll_ReadsEveryItem",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./issuex:TestReadAll_StopsAtTheMaximum",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "tests": [
+            {
+              "test": "./issuex:TestReadAll_ReturnsWhatWasReadWithALaterPagesFailure",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "tests": [
+            {
+              "test": "./issuex:TestReadAll_RefusesAMaximumBelowOne",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestList",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            },
+            {
+              "test": "./cmd/issue:TestGitLabList",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestReadIssue",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            },
+            {
+              "test": "./cmd/issue:TestReadPullRequestWithChecksReviewsFiles",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            },
+            {
+              "test": "./cmd/issue:TestGitLabReadMergeRequest",
+              "failed": {
+                "at": "2026-11-30T19:45:00Z",
+                "tree": "dfc0c428f2f32b3e14a4f217765b889f18b0d7a8"
+              },
+              "passed": {
+                "at": "2026-11-30T19:47:53Z",
+                "tree": "18526280e291823e3e9209dd858c7858971c0372"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_PR_Files_State_Close_TS_02_18",
+              "failed": {
+                "at": "2026-11-30T19:55:39Z",
+                "tree": "3c3ca78c9feff6d21cab1d5aa91e72471e2f66cb"
+              },
+              "passed": {
+                "at": "2026-11-30T19:58:44Z",
+                "tree": "5cbf550bf2deebee2ff0c5bf90906878d27f0342"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHub_PR_CI_Reviews_Comment_TS_02_19",
+              "failed": {
+                "at": "2026-11-30T19:55:39Z",
+                "tree": "3c3ca78c9feff6d21cab1d5aa91e72471e2f66cb"
+              },
+              "passed": {
+                "at": "2026-11-30T19:58:44Z",
+                "tree": "5cbf550bf2deebee2ff0c5bf90906878d27f0342"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_MR_ReadChangedFiles_TS_03_20",
+              "failed": {
+                "at": "2026-11-30T19:55:39Z",
+                "tree": "3c3ca78c9feff6d21cab1d5aa91e72471e2f66cb"
+              },
+              "passed": {
+                "at": "2026-11-30T19:58:44Z",
+                "tree": "5cbf550bf2deebee2ff0c5bf90906878d27f0342"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_Review_GetPRReviews_PostReviewComment_TS_03_23",
+              "failed": {
+                "at": "2026-11-30T19:55:39Z",
+                "tree": "3c3ca78c9feff6d21cab1d5aa91e72471e2f66cb"
+              },
+              "passed": {
+                "at": "2026-11-30T19:58:44Z",
+                "tree": "5cbf550bf2deebee2ff0c5bf90906878d27f0342"
+              }
+            },
+            {
+              "test": "./issuex:TestPagedReads_FollowingPositionsReadsEachItemOnce",
+              "failed": {
+                "at": "2026-11-30T19:55:39Z",
+                "tree": "3c3ca78c9feff6d21cab1d5aa91e72471e2f66cb"
+              },
+              "passed": {
+                "at": "2026-11-30T19:58:44Z",
+                "tree": "5cbf550bf2deebee2ff0c5bf90906878d27f0342"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_PR_CI_Reviews_Comment_TS_02_19",
+              "failed": {
+                "at": "2026-11-30T19:55:39Z",
+                "tree": "3c3ca78c9feff6d21cab1d5aa91e72471e2f66cb"
+              },
+              "passed": {
+                "at": "2026-11-30T19:58:44Z",
+                "tree": "5cbf550bf2deebee2ff0c5bf90906878d27f0342"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_CI_GetCIChecks_TS_03_22",
+              "failed": {
+                "at": "2026-11-30T19:55:39Z",
+                "tree": "3c3ca78c9feff6d21cab1d5aa91e72471e2f66cb"
+              },
+              "passed": {
+                "at": "2026-11-30T19:58:44Z",
+                "tree": "5cbf550bf2deebee2ff0c5bf90906878d27f0342"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_PR_CI_Reviews_Comment_TS_02_19",
+              "failed": {
+                "at": "2026-11-30T19:55:39Z",
+                "tree": "3c3ca78c9feff6d21cab1d5aa91e72471e2f66cb"
+              },
+              "passed": {
+                "at": "2026-11-30T19:58:44Z",
+                "tree": "5cbf550bf2deebee2ff0c5bf90906878d27f0342"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_CI_GetCIChecks_TS_03_22",
+              "failed": {
+                "at": "2026-11-30T19:55:39Z",
+                "tree": "3c3ca78c9feff6d21cab1d5aa91e72471e2f66cb"
+              },
+              "passed": {
+                "at": "2026-11-30T19:58:44Z",
+                "tree": "5cbf550bf2deebee2ff0c5bf90906878d27f0342"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "no_red": "Both adapters already sent exactly the non-empty fields they were given, as the forge's names (GitLab: description, state_event, labels comma-joined), and returned the forge's answer; with non-empty values a set field and a sent field were already the same. What is new is that a field can be set to an empty value, which REQ-4.2's cases cover and which failed first.",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_Issue_UpdateAndClose_TS_02_11/only_the_title",
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHub_Issue_UpdateAndClose_TS_02_11/only_the_state",
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHub_Issue_UpdateAndClose_TS_02_11/title_and_labels",
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_UpdateAndCloseIssue_TS_03_13/only_the_title",
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_UpdateAndCloseIssue_TS_03_13/only_the_state",
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_UpdateAndCloseIssue_TS_03_13/title_and_labels",
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_Issue_UpdateAndClose_TS_02_11/an_empty_body",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHub_Issue_UpdateAndClose_TS_02_11/no_labels",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHub_Issue_UpdateAndClose_TS_02_11/a_nil_label_list",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHub_Issue_UpdateAndClose_TS_02_11/no_assignees",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_UpdateAndCloseIssue_TS_03_13/an_empty_body",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_UpdateAndCloseIssue_TS_03_13/no_labels",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_UpdateIssue_RefusesWhatItCannotSend/nothing_set",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_UpdateIssue_RefusesWhatItCannotSend/nothing_set",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "no_red": "The GitLab adapter never sent assignees: an update setting a title and assignees already sent the title alone and succeeded.",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLab_UpdateAndCloseIssue_TS_03_13/title_and_assignees",
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLab_UpdateIssue_RefusesWhatItCannotSend/only_assignees",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_UpdateIssue_RefusesWhatItCannotSend/only_no_assignees",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.3",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestEdit",
+              "failed": {
+                "at": "2026-11-30T20:02:48Z",
+                "tree": "18fd487ae87034a8a222b9ec4d8210bdc6ab6ccd"
+              },
+              "passed": {
+                "at": "2026-11-30T20:04:23Z",
+                "tree": "a3e3e4c0519d2aa45e96c57a5538ee6056c5f7a5"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_Label_Idempotent_TS_02_15/label_%2E",
+              "failed": {
+                "at": "2026-11-30T20:10:03Z",
+                "tree": "719a5f64528f3d794806ddae11b3c59909db8d14"
+              },
+              "passed": {
+                "at": "2026-11-30T20:12:59Z",
+                "tree": "69fb7cc25a93594b191360184fd80c1d7a12e12c"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHub_Label_Idempotent_TS_02_15/label_%2E%2E",
+              "failed": {
+                "at": "2026-11-30T20:10:03Z",
+                "tree": "719a5f64528f3d794806ddae11b3c59909db8d14"
+              },
+              "passed": {
+                "at": "2026-11-30T20:12:59Z",
+                "tree": "69fb7cc25a93594b191360184fd80c1d7a12e12c"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHub_Label_Idempotent_TS_02_15/repository_owner_%2E%2E",
+              "failed": {
+                "at": "2026-11-30T20:10:03Z",
+                "tree": "719a5f64528f3d794806ddae11b3c59909db8d14"
+              },
+              "passed": {
+                "at": "2026-11-30T20:12:59Z",
+                "tree": "69fb7cc25a93594b191360184fd80c1d7a12e12c"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHub_Label_Idempotent_TS_02_15/repository_name_%2E%2E",
+              "failed": {
+                "at": "2026-11-30T20:10:03Z",
+                "tree": "719a5f64528f3d794806ddae11b3c59909db8d14"
+              },
+              "passed": {
+                "at": "2026-11-30T20:12:59Z",
+                "tree": "69fb7cc25a93594b191360184fd80c1d7a12e12c"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHub_Label_Idempotent_TS_02_15/repository_name_a%2Fb",
+              "failed": {
+                "at": "2026-11-30T20:10:03Z",
+                "tree": "719a5f64528f3d794806ddae11b3c59909db8d14"
+              },
+              "passed": {
+                "at": "2026-11-30T20:12:59Z",
+                "tree": "69fb7cc25a93594b191360184fd80c1d7a12e12c"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_PathValuesStayOneSegment",
+              "failed": {
+                "at": "2026-11-30T20:10:03Z",
+                "tree": "719a5f64528f3d794806ddae11b3c59909db8d14"
+              },
+              "passed": {
+                "at": "2026-11-30T20:12:59Z",
+                "tree": "69fb7cc25a93594b191360184fd80c1d7a12e12c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./issuex:TestMaxBodyLengthPerForge",
+              "failed": {
+                "at": "2026-11-30T20:10:03Z",
+                "tree": "719a5f64528f3d794806ddae11b3c59909db8d14"
+              },
+              "passed": {
+                "at": "2026-11-30T20:12:59Z",
+                "tree": "69fb7cc25a93594b191360184fd80c1d7a12e12c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_Label_Idempotent_TS_02_15/a_new_label_is_created",
+              "failed": {
+                "at": "2026-11-30T20:10:03Z",
+                "tree": "719a5f64528f3d794806ddae11b3c59909db8d14"
+              },
+              "passed": {
+                "at": "2026-11-30T20:12:59Z",
+                "tree": "69fb7cc25a93594b191360184fd80c1d7a12e12c"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_CreateLabel_TS_03_17/a_new_label_is_created",
+              "failed": {
+                "at": "2026-11-30T20:10:03Z",
+                "tree": "719a5f64528f3d794806ddae11b3c59909db8d14"
+              },
+              "passed": {
+                "at": "2026-11-30T20:12:59Z",
+                "tree": "69fb7cc25a93594b191360184fd80c1d7a12e12c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_Label_Idempotent_TS_02_15/a_held_label_is_returned_unchanged",
+              "failed": {
+                "at": "2026-11-30T20:10:03Z",
+                "tree": "719a5f64528f3d794806ddae11b3c59909db8d14"
+              },
+              "passed": {
+                "at": "2026-11-30T20:12:59Z",
+                "tree": "69fb7cc25a93594b191360184fd80c1d7a12e12c"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHub_Label_Idempotent_TS_02_15/two_callers_create_it_once",
+              "failed": {
+                "at": "2026-11-30T20:10:03Z",
+                "tree": "719a5f64528f3d794806ddae11b3c59909db8d14"
+              },
+              "passed": {
+                "at": "2026-11-30T20:12:59Z",
+                "tree": "69fb7cc25a93594b191360184fd80c1d7a12e12c"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_CreateLabel_TS_03_17/a_held_label_is_returned_unchanged_on_409",
+              "failed": {
+                "at": "2026-11-30T20:10:03Z",
+                "tree": "719a5f64528f3d794806ddae11b3c59909db8d14"
+              },
+              "passed": {
+                "at": "2026-11-30T20:12:59Z",
+                "tree": "69fb7cc25a93594b191360184fd80c1d7a12e12c"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_CreateLabel_TS_03_17/a_held_label_is_returned_unchanged_on_400",
+              "failed": {
+                "at": "2026-11-30T20:10:03Z",
+                "tree": "719a5f64528f3d794806ddae11b3c59909db8d14"
+              },
+              "passed": {
+                "at": "2026-11-30T20:12:59Z",
+                "tree": "69fb7cc25a93594b191360184fd80c1d7a12e12c"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_CreateLabel_TS_03_17/two_callers_create_it_once",
+              "failed": {
+                "at": "2026-11-30T20:10:03Z",
+                "tree": "719a5f64528f3d794806ddae11b3c59909db8d14"
+              },
+              "passed": {
+                "at": "2026-11-30T20:12:59Z",
+                "tree": "69fb7cc25a93594b191360184fd80c1d7a12e12c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.4",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestCreateLabelAndPR",
+              "failed": {
+                "at": "2026-11-30T20:10:03Z",
+                "tree": "719a5f64528f3d794806ddae11b3c59909db8d14"
+              },
+              "passed": {
+                "at": "2026-11-30T20:12:59Z",
+                "tree": "69fb7cc25a93594b191360184fd80c1d7a12e12c"
+              }
+            },
+            {
+              "test": "./cmd/issue:TestGitLabCreateLabelDefaultsTheColour",
+              "failed": {
+                "at": "2026-11-30T20:10:03Z",
+                "tree": "719a5f64528f3d794806ddae11b3c59909db8d14"
+              },
+              "passed": {
+                "at": "2026-11-30T20:12:59Z",
+                "tree": "69fb7cc25a93594b191360184fd80c1d7a12e12c"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "a path's smoke test, written after every task has landed; the paths it runs are live, so it passes on its first run",
+          "tests": [
+            {
+              "test": "./issuex:TestSmoke_AServerReadsIssuesPageByPage",
+              "passed": {
+                "at": "2026-11-30T20:14:42Z",
+                "tree": "97d419d875b7a411a59e0bd5e6222059cfffa268"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "a path's smoke test, written after every task has landed; the paths it runs are live, so it passes on its first run",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestAnOperatorClearsABodyThenListsIssues",
+              "passed": {
+                "at": "2026-11-30T20:14:42Z",
+                "tree": "97d419d875b7a411a59e0bd5e6222059cfffa268"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +47,48 @@ func TestReadIssue(t *testing.T) {
 	if got := f.find(t, "GET", "/repos/o/r/issues/42").Auth; got != "Bearer tok" {
 		t.Errorf("the forge saw Authorization %q, want the environment's token", got)
 	}
+
+	for _, tc := range []struct {
+		comments, want int
+		truncated      bool
+	}{{120, 120, false}, {501, 500, true}} {
+		t.Run(fmt.Sprintf("%d comments", tc.comments), func(t *testing.T) {
+			f := newFakeForge(t)
+			githubEnv(t, f, "tok")
+			f.on("GET", "/repos/o/r/issues/42", 200, ghIssue(42, "open", "Crash on start", false))
+			f.onFunc("GET", "/repos/o/r/issues/42/comments", paged(false, ghComments(tc.comments)))
+			checkCommentsRead(t, runIssue(t, "", "o/r#42"), tc.want, tc.truncated)
+		})
+	}
+}
+
+// ghComments is n GitHub issue comments, numbered from 1.
+func ghComments(n int) []any {
+	out := make([]any, n)
+	for i := range out {
+		out[i] = map[string]any{"id": i + 1, "body": fmt.Sprintf("comment %d", i+1), "user": map[string]any{"login": "carol"}}
+	}
+	return out
+}
+
+// checkCommentsRead checks a thread read's comments: the first want of the
+// thread, in order, flagged and warned truncated exactly when truncated.
+func checkCommentsRead(t *testing.T, o outcome, want int, truncated bool) {
+	t.Helper()
+	if o.code != 0 {
+		t.Fatalf("exit %d: %s", o.code, o.stdout)
+	}
+	res := o.env.Result
+	if len(res.Comments) != want || res.Comments[0].Body != "comment 1" || res.Comments[want-1].Body != fmt.Sprintf("comment %d", want) {
+		t.Fatalf("got %d comments, want the first %d in order", len(res.Comments), want)
+	}
+	warned := slices.ContainsFunc(o.env.Warnings, func(w envelope.Warning) bool { return w.Code == envelope.WarnCommentsTruncated })
+	if res.CommentsTruncated != truncated || warned != truncated {
+		t.Errorf("comments_truncated %v, warned %v; want %v", res.CommentsTruncated, warned, truncated)
+	}
+	if truncated && !strings.Contains(o.stdout, "more comments than the 500 read") {
+		t.Errorf("the warning does not say how many were read: %s", o.stdout)
+	}
 }
 
 func TestReadPullRequestWithChecksReviewsFiles(t *testing.T) {
@@ -56,9 +100,18 @@ func TestReadPullRequestWithChecksReviewsFiles(t *testing.T) {
 	f.on("GET", "/repos/o/r/commits/abc1234def/check-runs", 200, map[string]any{"check_runs": []any{
 		map[string]any{"name": "test", "status": "completed", "conclusion": "success"},
 		map[string]any{"name": "lint", "status": "completed", "conclusion": "failure"},
+		map[string]any{"name": "build", "status": "completed", "conclusion": "success"},
 	}})
-	f.on("GET", "/repos/o/r/pulls/7/reviews", 200, []any{map[string]any{"user": map[string]any{"login": "carol"}, "state": "APPROVED"}})
-	f.on("GET", "/repos/o/r/pulls/7/files", 200, []any{map[string]any{"filename": "main.go", "status": "modified", "additions": 3}})
+	f.on("GET", "/repos/o/r/pulls/7/reviews", 200, []any{
+		map[string]any{"user": map[string]any{"login": "carol"}, "state": "APPROVED"},
+		map[string]any{"user": map[string]any{"login": "dave"}, "state": "COMMENTED"},
+	})
+	f.on("GET", "/repos/o/r/pulls/7/files", 200, []any{
+		map[string]any{"filename": "main.go", "status": "modified", "additions": 3},
+		map[string]any{"filename": "main_test.go", "status": "added", "additions": 10},
+		map[string]any{"filename": "old.go", "status": "removed", "deletions": 4},
+		map[string]any{"filename": "README.md", "status": "modified", "additions": 1, "deletions": 1},
+	})
 
 	o := runIssue(t, "", "o/r#7", "--checks", "--reviews", "--files")
 	if o.code != 0 {
@@ -68,10 +121,13 @@ func TestReadPullRequestWithChecksReviewsFiles(t *testing.T) {
 	if res.Ref != "o/r!7" || res.PullRequest == nil || res.PullRequest.HeadBranch != "fix" {
 		t.Errorf("ref %q pull request %+v", res.Ref, res.PullRequest)
 	}
-	if len(res.Checks) != 2 || len(res.Reviews) != 1 || res.Reviews[0].State != "approved" || len(res.Files) != 1 || len(res.Comments) != 1 {
+	if len(res.Checks) != 3 || len(res.Reviews) != 2 || res.Reviews[0].State != "approved" || len(res.Files) != 4 || len(res.Comments) != 1 {
 		t.Errorf("checks %v reviews %v files %v comments %v", res.Checks, res.Reviews, res.Files, res.Comments)
 	}
-	want := `issue: o/r!7 open pull request fix → main: "Fix the crash" (1 comment); checks: 1 success, 1 failure; 1 review; 1 file changed`
+	if res.CommentsTruncated || len(o.env.Warnings) != 0 {
+		t.Errorf("comments_truncated %v, warnings %v; want neither", res.CommentsTruncated, o.env.Warnings)
+	}
+	want := `issue: o/r!7 open pull request fix → main: "Fix the crash" (1 comment); checks: 2 success, 1 failure; 2 reviews; 4 files changed`
 	if o.env.Summary != want {
 		t.Errorf("summary %q\nwant    %q", o.env.Summary, want)
 	}
@@ -127,6 +183,43 @@ func TestList(t *testing.T) {
 	}
 	if len(o.env.Next) != 1 || !slices.Equal(o.env.Next[0].Flags[len(o.env.Next[0].Flags)-2:], []string{"--limit", "2"}) {
 		t.Errorf("next = %+v", o.env.Next)
+	}
+
+	checkListLimits(t, githubEnv, "/repos/o/r/issues", []any{
+		ghIssue(3, "open", "three", false), ghIssue(2, "open", "two", false), ghIssue(1, "open", "one", false),
+	}, "o/r")
+}
+
+// checkListLimits lists a forge holding 3 issues with --limit 2, 3 and 10:
+// at most the limit, incomplete with the summary's note and a next call with
+// twice the limit exactly when more issues match.
+func checkListLimits(t *testing.T, env func(*testing.T, *fakeForge, string), route string, issues []any, input string) {
+	t.Helper()
+	for _, tc := range []struct {
+		limit, want int
+		incomplete  bool
+	}{{2, 2, true}, {3, 3, false}, {10, 3, false}} {
+		t.Run(fmt.Sprintf("--limit %d", tc.limit), func(t *testing.T) {
+			f := newFakeForge(t)
+			env(t, f, "")
+			f.on("GET", route, 200, issues)
+			o := runIssue(t, "", input, "--list", "--limit", strconv.Itoa(tc.limit))
+			if o.code != 0 {
+				t.Fatalf("exit %d: %s", o.code, o.stdout)
+			}
+			res := o.env.Result
+			noted := strings.HasSuffix(o.env.Summary, fmt.Sprintf("; more match than --limit %d", tc.limit))
+			if len(res.Issues) != tc.want || res.Incomplete != tc.incomplete || noted != tc.incomplete {
+				t.Errorf("%d issues, incomplete %v, summary %q; want %d and incomplete %v", len(res.Issues), res.Incomplete, o.env.Summary, tc.want, tc.incomplete)
+			}
+			wantNext := 0
+			if tc.incomplete {
+				wantNext = 1
+			}
+			if len(o.env.Next) != wantNext || (wantNext == 1 && !slices.Equal(o.env.Next[0].Flags[len(o.env.Next[0].Flags)-2:], []string{"--limit", strconv.Itoa(2 * tc.limit)})) {
+				t.Errorf("next = %+v", o.env.Next)
+			}
+		})
 	}
 }
 
@@ -198,6 +291,40 @@ func TestCommentFromStdin(t *testing.T) {
 	}
 }
 
+// An operator with GITHUB_TOKEN set clears an issue's body, then lists the
+// repository's issues with --limit 2: the edit sends body "", and the list,
+// read through the read-all form a page at a time, writes two issues,
+// incomplete, and the call that lists more.
+func TestAnOperatorClearsABodyThenListsIssues(t *testing.T) {
+	f := newFakeForge(t)
+	githubEnv(t, f, "tok")
+	f.on("GET", "/repos/o/r/issues/42", 200, ghIssue(42, "open", "Crash on start", false))
+	f.on("GET", "/repos/o/r/issues/42/comments", 200, []any{})
+	f.on("PATCH", "/repos/o/r/issues/42", 200, ghIssue(42, "open", "Crash on start", false))
+	f.onFunc("GET", "/repos/o/r/issues", paged(false, []any{
+		ghIssue(3, "open", "three", false), ghIssue(2, "open", "two", false), ghIssue(1, "open", "one", false),
+	}))
+
+	o := runIssue(t, "", "o/r#42", "--edit", "--body", "")
+	if o.code != 0 {
+		t.Fatalf("edit: exit %d: %s", o.code, o.stdout)
+	}
+	if p := f.find(t, "PATCH", "/repos/o/r/issues/42").Body; p["body"] != "" {
+		t.Errorf("PATCH payload %v, want body \"\"", p)
+	}
+	if len(o.env.SideEffects) != 1 || o.env.SideEffects[0].Action != "edit" || !o.env.SideEffects[0].OK {
+		t.Errorf("side_effects %+v, want the edit", o.env.SideEffects)
+	}
+
+	o = runIssue(t, "", "o/r", "--list", "--limit", "2")
+	if o.code != 0 {
+		t.Fatalf("list: exit %d: %s", o.code, o.stdout)
+	}
+	if res := o.env.Result; len(res.Issues) != 2 || !res.Incomplete || len(o.env.Next) != 1 {
+		t.Errorf("%d issues, incomplete %v, next %+v; want 2, incomplete and a next call", len(res.Issues), res.Incomplete, o.env.Next)
+	}
+}
+
 func TestEdit(t *testing.T) {
 	f := newFakeForge(t)
 	githubEnv(t, f, "tok")
@@ -230,6 +357,27 @@ func TestEdit(t *testing.T) {
 	if o.env.Result.Issue == nil || o.env.Result.Issue.Title != "New title" {
 		t.Errorf("issue not read back: %+v", o.env.Result.Issue)
 	}
+
+	t.Run("an empty body clears it", func(t *testing.T) {
+		f := newFakeForge(t)
+		githubEnv(t, f, "tok")
+		f.on("GET", "/repos/o/r/issues/42", 200, ghIssue(42, "open", "t", false))
+		f.on("GET", "/repos/o/r/issues/42/comments", 200, []any{})
+		f.on("PATCH", "/repos/o/r/issues/42", 200, ghIssue(42, "open", "t", false))
+		o := runIssue(t, "", "o/r#42", "--edit", "--body", "")
+		if o.code != 0 {
+			t.Fatalf("exit %d: %s", o.code, o.stdout)
+		}
+		if p := f.find(t, "PATCH", "/repos/o/r/issues/42").Body; len(p) != 1 || p["body"] != "" {
+			t.Errorf("PATCH payload %v, want only an empty body", p)
+		}
+		if len(o.env.SideEffects) != 1 || o.env.SideEffects[0].Action != "edit" || !o.env.SideEffects[0].OK {
+			t.Errorf("side_effects %+v", o.env.SideEffects)
+		}
+		if want := "issue: edited o/r#42 (edit an empty body)"; o.env.Summary != want {
+			t.Errorf("summary %q\nwant    %q", o.env.Summary, want)
+		}
+	})
 }
 
 func TestCloseClosedIsNoChange(t *testing.T) {
@@ -254,7 +402,7 @@ func TestCloseWithCommentDryRunThenReal(t *testing.T) {
 	f.on("POST", "/repos/o/r/issues/42/comments", 201, map[string]any{"html_url": "u"})
 	f.onFunc("PATCH", "/repos/o/r/issues/42", func(request) reply {
 		f.on("GET", "/repos/o/r/issues/42", 200, ghIssue(42, "closed", "t", false))
-		return reply{200, ghIssue(42, "closed", "t", false)}
+		return reply{status: 200, body: ghIssue(42, "closed", "t", false)}
 	})
 
 	dry := runIssue(t, "", "o/r#42", "--close", "--body", "Fixed in #43", "--dry-run")
@@ -379,6 +527,7 @@ func TestCreateLabelAndPR(t *testing.T) {
 	if o.code != 0 || o.env.Result.Label.Color != "00ff00" || o.env.Summary != `issue: label "triaged" in o/r` {
 		t.Fatalf("exit %d: %s", o.code, o.stdout)
 	}
+	created := o
 	if p := f.find(t, "POST", "/repos/o/r/labels").Body; p["name"] != "triaged" || p["color"] != "00ff00" || p["description"] != "seen" {
 		t.Errorf("label payload %v", p)
 	}
@@ -392,6 +541,40 @@ func TestCreateLabelAndPR(t *testing.T) {
 	}
 	if len(o.env.Next) != 1 || o.env.Next[0].Input != "https://github.com/o/r/pull/44" || !slices.Equal(o.env.Next[0].Flags, []string{"--checks", "--reviews"}) {
 		t.Errorf("next %+v", o.env.Next)
+	}
+
+	// A label the repository holds is read, not changed, and the envelope is
+	// the one of a label created.
+	held := newFakeForge(t)
+	githubEnv(t, held, "tok")
+	held.on("POST", "/repos/o/r/labels", 422, map[string]any{"message": "Validation Failed",
+		"errors": []any{map[string]any{"resource": "Label", "code": "already_exists", "field": "name"}}})
+	held.on("GET", "/repos/o/r/labels/triaged", 200, map[string]any{"name": "triaged", "color": "aaaaaa", "description": "old"})
+	again := runIssue(t, "", "o/r", "--create-label", "triaged", "--color", "#00ff00", "--description", "seen")
+	sameEnvelope(t, again, created)
+	held.find(t, "GET", "/repos/o/r/labels/triaged")
+	if w := held.writes(); !slices.Equal(w, []string{"POST /repos/o/r/labels"}) {
+		t.Errorf("writes %v, want the create alone", w)
+	}
+}
+
+// sameEnvelope checks that got ended as want did: the exit code, the
+// summary, the label, the warnings and the side effects. The result's host
+// is each fake forge's own.
+func sameEnvelope(t *testing.T, got, want outcome) {
+	t.Helper()
+	type view struct {
+		Code        int
+		Summary     string
+		Label       *issuex.Label
+		Warnings    []envelope.Warning
+		SideEffects []envelope.SideEffect
+	}
+	of := func(o outcome) view {
+		return view{o.code, o.env.Summary, o.env.Result.Label, o.env.Warnings, o.env.SideEffects}
+	}
+	if g, w := of(got), of(want); g.Code != 0 || !reflect.DeepEqual(g, w) {
+		t.Errorf("envelope %+v (label %+v), want %+v (label %+v)", g, g.Label, w, w.Label)
 	}
 }
 

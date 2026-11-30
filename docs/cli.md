@@ -86,15 +86,15 @@ error that names it (`--state does not apply to the read`).
 
 | Form | Input | Flags | `issuex` calls | `result` |
 |---|---|---|---|---|
-| read | a thread | `--checks`, `--reviews`, `--files` (a pull request only) | `ReadIssue`; for a pull request `ReadPullRequest`, and `GetCIChecks`, `GetPRReviews`, `ReadChangedFiles` | `ref`, `issue`, `comments`, `comments_truncated`, `pull_request`, `checks`, `reviews`, `files` |
+| read | a thread | `--checks`, `--reviews`, `--files` (a pull request only) | `ReadIssue`, then `ReadAllComments` when the thread has more than its first page; for a pull request `ReadPullRequest`, and `ReadAllCheckRuns`, `ReadAllReviews`, `ReadAllChangedFiles` | `ref`, `issue`, `comments`, `comments_truncated`, `pull_request`, `checks`, `reviews`, `files` |
 | read | a repository | | `GetRepository` | `repository` |
-| `--list` | a repository | `--state`, `--label`, `--assignee`, `--sort`, `--direction`, `--limit` | `ListIssues` | `issues`, `incomplete` |
+| `--list` | a repository | `--state`, `--label`, `--assignee`, `--sort`, `--direction`, `--limit` | `ReadAllIssues`, with `--limit` as its maximum | `issues`, `incomplete` |
 | `--create` | a repository | `--title` (required), `--body`/`--body-file`, `--label`, `--assignee` | `CreateIssue` | `ref`, `issue` |
 | `--comment` | a thread | `--body`/`--body-file` (required) | `AddComment` | `ref`, `issue`, `comment_url` |
 | `--edit` | a thread | `--title`, `--body`/`--body-file`, `--assignee`, `--add-label`, `--remove-label` (one at least) | `UpdateIssue` (title, body, assignees), `AddLabels`, `RemoveLabel` for each | `ref`, `issue` read back |
 | `--close` | a thread | `--body`/`--body-file` | `AddComment` when a body is given, then `CloseIssue` or, for a pull request, `ClosePullRequest` | `ref`, `issue` read back |
 | `--reopen` | a thread | | `UpdateIssue` with state `open` | `ref`, `issue` read back |
-| `--create-label NAME` | a repository | `--color`, `--description` | `CreateLabel` | `label` |
+| `--create-label NAME` | a repository | `--color`, `--description` | `EnsureLabel` | `label` |
 | `--create-pr` | a repository | `--head`, `--base`, `--title` (required), `--body`/`--body-file`, `--draft` | `CreatePullRequest` | `ref`, `pull_request` |
 | `--review` | a pull request | `--body`/`--body-file` (required) | `PostReviewComment` | `ref`, `issue` |
 | `--merge` | a pull request | `--method`, `--sha`, `--commit-title`, `--commit-message` | `MergePullRequest` | `ref`, `issue`, `merge` |
@@ -102,9 +102,10 @@ error that names it (`--state does not apply to the read`).
 Every form's `result` also has `forge` (`github` or `gitlab`), `repo`
 (`owner/name`) and `host` when the input or the origin remote named one.
 
-**The read** writes `comments` as `[]` when the thread has none. `issuex` reads
-at most 500 comments; a longer thread has `comments_truncated` and a low
-`comments_truncated` warning. When the issue is read and its comments are not,
+**The read** writes `comments` as `[]` when the thread has none. It writes at
+most 500 comments, read a page at a time; a longer thread has
+`comments_truncated` and a low `comments_truncated` warning. `--checks`,
+`--reviews` and `--files` write at most 3,000 of each. When the issue is read and its comments are not,
 the result has the issue, no `comments`, and a high `comments_unreadable`
 warning. `--checks`, `--reviews` and `--files` on a thread that turns out to be
 an issue are a usage error.
@@ -125,11 +126,12 @@ know whether it is a pull request and in which state it is.
   it alone.
 - **`--edit`** sends title, body and assignees in one `UpdateIssue`, then adds
   the labels, then removes each label. `--assignee` replaces the assignees.
-  `issuex` sends no empty field, so a body cannot be emptied and the last label
-  cannot be removed by `UpdateIssue`; `--remove-label` removes labels one by
-  one, and one the thread does not have is not an error.
-- **`--create-label`** of a label that exists already succeeds (`issuex` treats
-  it so). `--color` is six hex digits, with or without `#`; GitHub picks a
+  `--body ""` clears the body; a body is sent only when `--body` or
+  `--body-file` is given. `--remove-label` removes labels one by one, and one
+  the thread does not have is not an error.
+- **`--create-label`** of a label that exists already succeeds: `EnsureLabel`
+  reads the existing label and leaves it as it is, and the result is the label
+  asked for. `--color` is six hex digits, with or without `#`; GitHub picks a
   colour when none is given, and for GitLab, which requires one, it is `ededed`.
 - **`--merge`** without `--method` uses the forge's default: on GitHub, the
   first method the repository allows (merge, squash, rebase). A merge the forge
@@ -139,9 +141,11 @@ know whether it is a pull request and in which state it is.
   `assignees_ignored` warning.
 
 **A body** is `--body TEXT` or `--body-file PATH`, where `PATH` `-` reads stdin.
-An empty body is a usage error. A body longer than the forge takes
-(`issuex.MaxBodyLength`: 65,536 characters on GitHub, 1,048,576 on GitLab) is
-refused before anything is sent.
+An empty body is a usage error, except `--edit --body ""`, which clears the
+body (a blank `--body " "` and an empty `--body-file` stay usage errors there
+too). A body longer than the forge takes (`issuex.MaxBodyLength`: 65,536
+characters on GitHub, 1,000,000 on GitLab) is refused before anything is
+sent.
 
 **`--dry-run`**, on a write form, makes the reads (the thread, or for a
 repository form the repository, must exist; `--close` and `--reopen` read its
@@ -286,7 +290,7 @@ Titles longer than 60 characters are cut with `…`.
 | Code | Severity | Stage | When |
 |---|---|---|---|
 | `comments_unreadable` | high | read | the thread was read and its comments were not |
-| `comments_truncated` | low | read | the thread has more comments than the 500 `issuex` reads |
+| `comments_truncated` | low | read | the thread has more comments than the 500 the read writes |
 | `assignees_ignored` | high | write | `--assignee` with `--create` or `--edit` on GitLab, whose client does not send assignees |
 
 ### Reading it from Go

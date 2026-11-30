@@ -24,18 +24,18 @@ func TestClientInterfaceDeclaration_TS_01_1(t *testing.T) {
 		ReadIssue(ctx context.Context, ref issuex.IssueRef) (issuex.IssueThread, error)
 		UpdateIssue(ctx context.Context, ref issuex.IssueRef, req issuex.UpdateIssueRequest) (issuex.Issue, error)
 		CloseIssue(ctx context.Context, ref issuex.IssueRef, comment string) error
-		ListIssues(ctx context.Context, repo issuex.Repo, filter issuex.IssueFilter) (issuex.IssueList, error)
+		ListIssues(ctx context.Context, repo issuex.Repo, filter issuex.IssueFilter, page issuex.Page) (issuex.List[issuex.Issue], error)
 		AddComment(ctx context.Context, ref issuex.IssueRef, body string) (string, error)
-		ListComments(ctx context.Context, ref issuex.IssueRef) (issuex.CommentList, error)
+		ListComments(ctx context.Context, ref issuex.IssueRef, page issuex.Page) (issuex.List[issuex.Comment], error)
 		AddLabels(ctx context.Context, ref issuex.IssueRef, labels []string) error
 		RemoveLabel(ctx context.Context, ref issuex.IssueRef, label string) error
-		CreateLabel(ctx context.Context, repo issuex.Repo, label issuex.Label) error
+		EnsureLabel(ctx context.Context, repo issuex.Repo, label issuex.Label) (issuex.Label, bool, error)
 		CreatePullRequest(ctx context.Context, repo issuex.Repo, req issuex.CreatePullRequestRequest) (issuex.PullRequest, error)
 		ReadPullRequest(ctx context.Context, ref issuex.IssueRef) (issuex.PullRequest, error)
-		ReadChangedFiles(ctx context.Context, ref issuex.IssueRef) ([]issuex.ChangedFile, error)
+		ListChangedFiles(ctx context.Context, ref issuex.IssueRef, page issuex.Page) (issuex.List[issuex.ChangedFile], error)
 		GetPRState(ctx context.Context, ref issuex.IssueRef) (issuex.PRState, error)
-		GetCIChecks(ctx context.Context, ref issuex.IssueRef) ([]issuex.CheckRun, error)
-		GetPRReviews(ctx context.Context, ref issuex.IssueRef) ([]issuex.Review, error)
+		ListCheckRuns(ctx context.Context, ref issuex.IssueRef, page issuex.Page) (issuex.List[issuex.CheckRun], error)
+		ListReviews(ctx context.Context, ref issuex.IssueRef, page issuex.Page) (issuex.List[issuex.Review], error)
 		PostReviewComment(ctx context.Context, ref issuex.IssueRef, body string) error
 		MergePullRequest(ctx context.Context, ref issuex.IssueRef, opts issuex.MergeOptions) (issuex.MergeResult, error)
 		ClosePullRequest(ctx context.Context, ref issuex.IssueRef) error

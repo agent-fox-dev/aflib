@@ -115,6 +115,43 @@ beyond the two above has been needed.
 - Go files under `testdata/` are ignored by the go tool, and `make fmt` formats
   them like any tracked Go file.
 
+## issuex lists and writes
+
+How `issuex` reads a list and makes a write
+([ADR 03](adr/03-page-every-list-and-make-writes-exact.md)):
+
+- **One page per call.** Every list (`ListIssues`, `ListComments`,
+  `ListChangedFiles`, `ListCheckRuns`, `ListReviews`) sends one forge request
+  for one page of the size its caller asks (1 to 100), and returns the page
+  with a position (`issuex/page.go`). A position is base64url JSON of what it
+  is bound to (the read, the repository, the thread, the normalised filter,
+  the page size) and the forge's page number, followed by the first 8 bytes of
+  its SHA-256: the digest is no secret and only tells an edited position from
+  one a read returned. Both forges page by page number, which is why a position
+  is bound to its page size. A check-run position also carries the head SHA
+  (GitHub) or pipeline id (GitLab) its first page read; a GitLab review
+  position carries how many approvals were listed before the notes. GitLab's
+  changed files are read from the paged `merge_requests/:iid/diffs`.
+- **Read-all forms** (`ReadAll*`) are one generic loop over a paged read,
+  bounded by the caller's maximum. The issue command reads through them:
+  `--limit` issues, 500 comments, 3,000 checks, reviews and files.
+- **Path values.** Every owner, repository name and label placed in a request
+  path goes through `pathSegment` (`issuex/github.go`): `url.PathEscape`, with
+  a value `.` or `..` as `%2E` or `%2E%2E`. GitHub paths are built by
+  `repoPath`; GitLab's `projectPath` escapes each group and the name with it
+  and joins them with `%2F`.
+- **Refusals before sending.** A size, filter value, position, maximum or
+  update that cannot be sent is `ErrInvalidRequest`; a body or comment over the
+  forge's limit (65,536 code points on GitHub, 1,000,000 on GitLab) is a
+  `*BodyLimitError`; an update that sets only assignees on GitLab is
+  `ErrUnsupportedForge`. Each comes after the `ErrNoToken` check and before
+  any request.
+- **Updates** send exactly the fields an `UpdateIssueRequest` sets, an empty
+  value included.
+- **`EnsureLabel`** creates a label and, when the forge answers that it exists,
+  reads it by name (`GET /repos/{owner}/{repo}/labels/{name}`,
+  `GET /projects/:id/labels/:title`). It never changes a label.
+
 ## The issue command
 
 `cmd/issue` is `issuex` with a shell around it, in the interface of the
@@ -139,7 +176,8 @@ agent-fox commands ([`cli.md`](cli.md)). A call goes through these steps, in
    `issuex.New` builds the client from that `Config`, so the token goes only
    where the environment step sends it
    ([ADR 02](adr/02-build-the-forge-client-from-explicit-configuration.md)).
-4. **The form** (`call.go`). A read calls the client and fills the result. A
+4. **The form** (`call.go`). A read calls the client, and `issuex`'s read-all
+   forms for its lists, and fills the result. A
    write form checks for a token, reads the thread (to know whether it is a pull
    request and its state) or, under `--dry-run`, the repository, then makes its
    writes in order, recording each as a side effect, and stops at the first

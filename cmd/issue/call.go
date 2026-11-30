@@ -143,12 +143,31 @@ func (c *call) readRepository() *envelope.ErrorInfo {
 	return nil
 }
 
+// maxComments is the most comments a read of a thread writes.
+const maxComments = 500
+
+// maxPullRequestItems is the most checks, reviews or changed files a read of
+// a pull request writes of each: the 30 pages of 100 it read before it paged.
+const maxPullRequestItems = 3000
+
 // readThread is the read of an issue or pull request: the thread, and for a
 // pull request its state and what the read flags ask for.
 func (c *call) readThread(ref issuex.IssueRef) *envelope.ErrorInfo {
 	th, isPR, failure := c.fetchThread(ref)
 	if failure != nil {
 		return failure
+	}
+	// The thread holds the first page of its comments; the rest are read
+	// again from the start, up to maxComments. A failure there is a comment
+	// read that failed, as one in the thread's own read is.
+	truncated := false
+	if th.CommentsErr == nil && th.CommentsNext != "" {
+		comments, more, err := issuex.ReadAllComments(c.ctx, c.client, ref, maxComments)
+		if err != nil {
+			th.Comments, th.CommentsErr = nil, err
+		} else {
+			th.Comments, truncated = comments, more
+		}
 	}
 	ref.IsPullRequest = isPR
 	res := c.result
@@ -160,7 +179,7 @@ func (c *call) readThread(ref issuex.IssueRef) *envelope.ErrorInfo {
 		c.run.warn(envelope.WarnCommentsUnreadable, envelope.SeverityHigh, "read",
 			"the comments of %s could not be read (%v); the result has none", res.Ref, th.CommentsErr)
 	}
-	if th.Truncated {
+	if truncated {
 		res.CommentsTruncated = true
 		c.run.warn(envelope.WarnCommentsTruncated, envelope.SeverityLow, "read",
 			"%s has more comments than the %d read", res.Ref, len(th.Comments))
@@ -182,7 +201,7 @@ func (c *call) readThread(ref issuex.IssueRef) *envelope.ErrorInfo {
 	res.PullRequest = &pr
 	var extra []string
 	if o.checks {
-		checks, err := c.client.GetCIChecks(c.ctx, ref)
+		checks, _, err := issuex.ReadAllCheckRuns(c.ctx, c.client, ref, maxPullRequestItems)
 		if err != nil {
 			return c.classify("read", "reading the CI checks of "+res.Ref, err)
 		}
@@ -190,7 +209,7 @@ func (c *call) readThread(ref issuex.IssueRef) *envelope.ErrorInfo {
 		extra = append(extra, "checks: "+checkCounts(checks))
 	}
 	if o.reviews {
-		reviews, err := c.client.GetPRReviews(c.ctx, ref)
+		reviews, _, err := issuex.ReadAllReviews(c.ctx, c.client, ref, maxPullRequestItems)
 		if err != nil {
 			return c.classify("read", "reading the reviews of "+res.Ref, err)
 		}
@@ -198,7 +217,7 @@ func (c *call) readThread(ref issuex.IssueRef) *envelope.ErrorInfo {
 		extra = append(extra, fmt.Sprintf("%d %s", len(reviews), plural(len(reviews), "review", "reviews")))
 	}
 	if o.files {
-		files, err := c.client.ReadChangedFiles(c.ctx, ref)
+		files, _, err := issuex.ReadAllChangedFiles(c.ctx, c.client, ref, maxPullRequestItems)
 		if err != nil {
 			return c.classify("read", "reading the changed files of "+res.Ref, err)
 		}
@@ -232,23 +251,23 @@ func (c *call) fetchThread(ref issuex.IssueRef) (issuex.IssueThread, bool, *enve
 // list is the list form.
 func (c *call) list() *envelope.ErrorInfo {
 	o := c.opts
-	filter := issuex.IssueFilter{State: o.state, Labels: o.labels, Sort: o.sort, Direction: o.direction, Limit: o.limit}
+	filter := issuex.IssueFilter{State: o.state, Labels: o.labels, Sort: o.sort, Direction: o.direction}
 	if len(o.assignees) == 1 {
 		filter.Assignee = o.assignees[0]
 	}
-	list, err := c.client.ListIssues(c.ctx, c.repo, filter)
+	issues, more, err := issuex.ReadAllIssues(c.ctx, c.client, c.repo, filter, o.limit)
 	if err != nil {
 		return c.classify("read", "listing the issues of "+c.repo.String(), err)
 	}
-	c.result.Issues = nonNil(list.Issues)
-	c.result.Incomplete = list.Incomplete
+	c.result.Issues = nonNil(issues)
+	c.result.Incomplete = more
 	state := o.state + " "
 	if o.state == "all" {
 		state = ""
 	}
-	n := len(list.Issues)
+	n := len(issues)
 	c.summary = fmt.Sprintf("issue: %d %s%s in %s", n, state, plural(n, "issue", "issues"), c.repo)
-	if list.Incomplete {
+	if more {
 		c.summary += fmt.Sprintf("; more match than --limit %d", o.limit)
 		c.next = append(c.next, envelope.Next{Tool: tool, Input: c.input,
 			Flags: withValue(c.flagArgs, "limit", strconv.Itoa(o.limit*2)),
@@ -325,7 +344,12 @@ func (c *call) createLabel() *envelope.ErrorInfo {
 	}
 	s := step{PlannedWrite: envelope.PlannedWrite{Action: "create_label", Kind: "repository", Target: c.repo.String(),
 		Detail: detail("label "+quote(label.Name), prefixed("color ", label.Color), prefixed("description ", quoteIf(label.Description)))}}
-	s.do = func() (string, error) { return "", c.client.CreateLabel(c.ctx, c.repo, label) }
+	// The envelope reports the label asked for, whether it was created or
+	// was already there.
+	s.do = func() (string, error) {
+		_, _, err := c.client.EnsureLabel(c.ctx, c.repo, label)
+		return "", err
+	}
 	if f := c.runSteps([]step{s}); f != nil {
 		return f
 	}
@@ -442,7 +466,7 @@ func (c *call) writeThread(f form, ref issuex.IssueRef, body string) *envelope.E
 			return c.noChange(name, "open")
 		}
 		steps = []step{planned("reopen", "", func() (string, error) {
-			_, err := c.client.UpdateIssue(c.ctx, ref, issuex.UpdateIssueRequest{State: "open"})
+			_, err := c.client.UpdateIssue(c.ctx, ref, issuex.UpdateIssueRequest{State: new("open")})
 			return "", err
 		})}
 		verb = "reopened"
@@ -491,16 +515,23 @@ func (c *call) writeThread(f form, ref issuex.IssueRef, body string) *envelope.E
 func (c *call) editSteps(ref issuex.IssueRef, planned func(string, string, func() (string, error)) step, body string) []step {
 	o := c.opts
 	var steps []step
-	req := issuex.UpdateIssueRequest{Title: o.title, Body: body, Assignees: c.assigneesFor("--edit")}
+	var req issuex.UpdateIssueRequest
 	var fields []string
-	if req.Title != "" {
-		fields = append(fields, "title "+quote(req.Title))
+	if o.title != "" {
+		req.Title = &o.title
+		fields = append(fields, "title "+quote(o.title))
 	}
-	if req.Body != "" {
-		fields = append(fields, withBody(req.Body))
+	if o.given["body"] || o.given["body-file"] {
+		req.Body = &body
+		if body == "" {
+			fields = append(fields, "an empty body")
+		} else {
+			fields = append(fields, withBody(body))
+		}
 	}
-	if len(req.Assignees) > 0 {
-		fields = append(fields, listDetail("assignee", req.Assignees))
+	if a := c.assigneesFor("--edit"); len(a) > 0 {
+		req.Assignees = &a
+		fields = append(fields, listDetail("assignee", a))
 	}
 	if len(fields) > 0 {
 		steps = append(steps, planned("edit", strings.Join(fields, ", "), func() (string, error) {

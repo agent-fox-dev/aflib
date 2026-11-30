@@ -2,6 +2,7 @@ package issuex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -60,6 +61,9 @@ func (c *githubClient) CreateIssue(ctx context.Context, repo Repo, req CreateIss
 	if !c.Authenticated() {
 		return Issue{}, ErrNoToken
 	}
+	if err := checkBodyLength("body", req.Body, c.MaxBodyLength()); err != nil {
+		return Issue{}, err
+	}
 	repo = repo.or(c.repo)
 	payload := map[string]any{
 		"title": req.Title,
@@ -72,7 +76,7 @@ func (c *githubClient) CreateIssue(ctx context.Context, repo Repo, req CreateIss
 		payload["assignees"] = req.Assignees
 	}
 	var raw ghIssue
-	path := fmt.Sprintf("/repos/%s/%s/issues", repo.Owner, repo.Name)
+	path := repoPath(repo) + "/issues"
 	if err := c.do(ctx, http.MethodPost, path, payload, &raw); err != nil {
 		return Issue{}, err
 	}
@@ -81,16 +85,17 @@ func (c *githubClient) CreateIssue(ctx context.Context, repo Repo, req CreateIss
 	return out, nil
 }
 
-// ReadIssue retrieves an issue and its comments by issue number.
+// ReadIssue retrieves an issue by number with the first page of its
+// comments, 100 of them, and the position that continues them.
 func (c *githubClient) ReadIssue(ctx context.Context, ref IssueRef) (IssueThread, error) {
 	ref.Repo = ref.Repo.or(c.repo)
 	var raw ghIssue
-	path := fmt.Sprintf("/repos/%s/%s/issues/%d", ref.Repo.Owner, ref.Repo.Name, ref.Number)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/issues/%d", ref.Number)
 	if err := c.do(ctx, http.MethodGet, path, nil, &raw); err != nil {
 		return IssueThread{}, err
 	}
 	issue := raw.toIssue()
-	cmts, cErr := c.ListComments(ctx, ref)
+	cmts, cErr := c.ListComments(ctx, ref, Page{Size: maxPageSize})
 	if cErr != nil {
 		return IssueThread{
 			Issue:       issue,
@@ -98,9 +103,9 @@ func (c *githubClient) ReadIssue(ctx context.Context, ref IssueRef) (IssueThread
 		}, nil
 	}
 	return IssueThread{
-		Issue:     issue,
-		Comments:  cmts.Comments,
-		Truncated: cmts.Truncated,
+		Issue:        issue,
+		Comments:     cmts.Items,
+		CommentsNext: cmts.Next,
 	}, nil
 }
 
@@ -109,35 +114,57 @@ func (c *githubClient) UpdateIssue(ctx context.Context, ref IssueRef, req Update
 	if !c.Authenticated() {
 		return Issue{}, ErrNoToken
 	}
+	if err := req.check(); err != nil {
+		return Issue{}, err
+	}
+	if req.Body != nil {
+		if err := checkBodyLength("body", *req.Body, c.MaxBodyLength()); err != nil {
+			return Issue{}, err
+		}
+	}
 	ref.Repo = ref.Repo.or(c.repo)
+	// A set field is sent even when empty: GitHub clears the body, and
+	// removes every label or assignee, on an empty value.
 	payload := make(map[string]any)
-	if req.Title != "" {
-		payload["title"] = req.Title
+	if req.Title != nil {
+		payload["title"] = *req.Title
 	}
-	if req.Body != "" {
-		payload["body"] = req.Body
+	if req.Body != nil {
+		payload["body"] = *req.Body
 	}
-	if req.State != "" {
-		payload["state"] = req.State
+	if req.State != nil {
+		payload["state"] = *req.State
 	}
-	if len(req.Labels) > 0 {
-		payload["labels"] = req.Labels
+	if req.Labels != nil {
+		payload["labels"] = emptyIfNil(*req.Labels)
 	}
-	if len(req.Assignees) > 0 {
-		payload["assignees"] = req.Assignees
+	if req.Assignees != nil {
+		payload["assignees"] = emptyIfNil(*req.Assignees)
 	}
 	var raw ghIssue
-	path := fmt.Sprintf("/repos/%s/%s/issues/%d", ref.Repo.Owner, ref.Repo.Name, ref.Number)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/issues/%d", ref.Number)
 	if err := c.do(ctx, http.MethodPatch, path, payload, &raw); err != nil {
 		return Issue{}, err
 	}
 	return raw.toIssue(), nil
 }
 
+// emptyIfNil is l, or an empty list when l is nil, so that it is sent as []
+// and not as null.
+func emptyIfNil(l []string) []string {
+	if l == nil {
+		return []string{}
+	}
+	return l
+}
+
 // CloseIssue closes an issue with an optional closing comment.
 func (c *githubClient) CloseIssue(ctx context.Context, ref IssueRef, comment string) error {
 	if !c.Authenticated() {
 		return ErrNoToken
+	}
+	if err := checkBodyLength("comment", comment, c.MaxBodyLength()); err != nil {
+		return err
 	}
 	ref.Repo = ref.Repo.or(c.repo)
 	if comment != "" {
@@ -146,73 +173,49 @@ func (c *githubClient) CloseIssue(ctx context.Context, ref IssueRef, comment str
 		}
 	}
 	payload := map[string]any{"state": "closed"}
-	path := fmt.Sprintf("/repos/%s/%s/issues/%d", ref.Repo.Owner, ref.Repo.Name, ref.Number)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/issues/%d", ref.Number)
 	return c.do(ctx, http.MethodPatch, path, payload, nil)
 }
 
-// ListIssues lists issues in a repository matching the provided filter criteria.
-func (c *githubClient) ListIssues(ctx context.Context, repo Repo, filter IssueFilter) (IssueList, error) {
+// ListIssues reads one page of the repository's issues the filter selects.
+// GitHub's issue list holds pull requests too; they are left out, so a page
+// may hold fewer issues than its size, or none, and still have a next one.
+func (c *githubClient) ListIssues(ctx context.Context, repo Repo, filter IssueFilter, page Page) (List[Issue], error) {
 	repo = repo.or(c.repo)
-	limit := filter.Limit
-	if limit <= 0 {
-		limit = 100
+	filter, err := checkFilter(filter)
+	if err != nil {
+		return List[Issue]{}, err
 	}
-	state := filter.State
-	if state == "" {
-		state = "open"
+	pos, err := startPage(issuesScope(repo, filter), page)
+	if err != nil {
+		return List[Issue]{}, err
 	}
 
 	q := make(url.Values)
-	q.Set("state", state)
-	q.Set("per_page", "100")
+	q.Set("state", filter.State)
+	q.Set("sort", filter.Sort)
+	q.Set("direction", filter.Direction)
 	if len(filter.Labels) > 0 {
 		q.Set("labels", strings.Join(filter.Labels, ","))
 	}
 	if filter.Assignee != "" {
 		q.Set("assignee", filter.Assignee)
 	}
-	if filter.Sort != "" {
-		q.Set("sort", filter.Sort)
+	q.Set("per_page", strconv.Itoa(pos.Size))
+	q.Set("page", strconv.Itoa(pos.Page))
+	path := repoPath(repo) + "/issues?" + q.Encode()
+	var batch []ghIssue
+	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
+	if err != nil {
+		return List[Issue]{}, err
 	}
-	if filter.Direction != "" {
-		q.Set("direction", filter.Direction)
+	issues := make([]Issue, 0, len(batch))
+	for _, item := range batch {
+		if item.PullRequest == nil {
+			issues = append(issues, item.toIssue())
+		}
 	}
-
-	var (
-		collected []Issue
-		page      = 1
-	)
-
-	for {
-		q.Set("page", strconv.Itoa(page))
-		path := fmt.Sprintf("/repos/%s/%s/issues?%s", repo.Owner, repo.Name, q.Encode())
-		var batch []ghIssue
-		resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
-		if err != nil {
-			return IssueList{}, err
-		}
-		if len(batch) == 0 {
-			break
-		}
-		for _, item := range batch {
-			if item.PullRequest != nil {
-				continue
-			}
-			if len(collected) >= limit {
-				// An issue beyond the limit: more remain. Pull requests
-				// do not count, and the issues endpoint lists them, so
-				// a next page alone does not prove it.
-				return IssueList{Issues: collected, Incomplete: true}, nil
-			}
-			collected = append(collected, item.toIssue())
-		}
-		if !hasNextPage(resp) {
-			break
-		}
-		page++
-	}
-
-	return IssueList{Issues: collected}, nil
+	return List[Issue]{Items: issues, Next: pos.next(len(batch), hasNextPage(resp))}, nil
 }
 
 // AddComment posts a new comment to an issue or pull request.
@@ -220,9 +223,12 @@ func (c *githubClient) AddComment(ctx context.Context, ref IssueRef, body string
 	if !c.Authenticated() {
 		return "", ErrNoToken
 	}
+	if err := checkBodyLength("comment", body, c.MaxBodyLength()); err != nil {
+		return "", err
+	}
 	ref.Repo = ref.Repo.or(c.repo)
 	payload := map[string]any{"body": body}
-	path := fmt.Sprintf("/repos/%s/%s/issues/%d/comments", ref.Repo.Owner, ref.Repo.Name, ref.Number)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/issues/%d/comments", ref.Number)
 	var out struct {
 		HTMLURL string `json:"html_url"`
 	}
@@ -232,32 +238,24 @@ func (c *githubClient) AddComment(ctx context.Context, ref IssueRef, body string
 	return out.HTMLURL, nil
 }
 
-// ListComments retrieves chronological comments on an issue up to 500 total comments.
-func (c *githubClient) ListComments(ctx context.Context, ref IssueRef) (CommentList, error) {
+// ListComments reads one page of the comments of an issue or pull request,
+// oldest first, GitHub's order for them.
+func (c *githubClient) ListComments(ctx context.Context, ref IssueRef, page Page) (List[Comment], error) {
 	ref.Repo = ref.Repo.or(c.repo)
-	var (
-		all       []Comment
-		truncated bool
-	)
-	for page := 1; page <= 5; page++ {
-		path := fmt.Sprintf("/repos/%s/%s/issues/%d/comments?per_page=100&page=%d", ref.Repo.Owner, ref.Repo.Name, ref.Number, page)
-		var batch []Comment
-		resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
-		if err != nil {
-			return CommentList{}, err
-		}
-		all = append(all, batch...)
-		if !hasNextPage(resp) {
-			break
-		}
-		if page == 5 {
-			truncated = true
-		}
+	pos, err := startPage(githubThreadScope("comments", ref), page)
+	if err != nil {
+		return List[Comment]{}, err
 	}
-	return CommentList{
-		Comments:  all,
-		Truncated: truncated,
-	}, nil
+	path := repoPath(ref.Repo) + fmt.Sprintf("/issues/%d/comments?per_page=%d&page=%d", ref.Number, pos.Size, pos.Page)
+	var batch []Comment
+	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
+	if err != nil {
+		return List[Comment]{}, err
+	}
+	if batch == nil {
+		batch = []Comment{}
+	}
+	return List[Comment]{Items: batch, Next: pos.next(len(batch), hasNextPage(resp))}, nil
 }
 
 // AddLabels adds one or more labels to an issue.
@@ -270,7 +268,7 @@ func (c *githubClient) AddLabels(ctx context.Context, ref IssueRef, labels []str
 	}
 	ref.Repo = ref.Repo.or(c.repo)
 	payload := map[string]any{"labels": labels}
-	path := fmt.Sprintf("/repos/%s/%s/issues/%d/labels", ref.Repo.Owner, ref.Repo.Name, ref.Number)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/issues/%d/labels", ref.Number)
 	return c.do(ctx, http.MethodPost, path, payload, nil)
 }
 
@@ -280,32 +278,50 @@ func (c *githubClient) RemoveLabel(ctx context.Context, ref IssueRef, label stri
 		return ErrNoToken
 	}
 	ref.Repo = ref.Repo.or(c.repo)
-	path := fmt.Sprintf("/repos/%s/%s/issues/%d/labels/%s", ref.Repo.Owner, ref.Repo.Name, ref.Number, url.PathEscape(label))
+	path := repoPath(ref.Repo) + fmt.Sprintf("/issues/%d/labels/", ref.Number) + pathSegment(label)
 	if err := c.do(ctx, http.MethodDelete, path, nil, nil); err != nil && !IsNotFound(err) {
 		return err
 	}
 	return nil
 }
 
-// CreateLabel creates a label in the repository, treating already_exists as success.
-func (c *githubClient) CreateLabel(ctx context.Context, repo Repo, label Label) error {
+// EnsureLabel creates the label in the repository and returns it as GitHub
+// stored it, with false. When the repository already holds a label of the
+// name, also one another caller created a moment before, it reads that label
+// and returns it unchanged, with true: a label is never changed here.
+func (c *githubClient) EnsureLabel(ctx context.Context, repo Repo, label Label) (Label, bool, error) {
 	if !c.Authenticated() {
-		return ErrNoToken
+		return Label{}, false, ErrNoToken
 	}
 	repo = repo.or(c.repo)
-	color := strings.TrimPrefix(label.Color, "#")
 	payload := map[string]any{
 		"name": label.Name,
 	}
-	if color != "" {
+	if color := strings.TrimPrefix(label.Color, "#"); color != "" {
 		payload["color"] = color
 	}
 	if label.Description != "" {
 		payload["description"] = label.Description
 	}
-	path := fmt.Sprintf("/repos/%s/%s/labels", repo.Owner, repo.Name)
-	if err := c.do(ctx, http.MethodPost, path, payload, nil); err != nil && !strings.Contains(err.Error(), "already_exists") {
-		return err
+	var created Label
+	err := c.do(ctx, http.MethodPost, repoPath(repo)+"/labels", payload, &created)
+	if err == nil {
+		return created, false, nil
 	}
-	return nil
+	if !githubLabelExists(err) {
+		return Label{}, false, err
+	}
+	var held Label
+	if err := c.do(ctx, http.MethodGet, repoPath(repo)+"/labels/"+pathSegment(label.Name), nil, &held); err != nil {
+		return Label{}, false, err
+	}
+	return held, true, nil
+}
+
+// githubLabelExists reports whether err is GitHub's answer to creating a
+// label the repository holds: 422 with the field error already_exists.
+// Another 422 is a label GitHub refused.
+func githubLabelExists(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status == http.StatusUnprocessableEntity && strings.Contains(e.message, "already_exists")
 }

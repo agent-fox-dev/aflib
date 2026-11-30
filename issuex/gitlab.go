@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -177,10 +176,15 @@ func parseGitLabErrorMessage(body []byte, defaultMsg string) string {
 	return defaultMsg
 }
 
-// projectPath formats a Repo into a URL-encoded project path with slashes replaced by %2F.
+// projectPath is a Repo as GitLab's one-segment project id: its groups and
+// name joined by %2F, each escaped as pathSegment escapes a segment, so that
+// a group or name of . or .. cannot step out of the project.
 func projectPath(repo Repo) string {
-	escaped := url.PathEscape(repo.String())
-	return strings.ReplaceAll(escaped, "/", "%2F")
+	parts := strings.Split(repo.String(), "/")
+	for i, part := range parts {
+		parts[i] = pathSegment(part)
+	}
+	return strings.Join(parts, "%2F")
 }
 
 type gitlabProjectPermissions struct {

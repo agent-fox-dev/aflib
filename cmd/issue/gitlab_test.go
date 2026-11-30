@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,6 +49,51 @@ func TestGitLabReadMergeRequest(t *testing.T) {
 	}
 	if res.PullRequest == nil || res.PullRequest.HeadBranch != "speed" || res.Issue.State != "open" || len(res.Comments) != 1 {
 		t.Errorf("pull request %+v issue %+v comments %v", res.PullRequest, res.Issue, res.Comments)
+	}
+
+	// The checks are the latest pipeline's jobs, the reviews its approvals
+	// and then its notes, and the files its diffs.
+	f.on("GET", glProject+"/merge_requests/5/pipelines", 200, []any{map[string]any{"id": 9}})
+	f.onFunc("GET", glProject+"/pipelines/9/jobs", paged(true, []any{
+		map[string]any{"id": 1, "name": "test", "stage": "test", "status": "success"},
+		map[string]any{"id": 2, "name": "lint", "stage": "test", "status": "failed"},
+	}))
+	f.on("GET", glProject+"/merge_requests/5/approvals", 200, map[string]any{"approved_by": []any{
+		map[string]any{"user": map[string]any{"username": "dave"}},
+	}})
+	f.onFunc("GET", glProject+"/merge_requests/5/diffs", paged(true, []any{
+		map[string]any{"old_path": "main.go", "new_path": "main.go", "diff": "-a\n+b"},
+		map[string]any{"old_path": "new.go", "new_path": "new.go", "new_file": true, "diff": "+c"},
+	}))
+	o = runIssue(t, "", "g/s/p!5", "--checks", "--reviews", "--files")
+	if o.code != 0 {
+		t.Fatalf("exit %d: %s", o.code, o.stdout)
+	}
+	res = o.env.Result
+	if len(res.Checks) != 2 || len(res.Reviews) != 2 || res.Reviews[0].State != "approved" || res.Reviews[1].Body != "nice" ||
+		len(res.Files) != 2 || res.Files[1].Status != "added" {
+		t.Errorf("checks %v reviews %v files %v", res.Checks, res.Reviews, res.Files)
+	}
+	want := `issue: g/s/p!5 open pull request speed → main: "Speed up start" (1 comment); checks: 1 success, 1 failure; 2 reviews; 2 files changed`
+	if o.env.Summary != want {
+		t.Errorf("summary %q\nwant    %q", o.env.Summary, want)
+	}
+
+	for _, tc := range []struct {
+		notes, want int
+		truncated   bool
+	}{{120, 120, false}, {501, 500, true}} {
+		t.Run(fmt.Sprintf("%d notes", tc.notes), func(t *testing.T) {
+			f := newFakeForge(t)
+			gitlabEnv(t, f, "tok")
+			f.on("GET", glProject+"/merge_requests/5", 200, glMR(5, "opened"))
+			notes := make([]any, tc.notes)
+			for i := range notes {
+				notes[i] = map[string]any{"id": i + 1, "body": fmt.Sprintf("comment %d", i+1), "author": map[string]any{"username": "carol"}}
+			}
+			f.onFunc("GET", glProject+"/merge_requests/5/notes", paged(true, notes))
+			checkCommentsRead(t, runIssue(t, "", "g/s/p!5"), tc.want, tc.truncated)
+		})
 	}
 }
 
@@ -111,6 +157,18 @@ func TestGitLabCreateLabelDefaultsTheColour(t *testing.T) {
 	if p := f.find(t, "POST", glProject+"/labels").Body; p["color"] != "#ededed" {
 		t.Errorf("payload %v", p)
 	}
+
+	// A label the project holds is read, not changed, and the envelope is
+	// the one of a label created.
+	held := newFakeForge(t)
+	gitlabEnv(t, held, "tok")
+	held.on("POST", glProject+"/labels", 409, map[string]any{"message": "Label already exists"})
+	held.on("GET", glProject+"/labels/perf", 200, map[string]any{"name": "perf", "color": "#123456"})
+	sameEnvelope(t, runIssue(t, "", "g/s/p", "--create-label", "perf"), o)
+	held.find(t, "GET", glProject+"/labels/perf")
+	if w := held.writes(); !slices.Equal(w, []string{"POST " + glProject + "/labels"}) {
+		t.Errorf("writes %v, want the create alone", w)
+	}
 }
 
 func TestGitLabList(t *testing.T) {
@@ -130,4 +188,6 @@ func TestGitLabList(t *testing.T) {
 	if got := []int{o.env.Result.Issues[0].Number, o.env.Result.Issues[1].Number}; !slices.Equal(got, []int{2, 1}) {
 		t.Errorf("issues %v", got)
 	}
+
+	checkListLimits(t, gitlabEnv, glProject+"/issues", []any{glIssue(3, "opened"), glIssue(2, "opened"), glIssue(1, "opened")}, "g/s/p")
 }

@@ -3,9 +3,13 @@ package issuex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -110,30 +114,29 @@ func TestGitLab_UnauthenticatedMutations_TS_03_10(t *testing.T) {
 		t.Errorf("RemoveLabel: expected IsNoToken, got %v", err6)
 	}
 
-	err7 := c.CreateLabel(context.Background(), ref.Repo, Label{Name: "bug"})
+	_, _, err7 := c.EnsureLabel(context.Background(), ref.Repo, Label{Name: "bug"})
 	if !IsNoToken(err7) {
-		t.Errorf("CreateLabel: expected IsNoToken, got %v", err7)
+		t.Errorf("EnsureLabel: expected IsNoToken, got %v", err7)
 	}
 }
 
-// TS-03-11: ReadIssue fetches issue details and chronologically appends discussion comments
+// TestGitLab_ReadIssue_TS_03_11: ReadIssue returns the issue with its first
+// page of 100 notes, system notes left out, and the position that continues
+// them.
 func TestGitLab_ReadIssue_TS_03_11(t *testing.T) {
+	notes := listHandler(ForgeTypeGitLab, datedComments(ForgeTypeGitLab, 150, 10, 20, 30), 0, &recorder{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.EscapedPath() == "/api/v4/projects/org%2Frepo/issues/5" {
-			w.Write([]byte(`{
+		switch r.URL.EscapedPath() {
+		case "/api/v4/projects/org%2Frepo/issues/5":
+			_, _ = w.Write([]byte(`{
 				"iid": 5, "title": "Title", "description": "Desc", "state": "opened",
 				"author": {"username": "bob"}, "web_url": "https://gitlab.com/org/repo/-/issues/5"
 			}`))
-			return
+		case "/api/v4/projects/org%2Frepo/issues/5/notes":
+			notes(w, r)
+		default:
+			http.NotFound(w, r)
 		}
-		if r.URL.EscapedPath() == "/api/v4/projects/org%2Frepo/issues/5/notes" {
-			w.Write([]byte(`[
-				{"id": 1, "body": "Comment 1", "system": false, "author": {"username": "carol"}},
-				{"id": 2, "body": "system note", "system": true, "author": {"username": "gitlab-bot"}}
-			]`))
-			return
-		}
-		http.NotFound(w, r)
 	}))
 	defer srv.Close()
 
@@ -141,25 +144,22 @@ func TestGitLab_ReadIssue_TS_03_11(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New failed: %v", err)
 	}
-	thread, err := c.ReadIssue(context.Background(), IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 5})
+	ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 5}
+	thread, err := c.ReadIssue(context.Background(), ref)
 	if err != nil {
 		t.Fatalf("ReadIssue failed: %v", err)
 	}
-	if thread.Issue.Number != 5 {
-		t.Errorf("expected Number 5, got %d", thread.Issue.Number)
+	if thread.Issue.Number != 5 || thread.Issue.State != "open" || thread.Issue.IsPR {
+		t.Errorf("issue %+v, want number 5, open, not a merge request", thread.Issue)
 	}
-	if thread.Issue.State != "open" {
-		t.Errorf("expected State 'open', got %s", thread.Issue.State)
+	if len(thread.Comments) != 97 || thread.CommentsNext == "" {
+		t.Fatalf("got %d comments and next %q, want the 97 of the first page and a position", len(thread.Comments), thread.CommentsNext)
 	}
-	if thread.Issue.IsPR != false {
-		t.Errorf("expected IsPR false, got %v", thread.Issue.IsPR)
+	rest, err := c.ListComments(context.Background(), ref, Page{Size: 100, Position: thread.CommentsNext})
+	if err != nil || len(rest.Items) != 50 || rest.Next != "" {
+		t.Fatalf("continuing gave %d comments, next %q, err %v; want the last 50", len(rest.Items), rest.Next, err)
 	}
-	if len(thread.Comments) != 1 {
-		t.Fatalf("expected 1 comment, got %d", len(thread.Comments))
-	}
-	if thread.Comments[0].Body != "Comment 1" {
-		t.Errorf("expected comment body 'Comment 1', got %s", thread.Comments[0].Body)
-	}
+	inCreationOrder(t, append(thread.Comments, rest.Items...))
 }
 
 // TS-03-12: ReadIssue handles comment fetch failure gracefully and annotates unauthenticated 404 errors
@@ -194,8 +194,8 @@ func TestGitLab_ReadIssue_CommentsErrAndUnauth404_TS_03_12(t *testing.T) {
 	if thread.Issue.Number != 7 {
 		t.Errorf("expected Issue.Number 7, got %d", thread.Issue.Number)
 	}
-	if thread.CommentsErr == nil {
-		t.Errorf("expected non-nil CommentsErr, got nil")
+	if thread.CommentsErr == nil || len(thread.Comments) != 0 || thread.CommentsNext != "" {
+		t.Errorf("CommentsErr %v, %d comments, next %q; want the failure and no comments", thread.CommentsErr, len(thread.Comments), thread.CommentsNext)
 	}
 
 	cUnauth, err := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL})
@@ -250,7 +250,7 @@ func TestGitLab_UpdateAndCloseIssue_TS_03_13(t *testing.T) {
 	}
 	ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 12}
 	newBody := "new body"
-	iss, err := c.UpdateIssue(context.Background(), ref, UpdateIssueRequest{Body: newBody})
+	iss, err := c.UpdateIssue(context.Background(), ref, UpdateIssueRequest{Body: &newBody})
 	if err != nil {
 		t.Fatalf("UpdateIssue failed: %v", err)
 	}
@@ -271,76 +271,122 @@ func TestGitLab_UpdateAndCloseIssue_TS_03_13(t *testing.T) {
 	if stateEvent != "close" {
 		t.Errorf("expected state_event 'close', got %s", stateEvent)
 	}
-}
 
-// TS-03-14: ListIssues paginates issues matching filters and flags incomplete results when limit is reached
-func TestGitLab_ListIssues_TS_03_14(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			t.Errorf("expected GET, got %s", r.Method)
-		}
-		if r.URL.Query().Get("state") != "opened" {
-			t.Errorf("expected state 'opened', got %s", r.URL.Query().Get("state"))
-		}
-		if r.URL.Query().Get("labels") != "feature,v1" {
-			t.Errorf("expected labels 'feature,v1', got %s", r.URL.Query().Get("labels"))
-		}
-		if r.URL.Query().Get("assignee_username") != "alice" {
-			t.Errorf("expected assignee_username 'alice', got %s", r.URL.Query().Get("assignee_username"))
-		}
-		if r.URL.Query().Get("order_by") != "created_at" {
-			t.Errorf("expected order_by 'created_at', got %s", r.URL.Query().Get("order_by"))
-		}
-		if r.URL.Query().Get("sort") != "desc" {
-			t.Errorf("expected sort 'desc', got %s", r.URL.Query().Get("sort"))
-		}
-		w.Header().Set("X-Next-Page", "2")
-		w.Write([]byte(`[{"iid": 1, "title": "Issue 1", "state": "opened", "author": {"username": "a"}}]`))
-	}))
-	defer srv.Close()
-
-	c, err := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL, Token: "tok"})
-	if err != nil {
-		t.Fatalf("New failed: %v", err)
-	}
-	list, err := c.ListIssues(context.Background(), Repo{Owner: "org", Name: "repo"}, IssueFilter{
-		State:     "open",
-		Labels:    []string{"feature", "v1"},
-		Assignee:  "alice",
-		Sort:      "created",
-		Direction: "desc",
-		Limit:     1,
-	})
-	if err != nil {
-		t.Fatalf("ListIssues failed: %v", err)
-	}
-	if len(list.Issues) != 1 {
-		t.Fatalf("expected 1 issue, got %d", len(list.Issues))
-	}
-	if !list.Incomplete {
-		t.Errorf("expected Incomplete true, got false")
-	}
-}
-
-// TS-03-15: AddComment posts a note and ListComments paginates user notes up to 500 cap filtering system notes
-func TestGitLab_Comments_TS_03_15(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/notes") {
-			w.WriteHeader(http.StatusCreated)
-			w.Write([]byte(`{"id": 42, "body": "a note", "web_url": "https://gitlab.com/note/42"}`))
-			return
-		}
-		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/notes") {
-			page := r.URL.Query().Get("page")
-			if page == "1" {
-				w.Header().Set("X-Next-Page", "2")
-				w.Write([]byte(`[{"id": 1, "body": "user note", "system": false, "author": {"username": "u"}}, {"id": 2, "body": "audit", "system": true, "author": {"username": "bot"}}]`))
-			} else {
-				w.Write([]byte(`[]`))
+	// An update sends the fields it sets in GitLab's terms, an empty value
+	// included, and no other; GitLab does not take assignees by name, so
+	// they are left out.
+	for _, tc := range []struct {
+		name string
+		req  UpdateIssueRequest
+		want map[string]any
+	}{
+		{"only the title", UpdateIssueRequest{Title: new("t")}, map[string]any{"title": "t"}},
+		{"only the state", UpdateIssueRequest{State: new("closed")}, map[string]any{"state_event": "close"}},
+		{"reopened", UpdateIssueRequest{State: new("open")}, map[string]any{"state_event": "reopen"}},
+		{"title and labels", UpdateIssueRequest{Title: new("t"), Labels: new([]string{"bug", "p1"})}, map[string]any{"title": "t", "labels": "bug,p1"}},
+		{"an empty body", UpdateIssueRequest{Body: new("")}, map[string]any{"description": ""}},
+		{"no labels", UpdateIssueRequest{Labels: new([]string{})}, map[string]any{"labels": ""}},
+		{"title and assignees", UpdateIssueRequest{Title: new("t"), Assignees: new([]string{"ada"})}, map[string]any{"title": "t"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, rec := recordingServer(t, func(request) (int, string) {
+				return 200, `{"iid": 12, "title": "from the forge", "state": "closed"}`
+			})
+			c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			iss, err := c.UpdateIssue(context.Background(), ref, tc.req)
+			if err != nil || iss.Number != 12 || iss.Title != "from the forge" || iss.State != "closed" {
+				t.Fatalf("UpdateIssue = %+v, %v; want the issue the forge answered", iss, err)
 			}
-			return
+			reqs := rec.all()
+			if len(reqs) != 1 || reqs[0].Method != http.MethodPut || reqs[0].Path != "/api/v4/projects/org/repo/issues/12" {
+				t.Fatalf("requests %+v, want one PUT of issue 12", reqs)
+			}
+			if !reflect.DeepEqual(reqs[0].Body, tc.want) {
+				t.Errorf("PUT body %v, want %v", reqs[0].Body, tc.want)
+			}
+		})
+	}
+}
+
+// TestGitLab_UpdateIssue_RefusesWhatItCannotSend: an update that sets
+// nothing, only assignees (which GitLab does not take by name) or a state
+// GitLab does not have is refused before anything is sent.
+func TestGitLab_UpdateIssue_RefusesWhatItCannotSend(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		req  UpdateIssueRequest
+		is   error
+		want []string
+	}{
+		{"nothing set", UpdateIssueRequest{}, ErrInvalidRequest, []string{"sets nothing"}},
+		{"only assignees", UpdateIssueRequest{Assignees: new([]string{"ada"})}, ErrUnsupportedForge, []string{"gitlab", "assignees"}},
+		{"only no assignees", UpdateIssueRequest{Assignees: new([]string{})}, ErrUnsupportedForge, []string{"gitlab", "assignees"}},
+		{"an unknown state", UpdateIssueRequest{State: new("done")}, ErrInvalidRequest, []string{`"done"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, rec := recordingServer(t, func(request) (int, string) { return 200, `{"iid": 12}` })
+			c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			iss, err := c.UpdateIssue(context.Background(), IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 12}, tc.req)
+			if !errors.Is(err, tc.is) || !reflect.DeepEqual(iss, Issue{}) {
+				t.Fatalf("UpdateIssue = %+v, %v; want the zero Issue and %v", iss, err, tc.is)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q does not name %s", err, w)
+				}
+			}
+			if n := len(rec.all()); n != 0 {
+				t.Errorf("%d requests sent, want none", n)
+			}
+		})
+	}
+}
+
+// TestGitLab_ListIssues_TS_03_14: ListIssues asks GitLab for one page of the
+// filter's issues in GitLab's terms, an empty filter's defaults filled in.
+func TestGitLab_ListIssues_TS_03_14(t *testing.T) {
+	cases := []struct {
+		name   string
+		filter IssueFilter
+		want   url.Values
+	}{
+		{"an empty filter", IssueFilter{}, url.Values{"state": {"opened"}, "order_by": {"created_at"}, "sort": {"desc"}}},
+		{"every field", IssueFilter{State: "all", Sort: "updated", Direction: "asc", Labels: []string{"bug", "p1"}, Assignee: "ada"},
+			url.Values{"state": {"all"}, "order_by": {"updated_at"}, "sort": {"asc"}, "labels": {"bug,p1"}, "assignee_username": {"ada"}}},
+		{"closed", IssueFilter{State: "closed"}, url.Values{"state": {"closed"}, "order_by": {"created_at"}, "sort": {"desc"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, rec := listServer(t, ForgeTypeGitLab, jsonItems(1, 3, glIssueJSON), 0)
+			list, err := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"}).ListIssues(context.Background(), Repo{Owner: "org", Name: "repo"}, tc.filter, Page{Size: 10})
+			tc.want.Set("per_page", "10")
+			tc.want.Set("page", "1")
+			reqs := rec.all()
+			if err != nil || len(reqs) != 1 || !reflect.DeepEqual(reqs[0].Query, tc.want) {
+				t.Errorf("the forge saw %+v (err %v), want one request with the query %v", reqs, err, tc.want)
+			}
+			if len(list.Items) != 3 || list.Next != "" {
+				t.Errorf("list %+v, want the 3 issues and no next position", list)
+			}
+		})
+	}
+}
+
+// TestGitLab_Comments_TS_03_15: AddComment posts a note, and ListComments
+// reads the notes a page at a time, oldest first, system notes left out.
+func TestGitLab_Comments_TS_03_15(t *testing.T) {
+	rec := &recorder{}
+	notes := listHandler(ForgeTypeGitLab, datedComments(ForgeTypeGitLab, 150, 10, 20, 30), 0, rec)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/notes"):
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id": 42, "body": "a note", "web_url": "https://gitlab.com/note/42"}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/notes"):
+			notes(w, r)
+		default:
+			http.NotFound(w, r)
 		}
-		http.NotFound(w, r)
 	}))
 	defer srv.Close()
 
@@ -348,27 +394,35 @@ func TestGitLab_Comments_TS_03_15(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New failed: %v", err)
 	}
+	ctx := context.Background()
 	ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 1}
-	url, err := c.AddComment(context.Background(), ref, "a note")
+	link, err := c.AddComment(ctx, ref, "a note")
 	if err != nil {
 		t.Fatalf("AddComment failed: %v", err)
 	}
-	if url != "https://gitlab.com/note/42" {
-		t.Errorf("expected url https://gitlab.com/note/42, got %s", url)
+	if link != "https://gitlab.com/note/42" {
+		t.Errorf("expected url https://gitlab.com/note/42, got %s", link)
 	}
 
-	comments, errList := c.ListComments(context.Background(), ref)
-	if errList != nil {
-		t.Fatalf("ListComments failed: %v", errList)
+	first, err := c.ListComments(ctx, ref, Page{Size: 100})
+	if err != nil || len(first.Items) != 97 || first.Next == "" {
+		t.Fatalf("first page: %d comments, next %q, err %v; want the 97 that are no system notes and a position", len(first.Items), first.Next, err)
 	}
-	if len(comments.Comments) != 1 {
-		t.Fatalf("expected 1 comment, got %d", len(comments.Comments))
+	rest, err := c.ListComments(ctx, ref, Page{Size: 100, Position: first.Next})
+	if err != nil || len(rest.Items) != 50 || rest.Next != "" {
+		t.Fatalf("second page: %d comments, next %q, err %v; want the last 50", len(rest.Items), rest.Next, err)
 	}
-	if comments.Comments[0].Body != "user note" {
-		t.Errorf("expected comment 'user note', got %s", comments.Comments[0].Body)
+	all := append(first.Items, rest.Items...)
+	for _, cm := range all {
+		if n := commentNumbers([]Comment{cm})[0]; n == 11 || n == 21 || n == 31 {
+			t.Errorf("system note %d is among the comments", n)
+		}
 	}
-	if comments.Truncated {
-		t.Errorf("expected Truncated false, got true")
+	inCreationOrder(t, all)
+	for _, q := range rec.all() {
+		if q.Query.Get("sort") != "asc" || q.Query.Get("order_by") != "created_at" {
+			t.Errorf("notes asked for with %v, want sort=asc and order_by=created_at", q.Query)
+		}
 	}
 }
 
@@ -416,15 +470,15 @@ func TestGitLab_NoteURLFallback(t *testing.T) {
 				t.Errorf("AddComment URL = %q, want %q", got, want)
 			}
 
-			list, err := c.ListComments(context.Background(), ref)
+			list, err := c.ListComments(context.Background(), ref, Page{Size: 100})
 			if err != nil {
 				t.Fatalf("ListComments failed: %v", err)
 			}
-			if len(list.Comments) != 1 {
-				t.Fatalf("expected 1 comment, got %d", len(list.Comments))
+			if len(list.Items) != 1 {
+				t.Fatalf("expected 1 comment, got %d", len(list.Items))
 			}
-			if list.Comments[0].HTMLURL != want {
-				t.Errorf("ListComments HTMLURL = %q, want %q", list.Comments[0].HTMLURL, want)
+			if list.Items[0].HTMLURL != want {
+				t.Errorf("ListComments HTMLURL = %q, want %q", list.Items[0].HTMLURL, want)
 			}
 		})
 	}
@@ -476,44 +530,147 @@ func TestGitLab_AddAndRemoveLabels_TS_03_16(t *testing.T) {
 	}
 }
 
-// TS-03-17: CreateLabel formats hex color with leading hash and succeeds idempotently on existing labels
+// TestGitLab_CreateLabel_TS_03_17: EnsureLabel sends the colour with a
+// leading hash, creates a label the project does not hold, and returns one it
+// holds unchanged, whether GitLab answers its create 409 or 400.
 func TestGitLab_CreateLabel_TS_03_17(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
-		json.NewDecoder(r.Body).Decode(&req)
-		color, _ := req["color"].(string)
-		if !strings.HasPrefix(color, "#") {
-			t.Errorf("expected color to start with #, got %s", color)
-		}
-		name, _ := req["name"].(string)
-		if name == "existing-409" {
-			w.WriteHeader(http.StatusConflict)
-			w.Write([]byte(`{"message": "Label already exists"}`))
-			return
-		}
-		if name == "existing-400" {
-			w.WriteHeader(http.StatusBadRequest)
-			w.Write([]byte(`{"message": "Label already exists"}`))
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
-		w.Write([]byte(`{"id": 100, "name": "new-label", "color": "#FF0000"}`))
-	}))
-	defer srv.Close()
-
-	c, err := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL, Token: "tok"})
-	if err != nil {
-		t.Fatalf("New failed: %v", err)
-	}
+	ctx := context.Background()
 	repo := Repo{Owner: "org", Name: "repo"}
+	for _, tc := range []struct {
+		name    string
+		exists  int
+		label   Label
+		want    Label
+		existed bool
+	}{
+		{"a new label is created", http.StatusConflict, Label{Name: "p0", Color: "ff0000"}, Label{Name: "p0", Color: "#AA0000"}, false},
+		{"a held label is returned unchanged on 409", http.StatusConflict, Label{Name: "bug", Color: "ff0000", Description: "new"}, Label{Name: "bug", Color: "#00ff00", Description: "held"}, true},
+		{"a held label is returned unchanged on 400", http.StatusBadRequest, Label{Name: "bug", Color: "#ff0000"}, Label{Name: "bug", Color: "#00ff00", Description: "held"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reqs []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reqs = append(reqs, r.Method+" "+r.URL.EscapedPath())
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				switch {
+				case r.Method == http.MethodPost && body["color"] != "#ff0000":
+					t.Errorf("color %v, want #ff0000", body["color"])
+				case r.Method == http.MethodPost && body["name"] == "bug":
+					w.WriteHeader(tc.exists)
+					w.Write([]byte(`{"message": "Label already exists"}`))
+				case r.Method == http.MethodPost:
+					w.WriteHeader(http.StatusCreated)
+					w.Write([]byte(`{"id": 100, "name": "p0", "color": "#AA0000", "description": null}`))
+				case r.Method == http.MethodGet && r.URL.EscapedPath() == "/api/v4/projects/org%2Frepo/labels/bug":
+					w.Write([]byte(`{"id": 7, "name": "bug", "color": "#00ff00", "description": "held"}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			l, existed, err := c.EnsureLabel(ctx, repo, tc.label)
+			if err != nil || existed != tc.existed || l != tc.want {
+				t.Errorf("EnsureLabel = %+v, %v, %v; want %+v, %v", l, existed, err, tc.want, tc.existed)
+			}
+			creates := 0
+			for _, q := range reqs {
+				if q == "POST /api/v4/projects/org%2Frepo/labels" {
+					creates++
+				}
+				if strings.HasPrefix(q, "PUT ") || strings.HasPrefix(q, "PATCH ") {
+					t.Errorf("a label was changed: %s", q)
+				}
+			}
+			if creates != 1 {
+				t.Errorf("%d create requests in %v, want one", creates, reqs)
+			}
+		})
+	}
 
-	if err := c.CreateLabel(context.Background(), repo, Label{Name: "new-label", Color: "FF0000"}); err != nil {
-		t.Errorf("CreateLabel new-label failed: %v", err)
-	}
-	if err := c.CreateLabel(context.Background(), repo, Label{Name: "existing-409", Color: "#FF0000"}); err != nil {
-		t.Errorf("CreateLabel existing-409 failed: %v", err)
-	}
-	if err := c.CreateLabel(context.Background(), repo, Label{Name: "existing-400", Color: "#FF0000"}); err != nil {
-		t.Errorf("CreateLabel existing-400 failed: %v", err)
+	t.Run("two callers create it once", func(t *testing.T) {
+		var mu sync.Mutex
+		created := false
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case r.Method == http.MethodPost && !created:
+				created = true
+				w.WriteHeader(http.StatusCreated)
+			case r.Method == http.MethodPost:
+				w.WriteHeader(http.StatusConflict)
+				w.Write([]byte(`{"message": "Label already exists"}`))
+				return
+			case r.Method != http.MethodGet || !created:
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Write([]byte(`{"name": "p1", "color": "#ff0000", "description": null}`))
+		}))
+		defer srv.Close()
+		c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+		checkConcurrentEnsure(t, c, repo, Label{Name: "p1", Color: "ff0000"})
+	})
+
+	// Only a conflict, or a 400 that says so, means the project holds the
+	// label: the same words in another refusal are that refusal.
+	t.Run("a create refused for another reason is a failure", func(t *testing.T) {
+		srv, rec := recordingServer(t, func(r request) (int, string) {
+			if r.Method == http.MethodPost {
+				return http.StatusForbidden, `{"message": "Label already exists"}`
+			}
+			return http.StatusOK, `{"id": 7, "name": "bug", "color": "#00ff00", "description": "held"}`
+		})
+		c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+		l, existed, err := c.EnsureLabel(ctx, repo, Label{Name: "bug", Color: "ff0000"})
+		var e *Error
+		if !errors.As(err, &e) || e.Kind != KindStatus || e.Status != http.StatusForbidden || existed || l != (Label{}) {
+			t.Errorf("EnsureLabel = %+v, %v, %v; want the 403", l, existed, err)
+		}
+		if n := len(rec.all()); n != 1 {
+			t.Errorf("%d requests sent, want the create alone and no label read", n)
+		}
+	})
+}
+
+// A GitLab project path is one segment, its group separators %2F, and a
+// group, project or label that is a dot segment cannot step out of its place.
+func TestGitLab_PathValuesStayOneSegment(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name  string
+		call  func(Client) error
+		want  string
+		value string
+	}{
+		{"group %2E%2E", func(c Client) error { _, err := c.GetRepository(ctx, Repo{Owner: "g/..", Name: "p"}); return err },
+			"/api/v4/projects/g%2F%2E%2E%2Fp", "g/../p"},
+		{"project %2E", func(c Client) error { _, err := c.GetRepository(ctx, Repo{Owner: "g/s", Name: "."}); return err },
+			"/api/v4/projects/g%2Fs%2F%2E", "g/s/."},
+		{"label %2E%2E", func(c Client) error {
+			_, _, err := c.EnsureLabel(ctx, Repo{Owner: "g", Name: "p"}, Label{Name: ".."})
+			return err
+		},
+			"/api/v4/projects/g%2Fp/labels/%2E%2E", ".."},
+		{"label type%2Fbug", func(c Client) error {
+			_, _, err := c.EnsureLabel(ctx, Repo{Owner: "g", Name: "p"}, Label{Name: "type/bug"})
+			return err
+		}, "/api/v4/projects/g%2Fp/labels/type%2Fbug", "type/bug"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := &RecordingTransport{Respond: func(r *http.Request) *http.Response {
+				if r.Method == http.MethodPost {
+					return Answer(r, http.StatusConflict, `{"message": "Label already exists"}`)
+				}
+				return Answer(r, http.StatusOK, `{"name": "x"}`)
+			}}
+			c := newTestGitLabClient(Config{Token: "tok", Transport: rt})
+			if err := tc.call(c); err != nil {
+				t.Fatal(err)
+			}
+			checkPathValue(t, rt.Last(), tc.want, strings.Count(tc.want, "/"), tc.value)
+		})
 	}
 }

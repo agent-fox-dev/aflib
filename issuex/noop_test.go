@@ -56,20 +56,20 @@ func TestNoOpClientIssueOperations_TS_01_28(t *testing.T) {
 		t.Errorf("ReadIssue: expected zero-value IssueThread, got %+v", thread)
 	}
 
-	list, err := client.ListIssues(ctx, ref.Repo, issuex.IssueFilter{})
+	list, err := client.ListIssues(ctx, ref.Repo, issuex.IssueFilter{}, issuex.Page{Size: 10})
 	if err != nil {
 		t.Errorf("ListIssues: expected nil error, got %v", err)
 	}
-	if !reflect.DeepEqual(list, issuex.IssueList{}) {
-		t.Errorf("ListIssues: expected zero-value IssueList, got %+v", list)
+	if !reflect.DeepEqual(list, issuex.List[issuex.Issue]{}) {
+		t.Errorf("ListIssues: expected an empty List, got %+v", list)
 	}
 
-	clist, err := client.ListComments(ctx, ref)
+	clist, err := client.ListComments(ctx, ref, issuex.Page{Size: 10})
 	if err != nil {
 		t.Errorf("ListComments: expected nil error, got %v", err)
 	}
-	if !reflect.DeepEqual(clist, issuex.CommentList{}) {
-		t.Errorf("ListComments: expected zero-value CommentList, got %+v", clist)
+	if !reflect.DeepEqual(clist, issuex.List[issuex.Comment]{}) {
+		t.Errorf("ListComments: expected an empty List, got %+v", clist)
 	}
 
 	// Writes
@@ -109,8 +109,10 @@ func TestNoOpClientIssueOperations_TS_01_28(t *testing.T) {
 		t.Errorf("RemoveLabel: expected nil error, got %v", err)
 	}
 
-	if err := client.CreateLabel(ctx, ref.Repo, issuex.Label{}); err != nil {
-		t.Errorf("CreateLabel: expected nil error, got %v", err)
+	want := issuex.Label{Name: "bug", Color: "ff0000", Description: "d"}
+	label, existed, err := client.EnsureLabel(ctx, ref.Repo, want)
+	if err != nil || existed || label != want {
+		t.Errorf("EnsureLabel = %+v, %v, %v; want the given label, false and nil", label, existed, err)
 	}
 }
 
@@ -143,17 +145,17 @@ func TestNoOpClientPullRequestOperationsRejected_TS_01_29(t *testing.T) {
 	_, err2 := client.ReadPullRequest(ctx, ref)
 	checkErr("ReadPullRequest", err2)
 
-	_, err3 := client.ReadChangedFiles(ctx, ref)
-	checkErr("ReadChangedFiles", err3)
+	_, err3 := client.ListChangedFiles(ctx, ref, issuex.Page{Size: 10})
+	checkErr("ListChangedFiles", err3)
 
 	_, err4 := client.GetPRState(ctx, ref)
 	checkErr("GetPRState", err4)
 
-	_, err5 := client.GetCIChecks(ctx, ref)
-	checkErr("GetCIChecks", err5)
+	_, err5 := client.ListCheckRuns(ctx, ref, issuex.Page{Size: 10})
+	checkErr("ListCheckRuns", err5)
 
-	_, err6 := client.GetPRReviews(ctx, ref)
-	checkErr("GetPRReviews", err6)
+	_, err6 := client.ListReviews(ctx, ref, issuex.Page{Size: 10})
+	checkErr("ListReviews", err6)
 
 	err7 := client.PostReviewComment(ctx, ref, "")
 	checkErr("PostReviewComment", err7)

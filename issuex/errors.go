@@ -32,6 +32,9 @@ var (
 
 	// ErrInvalidConfig indicates a Config a client cannot be built from.
 	ErrInvalidConfig = errors.New("invalid configuration")
+
+	// ErrInvalidRequest indicates a call the client refuses before anything is sent.
+	ErrInvalidRequest = errors.New("invalid request")
 )
 
 // Kind is the way a request failed.

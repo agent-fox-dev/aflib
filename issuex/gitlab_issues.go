@@ -2,6 +2,7 @@ package issuex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -63,6 +64,9 @@ func (c *gitlabClient) CreateIssue(ctx context.Context, repo Repo, req CreateIss
 	if !c.Authenticated() {
 		return Issue{}, ErrNoToken
 	}
+	if err := checkBodyLength("body", req.Body, c.MaxBodyLength()); err != nil {
+		return Issue{}, err
+	}
 	repo = repo.or(c.repo)
 
 	payload := map[string]any{
@@ -81,7 +85,8 @@ func (c *gitlabClient) CreateIssue(ctx context.Context, repo Repo, req CreateIss
 	return raw.toIssue(), nil
 }
 
-// ReadIssue reads an issue and its comments by issue iid.
+// ReadIssue reads an issue or merge request by iid with the first page of
+// its comments, 100 of them, and the position that continues them.
 func (c *gitlabClient) ReadIssue(ctx context.Context, ref IssueRef) (IssueThread, error) {
 	ref.Repo = ref.Repo.or(c.repo)
 
@@ -96,7 +101,7 @@ func (c *gitlabClient) ReadIssue(ctx context.Context, ref IssueRef) (IssueThread
 
 	issue := raw.toIssue()
 	issue.IsPR = issue.IsPR || ref.IsPullRequest
-	cmts, cErr := c.ListComments(ctx, ref)
+	cmts, cErr := c.ListComments(ctx, ref, Page{Size: maxPageSize})
 	if cErr != nil {
 		return IssueThread{
 			Issue:       issue,
@@ -104,9 +109,9 @@ func (c *gitlabClient) ReadIssue(ctx context.Context, ref IssueRef) (IssueThread
 		}, nil
 	}
 	return IssueThread{
-		Issue:     issue,
-		Comments:  cmts.Comments,
-		Truncated: cmts.Truncated,
+		Issue:        issue,
+		Comments:     cmts.Items,
+		CommentsNext: cmts.Next,
 	}, nil
 }
 
@@ -115,24 +120,39 @@ func (c *gitlabClient) UpdateIssue(ctx context.Context, ref IssueRef, req Update
 	if !c.Authenticated() {
 		return Issue{}, ErrNoToken
 	}
-	ref.Repo = ref.Repo.or(c.repo)
-
-	payload := make(map[string]any)
-	if req.Title != "" {
-		payload["title"] = req.Title
+	if err := req.check(); err != nil {
+		return Issue{}, err
 	}
-	if req.Body != "" {
-		payload["description"] = req.Body
+	// GitLab takes assignees by user id, not by name, so they are never
+	// sent; an update that would send nothing else is refused.
+	if req.Title == nil && req.Body == nil && req.State == nil && req.Labels == nil {
+		return Issue{}, fmt.Errorf("%w: gitlab does not take assignees by name, and the update sets nothing but assignees", ErrUnsupportedForge)
 	}
-	if req.State != "" {
-		if req.State == "closed" {
-			payload["state_event"] = "close"
-		} else if req.State == "open" || req.State == "opened" {
-			payload["state_event"] = "reopen"
+	if req.Body != nil {
+		if err := checkBodyLength("body", *req.Body, c.MaxBodyLength()); err != nil {
+			return Issue{}, err
 		}
 	}
-	if len(req.Labels) > 0 {
-		payload["labels"] = strings.Join(req.Labels, ",")
+	ref.Repo = ref.Repo.or(c.repo)
+
+	// A set field is sent even when empty: an empty description clears the
+	// body and an empty labels value removes every label.
+	payload := make(map[string]any)
+	if req.Title != nil {
+		payload["title"] = *req.Title
+	}
+	if req.Body != nil {
+		payload["description"] = *req.Body
+	}
+	if req.State != nil {
+		event := "reopen"
+		if *req.State == "closed" {
+			event = "close"
+		}
+		payload["state_event"] = event
+	}
+	if req.Labels != nil {
+		payload["labels"] = strings.Join(*req.Labels, ",")
 	}
 
 	path := fmt.Sprintf("/projects/%s/%s/%d", projectPath(ref.Repo), threadKind(ref), ref.Number)
@@ -148,6 +168,9 @@ func (c *gitlabClient) CloseIssue(ctx context.Context, ref IssueRef, comment str
 	if !c.Authenticated() {
 		return ErrNoToken
 	}
+	if err := checkBodyLength("comment", comment, c.MaxBodyLength()); err != nil {
+		return err
+	}
 	ref.Repo = ref.Repo.or(c.repo)
 
 	if comment != "" {
@@ -162,92 +185,61 @@ func (c *gitlabClient) CloseIssue(ctx context.Context, ref IssueRef, comment str
 	return err
 }
 
-// ListIssues lists issues in a repository matching the provided filter criteria.
-func (c *gitlabClient) ListIssues(ctx context.Context, repo Repo, filter IssueFilter) (IssueList, error) {
+// gitlabIssueStates are GitLab's names of the filter's states.
+var gitlabIssueStates = map[string]string{"open": "opened", "closed": "closed", "all": "all"}
+
+// ListIssues reads one page of the project's issues the filter selects, in
+// GitLab's terms: state opened for open, order_by created_at or updated_at,
+// and sort for the direction.
+func (c *gitlabClient) ListIssues(ctx context.Context, repo Repo, filter IssueFilter, page Page) (List[Issue], error) {
 	repo = repo.or(c.repo)
-
-	limit := filter.Limit
-	if limit <= 0 {
-		limit = 100
+	filter, err := checkFilter(filter)
+	if err != nil {
+		return List[Issue]{}, err
 	}
-
-	var glState string
-	switch filter.State {
-	case "open":
-		glState = "opened"
-	case "closed":
-		glState = "closed"
-	case "all":
-		glState = "all"
-	default:
-		glState = "opened"
-	}
-
-	orderBy := "created_at"
-	switch filter.Sort {
-	case "updated":
-		orderBy = "updated_at"
-	case "created":
-		orderBy = "created_at"
-	}
-
-	sortDir := "desc"
-	if filter.Direction != "" {
-		sortDir = filter.Direction
+	pos, err := startPage(issuesScope(repo, filter), page)
+	if err != nil {
+		return List[Issue]{}, err
 	}
 
 	q := make(url.Values)
-	q.Set("state", glState)
-	q.Set("order_by", orderBy)
-	q.Set("sort", sortDir)
-	q.Set("per_page", "100")
+	q.Set("state", gitlabIssueStates[filter.State])
+	q.Set("order_by", filter.Sort+"_at")
+	q.Set("sort", filter.Direction)
 	if len(filter.Labels) > 0 {
 		q.Set("labels", strings.Join(filter.Labels, ","))
 	}
 	if filter.Assignee != "" {
 		q.Set("assignee_username", filter.Assignee)
 	}
-
-	var (
-		collected []Issue
-		page      = 1
-	)
-
-	for {
-		q.Set("page", strconv.Itoa(page))
-		path := fmt.Sprintf("/projects/%s/issues?%s", projectPath(repo), q.Encode())
-		var batch []gitlabIssue
-		resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
-		if err != nil {
-			return IssueList{}, err
-		}
-		if len(batch) == 0 {
-			break
-		}
-
-		for _, item := range batch {
-			if len(collected) >= limit {
-				return IssueList{Issues: collected, Incomplete: true}, nil
-			}
-			collected = append(collected, item.toIssue())
-		}
-		// GitLab leaves X-Next-Page empty on the last page.
-		if resp == nil || resp.Header.Get("X-Next-Page") == "" {
-			break
-		}
-		if len(collected) >= limit {
-			return IssueList{Issues: collected, Incomplete: true}, nil
-		}
-		page++
+	q.Set("per_page", strconv.Itoa(pos.Size))
+	q.Set("page", strconv.Itoa(pos.Page))
+	path := fmt.Sprintf("/projects/%s/issues?%s", projectPath(repo), q.Encode())
+	var batch []gitlabIssue
+	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
+	if err != nil {
+		return List[Issue]{}, err
 	}
+	issues := make([]Issue, 0, len(batch))
+	for _, item := range batch {
+		issues = append(issues, item.toIssue())
+	}
+	return List[Issue]{Items: issues, Next: pos.next(len(batch), gitlabHasNextPage(resp))}, nil
+}
 
-	return IssueList{Issues: collected}, nil
+// gitlabHasNextPage reports whether GitLab announced a page after resp's:
+// it leaves X-Next-Page empty on the last one.
+func gitlabHasNextPage(resp *http.Response) bool {
+	return resp != nil && resp.Header.Get("X-Next-Page") != ""
 }
 
 // AddComment posts a new note (comment) to an issue.
 func (c *gitlabClient) AddComment(ctx context.Context, ref IssueRef, body string) (string, error) {
 	if !c.Authenticated() {
 		return "", ErrNoToken
+	}
+	if err := checkBodyLength("comment", body, c.MaxBodyLength()); err != nil {
+		return "", err
 	}
 	ref.Repo = ref.Repo.or(c.repo)
 
@@ -283,50 +275,39 @@ func threadKind(ref IssueRef) string {
 	return "issues"
 }
 
-// ListComments retrieves chronological comments on an issue up to 500 total notes, filtering out system notes.
-func (c *gitlabClient) ListComments(ctx context.Context, ref IssueRef) (CommentList, error) {
+// ListComments reads one page of the notes of an issue or merge request,
+// oldest first, and leaves out GitLab's system notes, so a page may hold
+// fewer comments than its size.
+func (c *gitlabClient) ListComments(ctx context.Context, ref IssueRef, page Page) (List[Comment], error) {
 	ref.Repo = ref.Repo.or(c.repo)
-
-	var (
-		all       []Comment
-		truncated bool
-	)
-
-	for page := 1; page <= 5; page++ {
-		path := fmt.Sprintf("/projects/%s/%s/%d/notes?per_page=100&page=%d&sort=asc&order_by=created_at",
-			projectPath(ref.Repo), threadKind(ref), ref.Number, page)
-		var batch []gitlabNote
-		resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
-		if err != nil {
-			return CommentList{}, err
-		}
-		for _, n := range batch {
-			if n.System {
-				continue
-			}
-			htmlURL := n.WebURL
-			if htmlURL == "" {
-				htmlURL = c.noteURL(ref, n.ID)
-			}
-			all = append(all, Comment{
-				Body:      n.Body,
-				User:      User{Login: n.Author.Username},
-				CreatedAt: n.CreatedAt,
-				HTMLURL:   htmlURL,
-			})
-		}
-		if resp == nil || resp.Header.Get("X-Next-Page") == "" {
-			break
-		}
-		if page == 5 {
-			truncated = true
-		}
+	pos, err := startPage(threadScope("comments", ref), page)
+	if err != nil {
+		return List[Comment]{}, err
 	}
-
-	return CommentList{
-		Comments:  all,
-		Truncated: truncated,
-	}, nil
+	path := fmt.Sprintf("/projects/%s/%s/%d/notes?per_page=%d&page=%d&sort=asc&order_by=created_at",
+		projectPath(ref.Repo), threadKind(ref), ref.Number, pos.Size, pos.Page)
+	var batch []gitlabNote
+	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
+	if err != nil {
+		return List[Comment]{}, err
+	}
+	comments := make([]Comment, 0, len(batch))
+	for _, n := range batch {
+		if n.System {
+			continue
+		}
+		htmlURL := n.WebURL
+		if htmlURL == "" {
+			htmlURL = c.noteURL(ref, n.ID)
+		}
+		comments = append(comments, Comment{
+			Body:      n.Body,
+			User:      User{Login: n.Author.Username},
+			CreatedAt: n.CreatedAt,
+			HTMLURL:   htmlURL,
+		})
+	}
+	return List[Comment]{Items: comments, Next: pos.next(len(batch), gitlabHasNextPage(resp))}, nil
 }
 
 // AddLabels adds one or more labels to an issue.
@@ -358,10 +339,14 @@ func (c *gitlabClient) RemoveLabel(ctx context.Context, ref IssueRef, label stri
 	return err
 }
 
-// CreateLabel creates a label in the repository, treating HTTP 409 or HTTP 400 with "already exists" as success.
-func (c *gitlabClient) CreateLabel(ctx context.Context, repo Repo, label Label) error {
+// EnsureLabel creates the label in the project and returns it as GitLab
+// stored it, with false. When the project already holds a label of the name,
+// also one another caller created a moment before, it reads that label by its
+// title and returns it unchanged, with true: a label is never changed here.
+// GitLab requires a colour, which it takes with a leading #.
+func (c *gitlabClient) EnsureLabel(ctx context.Context, repo Repo, label Label) (Label, bool, error) {
 	if !c.Authenticated() {
-		return ErrNoToken
+		return Label{}, false, ErrNoToken
 	}
 	repo = repo.or(c.repo)
 
@@ -369,7 +354,6 @@ func (c *gitlabClient) CreateLabel(ctx context.Context, repo Repo, label Label) 
 	if !strings.HasPrefix(color, "#") {
 		color = "#" + color
 	}
-
 	payload := map[string]any{
 		"name":  label.Name,
 		"color": color,
@@ -378,10 +362,30 @@ func (c *gitlabClient) CreateLabel(ctx context.Context, repo Repo, label Label) 
 		payload["description"] = label.Description
 	}
 
-	path := fmt.Sprintf("/projects/%s/labels", projectPath(repo))
-	err := c.do(ctx, http.MethodPost, path, payload, nil)
-	if err != nil && !IsConflict(err) && !strings.Contains(strings.ToLower(err.Error()), "already exists") {
-		return err
+	var created Label
+	err := c.do(ctx, http.MethodPost, fmt.Sprintf("/projects/%s/labels", projectPath(repo)), payload, &created)
+	if err == nil {
+		return created, false, nil
 	}
-	return nil
+	if !gitlabLabelExists(err) {
+		return Label{}, false, err
+	}
+	var held Label
+	path := fmt.Sprintf("/projects/%s/labels/%s", projectPath(repo), pathSegment(label.Name))
+	if err := c.do(ctx, http.MethodGet, path, nil, &held); err != nil {
+		return Label{}, false, err
+	}
+	return held, true, nil
+}
+
+// gitlabLabelExists reports whether err is GitLab's answer to creating a
+// label the project holds: a conflict, or 400 saying it already exists. The
+// same words in another refusal, such as a 403, are that refusal.
+func gitlabLabelExists(err error) bool {
+	var e *Error
+	if !errors.As(err, &e) || e.Kind != KindStatus {
+		return false
+	}
+	return IsConflict(e) ||
+		e.Status == http.StatusBadRequest && strings.Contains(strings.ToLower(e.message), "already exists")
 }

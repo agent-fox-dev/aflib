@@ -2,7 +2,6 @@ package issuex
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -43,7 +42,7 @@ func TestAGitLabMergeRequestRefUsesTheMergeRequestEndpoints(t *testing.T) {
 	if _, err := c.ReadIssue(ctx, ref); err != nil {
 		t.Fatalf("ReadIssue: %v", err)
 	}
-	if _, err := c.UpdateIssue(ctx, ref, UpdateIssueRequest{Body: "b"}); err != nil {
+	if _, err := c.UpdateIssue(ctx, ref, UpdateIssueRequest{Body: new("b")}); err != nil {
 		t.Fatalf("UpdateIssue: %v", err)
 	}
 	if _, err := c.AddComment(ctx, ref, "c"); err != nil {
@@ -247,90 +246,6 @@ func TestRateLimitAnswersAreToldFromOtherRefusals(t *testing.T) {
 				t.Errorf("the forge received %d requests, want 1", got)
 			}
 		})
-	}
-}
-
-// Issue #222 (smaller): changed files, check runs, reviews and MR notes are
-// read past their first page.
-func TestPullRequestListsArePaginated(t *testing.T) {
-	page := func(r *http.Request) int {
-		var n int
-		_, _ = fmt.Sscan(r.URL.Query().Get("page"), &n)
-		if n == 0 {
-			n = 1
-		}
-		return n
-	}
-	many := func(n int, item func(i int) any) []any {
-		out := make([]any, n)
-		for i := range out {
-			out[i] = item(i)
-		}
-		return out
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		n := 100
-		if page(r) > 1 {
-			n = 7
-		}
-		if page(r) > 2 {
-			n = 0
-		}
-		var body any
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/files"):
-			body = many(n, func(i int) any { return map[string]any{"filename": fmt.Sprintf("f%d", i), "status": "modified"} })
-		case strings.HasSuffix(r.URL.Path, "/reviews"):
-			body = many(n, func(i int) any { return map[string]any{"state": "COMMENTED", "body": "x"} })
-		case strings.HasSuffix(r.URL.Path, "/check-runs"):
-			body = map[string]any{"check_runs": many(n, func(i int) any { return map[string]any{"name": fmt.Sprint(i)} })}
-		case strings.HasSuffix(r.URL.Path, "/pulls/1"):
-			body = map[string]any{"number": 1, "head": map[string]any{"sha": "abc"}}
-		default:
-			body = map[string]any{}
-		}
-		_ = json.NewEncoder(w).Encode(body)
-	}))
-	defer srv.Close()
-	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
-	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 1, IsPullRequest: true}
-	ctx := context.Background()
-	if files, err := c.ReadChangedFiles(ctx, ref); err != nil || len(files) != 107 {
-		t.Errorf("ReadChangedFiles = %d (%v), want 107", len(files), err)
-	}
-	if reviews, err := c.GetPRReviews(ctx, ref); err != nil || len(reviews) != 107 {
-		t.Errorf("GetPRReviews = %d (%v), want 107", len(reviews), err)
-	}
-	if checks, err := c.GetCIChecks(ctx, ref); err != nil || len(checks) != 107 {
-		t.Errorf("GetCIChecks = %d (%v), want 107", len(checks), err)
-	}
-
-	gl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/approvals"):
-			_, _ = w.Write([]byte(`{"approved_by": []}`))
-		case strings.HasSuffix(r.URL.Path, "/notes"):
-			n := 100
-			if page(r) > 1 {
-				n = 3
-			}
-			if page(r) > 2 {
-				n = 0
-			}
-			_ = json.NewEncoder(w).Encode(many(n, func(i int) any {
-				return map[string]any{"id": i, "body": "note", "system": false, "author": map[string]any{"username": "u"}}
-			}))
-		default:
-			_, _ = w.Write([]byte(`{}`))
-		}
-	}))
-	defer gl.Close()
-	g := newTestGitLabClient(Config{APIURL: gl.URL, Token: "tok"})
-	reviews, err := g.GetPRReviews(ctx, IssueRef{Repo: Repo{Owner: "g", Name: "p"}, Number: 2, IsPullRequest: true})
-	if err != nil || len(reviews) != 103 {
-		t.Errorf("GitLab GetPRReviews = %d (%v), want 103 notes", len(reviews), err)
 	}
 }
 

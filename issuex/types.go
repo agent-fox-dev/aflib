@@ -107,12 +107,15 @@ type Issue struct {
 	IsPR      bool       `json:"is_pr"`
 }
 
-// IssueThread represents an issue and its comments.
+// IssueThread represents an issue and the first page of its comments.
+// CommentsNext is the position ListComments continues them at, with a page
+// size of 100, and empty when there are no more. CommentsErr is the failure
+// of the comment read, the issue being read all the same.
 type IssueThread struct {
-	Issue       Issue     `json:"issue"`
-	Comments    []Comment `json:"comments"`
-	Truncated   bool      `json:"truncated"`
-	CommentsErr error     `json:"comments_err,omitempty"`
+	Issue        Issue     `json:"issue"`
+	Comments     []Comment `json:"comments"`
+	CommentsNext string    `json:"comments_next,omitempty"`
+	CommentsErr  error     `json:"comments_err,omitempty"`
 }
 
 // PullRequest represents a pull request or merge request.
@@ -201,19 +204,6 @@ type IssueFilter struct {
 	Assignee  string   `json:"assignee,omitempty"`
 	Sort      string   `json:"sort,omitempty"`
 	Direction string   `json:"direction,omitempty"`
-	Limit     int      `json:"limit,omitempty"`
-}
-
-// IssueList contains issues returned from a query.
-type IssueList struct {
-	Issues     []Issue `json:"issues"`
-	Incomplete bool    `json:"incomplete"`
-}
-
-// CommentList contains comments returned from an issue.
-type CommentList struct {
-	Comments  []Comment `json:"comments"`
-	Truncated bool      `json:"truncated"`
 }
 
 // CreateIssueRequest specifies parameters for creating an issue.
@@ -224,13 +214,28 @@ type CreateIssueRequest struct {
 	Assignees []string `json:"assignees,omitempty"`
 }
 
-// UpdateIssueRequest specifies parameters for updating an issue.
+// UpdateIssueRequest specifies the fields an update changes. A nil field is
+// left as it is; a set one is sent, an empty value included, so that
+// new("") clears the body and new([]string{}) removes every label or
+// assignee. State is open or closed.
 type UpdateIssueRequest struct {
-	Title     string   `json:"title,omitempty"`
-	Body      string   `json:"body,omitempty"`
-	State     string   `json:"state,omitempty"`
-	Labels    []string `json:"labels,omitempty"`
-	Assignees []string `json:"assignees,omitempty"`
+	Title     *string   `json:"title,omitempty"`
+	Body      *string   `json:"body,omitempty"`
+	State     *string   `json:"state,omitempty"`
+	Labels    *[]string `json:"labels,omitempty"`
+	Assignees *[]string `json:"assignees,omitempty"`
+}
+
+// check refuses, before anything is sent, an update that sets nothing and a
+// state that is neither open nor closed, which no forge could carry.
+func (r UpdateIssueRequest) check() error {
+	if r.Title == nil && r.Body == nil && r.State == nil && r.Labels == nil && r.Assignees == nil {
+		return fmt.Errorf("%w: the update sets nothing: set one or more of title, body, state, labels and assignees", ErrInvalidRequest)
+	}
+	if r.State != nil && *r.State != "open" && *r.State != "closed" {
+		return fmt.Errorf("%w: issue state %q is not one of open, closed", ErrInvalidRequest, *r.State)
+	}
+	return nil
 }
 
 // CreatePullRequestRequest specifies parameters for creating a pull request.
