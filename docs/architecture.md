@@ -128,13 +128,17 @@ agent-fox commands ([`cli.md`](cli.md)). A call goes through these steps, in
    envelope, exit 2.
 2. **Reference** (`ref.go`). The input becomes a target: a repository, and a
    number for a thread, with whether it is known to be a pull request. A URL is
-   read with `issuex.ParseIssueURL` or `ParseRemote`, `owner/repo` with
-   `ParseRepo`.
-3. **Forge** (`forge.go`). A target with no repository takes the origin
-   remote's (`issuex.DetectRepo`); `issuex.DetectForge` and `NewWithOptions`
-   choose the forge and build the client, so the token goes only where
-   `issuex` sends it. `--forge` builds `NewGitHub` or `NewGitLab` directly, for a
-   repository with no host only.
+   read with the environment step's `Env.ParseIssueURL` or `Env.ParseRemote`
+   (`issuex.ReadEnv`), so a self-hosted host an API URL variable names is
+   recognised; `owner/repo` is read with `ParseRepo`. Nothing is sent and
+   nothing is run.
+3. **Forge** (`forge.go`). The command reads the environment once with
+   `issuex.ReadEnv`. A target with no repository takes the origin remote's
+   (`Env.DetectRepo`). `Env.Config` decides the forge, the API URL and the token,
+   with `--forge` as the request's forge (it must agree with a host), and
+   `issuex.New` builds the client from that `Config`, so the token goes only
+   where the environment step sends it
+   ([ADR 02](adr/02-build-the-forge-client-from-explicit-configuration.md)).
 4. **The form** (`call.go`). A read calls the client and fills the result. A
    write form checks for a token, reads the thread (to know whether it is a pull
    request and its state) or, under `--dry-run`, the repository, then makes its
@@ -143,7 +147,8 @@ agent-fox commands ([`cli.md`](cli.md)). A call goes through these steps, in
    `--reopen` read the thread back.
 5. **The envelope** (`run.go`). Every path a program reads ends in one
    `envelope.IssueEnvelope` on stdout; `classify` maps `issuex`'s errors to a
-   stage, a category and a fix hint.
+   stage, a category and a fix hint: a failed request is an `*issuex.Error`,
+   and its kind and status decide the category.
 
 The command's version is set by `make install` with `-ldflags` (`main.version`,
 `main.commit`, `main.buildTime`); a plain `go install` reports the module

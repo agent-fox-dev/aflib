@@ -20,7 +20,9 @@ type target struct {
 }
 
 // parseRef reads the positional input. It sends nothing and runs nothing: a
-// short reference (N, #N, !N) is completed with the origin remote later.
+// short reference (N, #N, !N) is completed with the origin remote later. A
+// URL is recognised on a forge's host by its name, or on a self-hosted host
+// GITHUB_API_URL or GITLAB_API_URL names.
 func parseRef(s string) (target, error) {
 	s = strings.TrimSpace(s)
 	switch {
@@ -33,10 +35,11 @@ func parseRef(s string) (target, error) {
 	}
 
 	if strings.Contains(s, "://") || isSCP(s) {
-		if ref, ok := issuex.ParseIssueURL(s); ok {
+		env := issuex.ReadEnv()
+		if ref, ok := env.ParseIssueURL(s); ok {
 			return target{repo: ref.Repo, number: ref.Number, pr: ref.IsPullRequest}, nil
 		}
-		if repo, ok := issuex.ParseRemote(s); ok {
+		if repo, ok := env.ParseRemote(s); ok {
 			return target{repo: repo}, nil
 		}
 		return target{}, fmt.Errorf("%q is not the URL of an issue, a pull or merge request or a repository on a forge "+

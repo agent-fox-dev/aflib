@@ -1,281 +1,333 @@
 package issuex_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/agent-fox-dev/aflib/issuex"
 )
 
-// TestSentinelErrorsAndHTTPErrorFormatting_TS_01_20 verifies TS-01-20:
-// Sentinel errors and HTTPError string formatting conform to specification.
-// Verifies: 01-REQ-5.1, 01-REQ-5.2
-func TestSentinelErrorsAndHTTPErrorFormatting_TS_01_20(t *testing.T) {
-	sentinels := []struct {
-		name string
-		err  error
+// errorRepo is the repository the error tests read.
+var errorRepo = issuex.Repo{Owner: "o", Name: "r"}
+
+// clientOver builds a client of the forge whose every request rt answers.
+func clientOver(t *testing.T, cfg issuex.Config, rt http.RoundTripper) issuex.Client {
+	t.Helper()
+	if cfg.Forge == "" {
+		cfg.Forge = issuex.ForgeTypeGitHub
+	}
+	if cfg.APIURL == "" {
+		cfg.APIURL = "https://forge.example.com"
+	}
+	cfg.Transport = rt
+	c, err := issuex.New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return c
+}
+
+// answering is a transport answering every request with the status, the
+// headers and the body.
+func answering(status int, header http.Header, body string) *issuex.RecordingTransport {
+	return &issuex.RecordingTransport{Respond: func(req *http.Request) *http.Response {
+		return issuex.Reply(req, status, header.Clone(), body)
+	}}
+}
+
+// roundTripFunc is a transport that is a function.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// stalling is a transport that answers nothing until the request's context
+// ends, and then fails with err(req).
+func stalling(err func(*http.Request) error) http.RoundTripper {
+	return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		<-req.Context().Done()
+		return nil, err(req)
+	})
+}
+
+// redirecting is a transport that answers every request with a redirect to
+// location, which never ends in an answer.
+func redirecting(location string) http.RoundTripper {
+	return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return issuex.Reply(req, http.StatusFound, http.Header{"Location": {location}}, ""), nil
+	})
+}
+
+func TestError_CarriesTheForgesAnswer(t *testing.T) {
+	sixtyFour := strings.Repeat("0123456789abcdef", 4)
+	for _, tc := range []struct {
+		name        string
+		forge       issuex.ForgeType
+		status      int
+		contentType string
+		body        string
+		limit       int64
+		wantBody    string
+		path        string
 	}{
-		{"ErrNoToken", issuex.ErrNoToken},
-		{"ErrNotFound", issuex.ErrNotFound},
-		{"ErrConflict", issuex.ErrConflict},
-		{"ErrRateLimited", issuex.ErrRateLimited},
-		{"ErrUnsupportedForge", issuex.ErrUnsupportedForge},
-		{"ErrAmbiguousForge", issuex.ErrAmbiguousForge},
+		{"github 404", issuex.ForgeTypeGitHub, http.StatusNotFound, "application/json",
+			`{"message":"Not Found"}`, 0, `{"message":"Not Found"}`, "/repos/o/r"},
+		{"github 422 with an errors array", issuex.ForgeTypeGitHub, http.StatusUnprocessableEntity, "application/json",
+			`{"message":"Validation Failed","errors":[{"resource":"Repository","field":"name","code":"invalid"}]}`, 0,
+			`{"message":"Validation Failed","errors":[{"resource":"Repository","field":"name","code":"invalid"}]}`, "/repos/o/r"},
+		{"gitlab 400", issuex.ForgeTypeGitLab, http.StatusBadRequest, "application/json",
+			`{"message":{"title":["is too long"]}}`, 0, `{"message":{"title":["is too long"]}}`, "/projects/o%2Fr"},
+		{"500 cut at the body limit", issuex.ForgeTypeGitHub, http.StatusInternalServerError, "text/plain; charset=utf-8",
+			sixtyFour, 16, sixtyFour[:16], "/repos/o/r"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := answering(tc.status, http.Header{"Content-Type": {tc.contentType}}, tc.body)
+			c := clientOver(t, issuex.Config{Forge: tc.forge, Token: "tok", MaxResponseBytes: tc.limit}, rt)
+			_, err := c.GetRepository(context.Background(), errorRepo)
+			var e *issuex.Error
+			if !errors.As(err, &e) || e.Kind != issuex.KindStatus {
+				t.Fatalf("err = %v, want an *Error of kind status", err)
+			}
+			if e.Status != tc.status {
+				t.Errorf("Status = %d, want %d", e.Status, tc.status)
+			}
+			if got := e.Header.Get("Content-Type"); got != tc.contentType {
+				t.Errorf("Content-Type = %q, want %q", got, tc.contentType)
+			}
+			if string(e.Body) != tc.wantBody {
+				t.Errorf("Body = %q, want %q", e.Body, tc.wantBody)
+			}
+			for _, want := range []string{"GET", tc.path, strconv.Itoa(tc.status)} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Error() = %q does not name %q", err.Error(), want)
+				}
+			}
+		})
 	}
+}
 
-	for _, s := range sentinels {
-		if s.err == nil {
-			t.Errorf("sentinel %s is nil", s.name)
-		}
+func TestClassifiers_AgreeWithTheSentinels(t *testing.T) {
+	jsonType := http.Header{"Content-Type": {"application/json"}}
+	for _, tc := range []struct {
+		name               string
+		cfg                issuex.Config
+		rt                 http.RoundTripper
+		kind               issuex.Kind
+		notFound, conflict bool
+		rateLimited        bool
+		privateNote        bool
+	}{
+		{"404", issuex.Config{Token: "tok"}, answering(404, jsonType, `{"message":"Not Found"}`),
+			issuex.KindStatus, true, false, false, false},
+		{"404 without a token", issuex.Config{}, answering(404, jsonType, `{"message":"Not Found"}`),
+			issuex.KindStatus, true, false, false, true},
+		{"409", issuex.Config{Token: "tok"}, answering(409, jsonType, `{"message":"Conflict"}`),
+			issuex.KindStatus, false, true, false, false},
+		{"405", issuex.Config{Token: "tok"}, answering(405, jsonType, `{"message":"Method Not Allowed"}`),
+			issuex.KindStatus, false, true, false, false},
+		{"gitlab 406", issuex.Config{Forge: issuex.ForgeTypeGitLab, Token: "tok"}, answering(406, jsonType, `{"message":"406"}`),
+			issuex.KindStatus, false, true, false, false},
+		{"github 406", issuex.Config{Token: "tok"}, answering(406, jsonType, `{"message":"Not Acceptable"}`),
+			issuex.KindStatus, false, false, false, false},
+		{"429 with no wait", issuex.Config{Token: "tok"}, answering(429, jsonType, `{"message":"slow down"}`),
+			issuex.KindRateLimited, false, false, true, false},
+		{"500", issuex.Config{Token: "tok"}, answering(500, jsonType, `{"message":"boom"}`),
+			issuex.KindStatus, false, false, false, false},
+		{"timeout", issuex.Config{Token: "tok", Timeout: 20 * time.Millisecond},
+			stalling(func(req *http.Request) error { return req.Context().Err() }),
+			issuex.KindTimeout, false, false, false, false},
+		{"unreachable", issuex.Config{Token: "tok"},
+			roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, &net.DNSError{Err: "no such host", Name: "forge.example.com", IsNotFound: true}
+			}),
+			issuex.KindUnreachable, false, false, false, false},
+		{"redirect", issuex.Config{Token: "tok"}, redirecting("https://forge.example.com/repos/o/r"),
+			issuex.KindRedirect, false, false, false, false},
+		{"unreadable", issuex.Config{Token: "tok", MaxResponseBytes: 4}, answering(200, jsonType, `{"full_name":"o/r"}`),
+			issuex.KindUnreadable, false, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := clientOver(t, tc.cfg, tc.rt).GetRepository(context.Background(), errorRepo)
+			var e *issuex.Error
+			if !errors.As(err, &e) || e.Kind != tc.kind {
+				t.Fatalf("err = %v, want an *Error of kind %s", err, tc.kind)
+			}
+			if got := issuex.IsNotFound(err); got != tc.notFound {
+				t.Errorf("IsNotFound = %v, want %v", got, tc.notFound)
+			}
+			if got := issuex.IsConflict(err); got != tc.conflict {
+				t.Errorf("IsConflict = %v, want %v", got, tc.conflict)
+			}
+			if got := issuex.IsRateLimited(err); got != tc.rateLimited {
+				t.Errorf("IsRateLimited = %v, want %v", got, tc.rateLimited)
+			}
+			if got := errors.Is(err, issuex.ErrNotFound); got != tc.notFound {
+				t.Errorf("errors.Is(err, ErrNotFound) = %v, want %v", got, tc.notFound)
+			}
+			if got := errors.Is(err, issuex.ErrConflict); got != tc.conflict {
+				t.Errorf("errors.Is(err, ErrConflict) = %v, want %v", got, tc.conflict)
+			}
+			if got := errors.Is(err, issuex.ErrRateLimited); got != tc.rateLimited {
+				t.Errorf("errors.Is(err, ErrRateLimited) = %v, want %v", got, tc.rateLimited)
+			}
+			if got := strings.Contains(err.Error(), "resource may be private"); got != tc.privateNote {
+				t.Errorf("Error() = %q; says the resource may be private: %v, want %v", err.Error(), got, tc.privateNote)
+			}
+		})
 	}
+}
 
-	// Verify all six sentinel errors are distinct
-	for i := 0; i < len(sentinels); i++ {
-		for j := i + 1; j < len(sentinels); j++ {
-			if errors.Is(sentinels[i].err, sentinels[j].err) {
-				t.Errorf("sentinels %s and %s must be distinct", sentinels[i].name, sentinels[j].name)
+func TestClassifiers_SeeASentinelThroughWrapping(t *testing.T) {
+	classifiers := map[string]func(error) bool{
+		"IsNotFound": issuex.IsNotFound, "IsConflict": issuex.IsConflict,
+		"IsRateLimited": issuex.IsRateLimited, "IsNoToken": issuex.IsNoToken,
+	}
+	sentinels := map[string]error{
+		"IsNotFound": issuex.ErrNotFound, "IsConflict": issuex.ErrConflict,
+		"IsRateLimited": issuex.ErrRateLimited, "IsNoToken": issuex.ErrNoToken,
+	}
+	for name, is := range classifiers {
+		for other, sentinel := range sentinels {
+			want := name == other
+			if got := is(sentinel); got != want {
+				t.Errorf("%s(%v) = %v, want %v", name, sentinel, got, want)
+			}
+			if got := is(fmt.Errorf("wrapped: %w", sentinel)); got != want {
+				t.Errorf("%s(wrapped %v) = %v, want %v", name, sentinel, got, want)
 			}
 		}
-	}
-
-	// Verify HTTPError formatting matches fmt.Sprintf("%s %s: %d %s", e.Method, e.Path, e.Status, e.Message)
-	httpErr := &issuex.HTTPError{
-		Method:  "GET",
-		Path:    "/repos",
-		Status:  404,
-		Message: "Not Found",
-	}
-	expected := "GET /repos: 404 Not Found"
-	if got := httpErr.Error(); got != expected {
-		t.Errorf("HTTPError.Error() = %q, want %q", got, expected)
-	}
-
-	// Verify fields exist on HTTPError
-	httpErrFull := &issuex.HTTPError{
-		Method:             "POST",
-		Path:               "/api/v4/projects",
-		Status:             429,
-		Message:            "Too Many Requests",
-		RetryAfterHeader:   "30",
-		RateLimitReset:     "1700000000",
-		RateLimitRemaining: "0",
-	}
-	if httpErrFull.RetryAfterHeader != "30" || httpErrFull.RateLimitReset != "1700000000" || httpErrFull.RateLimitRemaining != "0" {
-		t.Errorf("HTTPError fields not assigned properly: %+v", httpErrFull)
+		if is(errors.New("some other error")) || is(nil) {
+			t.Errorf("%s is true for an unrelated error or nil", name)
+		}
 	}
 }
 
-// TestHTTPErrorRetryAfter_TS_01_21 verifies TS-01-21:
-// HTTPError RetryAfter calculates backoff with 1s buffer and returns zero false otherwise.
-// Verifies: 01-REQ-5.3, 01-REQ-5.4
-func TestHTTPErrorRetryAfter_TS_01_21(t *testing.T) {
-	// Status 429 with Retry-After header: backoff = 30s + 1s buffer = 31s
-	err429 := &issuex.HTTPError{
-		Status:           http.StatusTooManyRequests,
-		RetryAfterHeader: "30",
-	}
-	d, ok := err429.RetryAfter()
-	if !ok {
-		t.Fatalf("expected ok == true for 429 with Retry-After")
-	}
-	if d != 31*time.Second {
-		t.Errorf("expected 31s backoff, got %v", d)
-	}
-
-	// Status 403 with RateLimitRemaining == "0" and RateLimitReset epoch in the future
-	resetTime := time.Now().Add(10 * time.Second)
-	err403 := &issuex.HTTPError{
-		Status:             http.StatusForbidden,
-		RateLimitRemaining: "0",
-		RateLimitReset:     strconv.FormatInt(resetTime.Unix(), 10),
-	}
-	d2, ok2 := err403.RetryAfter()
-	if !ok2 {
-		t.Fatalf("expected ok == true for 403 with remaining 0 and reset header")
-	}
-	// Allow small timing margin: between 9s and 12s
-	if d2 < 9*time.Second || d2 > 12*time.Second {
-		t.Errorf("expected backoff ~11s, got %v", d2)
-	}
-
-	// Status 403 with RateLimitRemaining == "0" and RateLimitReset in the past: minimum 1s buffer
-	pastReset := time.Now().Add(-10 * time.Second)
-	errPast := &issuex.HTTPError{
-		Status:             http.StatusForbidden,
-		RateLimitRemaining: "0",
-		RateLimitReset:     strconv.FormatInt(pastReset.Unix(), 10),
-	}
-	dPast, okPast := errPast.RetryAfter()
-	if !okPast {
-		t.Fatalf("expected ok == true for past reset with remaining 0")
-	}
-	if dPast != 1*time.Second {
-		t.Errorf("expected 1s buffer for past reset, got %v", dPast)
-	}
-
-	// Status 429 with RateLimitReset header when RetryAfterHeader is empty
-	err429Reset := &issuex.HTTPError{
-		Status:         http.StatusTooManyRequests,
-		RateLimitReset: strconv.FormatInt(resetTime.Unix(), 10),
-	}
-	d3, ok3 := err429Reset.RetryAfter()
-	if !ok3 || d3 < 9*time.Second {
-		t.Errorf("expected ok == true and positive backoff for 429 with RateLimitReset, got ok=%v, d=%v", ok3, d3)
-	}
-
-	// Status 403 with RateLimitRemaining == "0" and RetryAfterHeader
-	err403RetryAfter := &issuex.HTTPError{
-		Status:             http.StatusForbidden,
-		RateLimitRemaining: "0",
-		RetryAfterHeader:   "15",
-	}
-	d403, ok403 := err403RetryAfter.RetryAfter()
-	if !ok403 || d403 != 16*time.Second {
-		t.Errorf("expected ok == true and 16s backoff for 403 with RetryAfterHeader, got ok=%v, d=%v", ok403, d403)
-	}
-
-	// Non-rate-limit status (e.g. 500)
-	err500 := &issuex.HTTPError{
-		Status:           http.StatusInternalServerError,
-		RetryAfterHeader: "30",
-	}
-	d4, ok4 := err500.RetryAfter()
-	if ok4 || d4 != 0 {
-		t.Errorf("expected ok == false and d == 0 for status 500, got ok=%v, d=%v", ok4, d4)
-	}
-
-	// Status 403 with RateLimitRemaining != "0" (e.g. "5" or "")
-	err403NotZero := &issuex.HTTPError{
-		Status:             http.StatusForbidden,
-		RateLimitRemaining: "5",
-		RetryAfterHeader:   "30",
-	}
-	d5, ok5 := err403NotZero.RetryAfter()
-	if ok5 || d5 != 0 {
-		t.Errorf("expected ok == false and d == 0 for 403 with remaining > 0, got ok=%v, d=%v", ok5, d5)
-	}
-
-	// Status 429 without any rate limit headers
-	err429NoHeaders := &issuex.HTTPError{
-		Status: http.StatusTooManyRequests,
-	}
-	d6, ok6 := err429NoHeaders.RetryAfter()
-	if ok6 || d6 != 0 {
-		t.Errorf("expected ok == false and d == 0 for 429 with no headers, got ok=%v, d=%v", ok6, d6)
-	}
-
-	// Status 429 with invalid RetryAfterHeader
-	errInvalid := &issuex.HTTPError{
-		Status:           http.StatusTooManyRequests,
-		RetryAfterHeader: "not-a-number",
-	}
-	d7, ok7 := errInvalid.RetryAfter()
-	if ok7 || d7 != 0 {
-		t.Errorf("expected ok == false and d == 0 for invalid header, got ok=%v, d=%v", ok7, d7)
-	}
-
-	// Nil HTTPError receiver
-	var nilErr *issuex.HTTPError
-	dNil, okNil := nilErr.RetryAfter()
-	if okNil || dNil != 0 {
-		t.Errorf("expected ok == false and d == 0 for nil receiver, got ok=%v, d=%v", okNil, dNil)
+func TestRateLimitError_CarriesTheStatedWait(t *testing.T) {
+	in := func(d time.Duration) string { return strconv.FormatInt(time.Now().Add(d).Unix(), 10) }
+	for _, tc := range []struct {
+		name     string
+		status   int
+		header   http.Header
+		body     string
+		kind     issuex.Kind
+		min, max time.Duration
+	}{
+		{"429 with Retry-After", 429, http.Header{"Retry-After": {"30"}}, `{}`,
+			issuex.KindRateLimited, 31 * time.Second, 31 * time.Second},
+		{"403 with no requests remaining and Retry-After", 403,
+			http.Header{"X-Ratelimit-Remaining": {"0"}, "Retry-After": {"15"}}, `{}`,
+			issuex.KindRateLimited, 16 * time.Second, 16 * time.Second},
+		{"403 with no requests remaining and a reset ahead", 403,
+			http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {in(10 * time.Second)}}, `{}`,
+			issuex.KindRateLimited, 9 * time.Second, 12 * time.Second},
+		{"403 with no requests remaining and a reset past", 403,
+			http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {in(-10 * time.Second)}}, `{}`,
+			issuex.KindRateLimited, time.Second, time.Second},
+		{"429 with a reset ahead", 429, http.Header{"X-Ratelimit-Reset": {in(10 * time.Second)}}, `{}`,
+			issuex.KindRateLimited, 9 * time.Second, 12 * time.Second},
+		{"a secondary rate limit with Retry-After", 403,
+			http.Header{"X-Ratelimit-Remaining": {"4999"}, "Retry-After": {"3"}},
+			`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`,
+			issuex.KindRateLimited, 4 * time.Second, 4 * time.Second},
+		{"429 with no wait", 429, nil, `{}`, issuex.KindRateLimited, 0, 0},
+		{"429 with a Retry-After that is no number", 429, http.Header{"Retry-After": {"not-a-number"}}, `{}`,
+			issuex.KindRateLimited, 0, 0},
+		{"500 with Retry-After", 500, http.Header{"Retry-After": {"30"}}, `{}`, issuex.KindStatus, 0, 0},
+		{"403 with requests remaining and Retry-After", 403,
+			http.Header{"X-Ratelimit-Remaining": {"5"}, "Retry-After": {"30"}}, `{}`, issuex.KindStatus, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := issuex.Config{Token: "tok", Wait: func(context.Context, time.Duration) error { return nil }}
+			_, err := clientOver(t, cfg, answering(tc.status, tc.header, tc.body)).GetRepository(context.Background(), errorRepo)
+			var e *issuex.Error
+			if !errors.As(err, &e) || e.Kind != tc.kind {
+				t.Fatalf("err = %v, want an *Error of kind %s", err, tc.kind)
+			}
+			if e.Method != http.MethodGet || e.Path != "/repos/o/r" || e.Status != tc.status {
+				t.Errorf("request %s %s answered %d, want GET /repos/o/r answered %d", e.Method, e.Path, e.Status, tc.status)
+			}
+			if got, want := e.Header.Get("Retry-After"), tc.header.Get("Retry-After"); got != want {
+				t.Errorf("Retry-After = %q, want the answer's %q", got, want)
+			}
+			if e.RetryAfter < tc.min || e.RetryAfter > tc.max {
+				t.Errorf("RetryAfter = %v, want between %v and %v", e.RetryAfter, tc.min, tc.max)
+			}
+			limited := tc.kind == issuex.KindRateLimited
+			if issuex.IsRateLimited(err) != limited || errors.Is(err, issuex.ErrRateLimited) != limited {
+				t.Errorf("IsRateLimited = %v, errors.Is ErrRateLimited = %v, want %v",
+					issuex.IsRateLimited(err), errors.Is(err, issuex.ErrRateLimited), limited)
+			}
+		})
 	}
 }
 
-// TestErrorClassifiers_TS_01_22 verifies TS-01-22:
-// Error classifiers correctly identify not-found, conflict, rate-limit, and no-token conditions.
-// Verifies: 01-REQ-5.5, 01-REQ-5.6, 01-REQ-5.7, 01-REQ-5.8
-func TestErrorClassifiers_TS_01_22(t *testing.T) {
-	// IsNotFound
-	if !issuex.IsNotFound(issuex.ErrNotFound) {
-		t.Errorf("IsNotFound(ErrNotFound) = false, want true")
-	}
-	wrappedNotFound := fmt.Errorf("wrapped: %w", issuex.ErrNotFound)
-	if !issuex.IsNotFound(wrappedNotFound) {
-		t.Errorf("IsNotFound(wrappedNotFound) = false, want true")
-	}
-	if !issuex.IsNotFound(&issuex.HTTPError{Status: 404}) {
-		t.Errorf("IsNotFound(HTTPError{Status: 404}) = false, want true")
-	}
-	wrappedHTTP404 := fmt.Errorf("api error: %w", &issuex.HTTPError{Status: 404})
-	if !issuex.IsNotFound(wrappedHTTP404) {
-		t.Errorf("IsNotFound(wrappedHTTP404) = false, want true")
-	}
-	if issuex.IsNotFound(errors.New("some other error")) {
-		t.Errorf("IsNotFound(other) = true, want false")
-	}
-	if issuex.IsNotFound(nil) {
-		t.Errorf("IsNotFound(nil) = true, want false")
-	}
-	if issuex.IsNotFound(&issuex.HTTPError{Status: 500}) {
-		t.Errorf("IsNotFound(HTTPError{Status: 500}) = true, want false")
-	}
+// failingReader yields its prefix and then fails with err.
+type failingReader struct {
+	prefix io.Reader
+	err    error
+}
 
-	// IsConflict
-	if !issuex.IsConflict(issuex.ErrConflict) {
-		t.Errorf("IsConflict(ErrConflict) = false, want true")
+func (r *failingReader) Read(p []byte) (int, error) {
+	if n, err := r.prefix.Read(p); err != io.EOF {
+		return n, err
 	}
-	wrappedConflict := fmt.Errorf("wrapped: %w", issuex.ErrConflict)
-	if !issuex.IsConflict(wrappedConflict) {
-		t.Errorf("IsConflict(wrappedConflict) = false, want true")
-	}
-	if !issuex.IsConflict(&issuex.HTTPError{Status: 409}) {
-		t.Errorf("IsConflict(HTTPError{Status: 409}) = false, want true")
-	}
-	wrappedHTTP409 := fmt.Errorf("api error: %w", &issuex.HTTPError{Status: 409})
-	if !issuex.IsConflict(wrappedHTTP409) {
-		t.Errorf("IsConflict(wrappedHTTP409) = false, want true")
-	}
-	if issuex.IsConflict(errors.New("other")) {
-		t.Errorf("IsConflict(other) = true, want false")
-	}
-	if issuex.IsConflict(nil) {
-		t.Errorf("IsConflict(nil) = true, want false")
-	}
+	return 0, r.err
+}
 
-	// IsRateLimited
-	if !issuex.IsRateLimited(issuex.ErrRateLimited) {
-		t.Errorf("IsRateLimited(ErrRateLimited) = false, want true")
-	}
-	wrappedRateLimited := fmt.Errorf("wrapped: %w", issuex.ErrRateLimited)
-	if !issuex.IsRateLimited(wrappedRateLimited) {
-		t.Errorf("IsRateLimited(wrappedRateLimited) = false, want true")
-	}
-	if !issuex.IsRateLimited(&issuex.HTTPError{Status: 429}) {
-		t.Errorf("IsRateLimited(HTTPError{Status: 429}) = false, want true")
-	}
-	if !issuex.IsRateLimited(&issuex.HTTPError{Status: 403, RateLimitRemaining: "0"}) {
-		t.Errorf("IsRateLimited(HTTPError{Status: 403, RateLimitRemaining: 0}) = false, want true")
-	}
-	if issuex.IsRateLimited(&issuex.HTTPError{Status: 403, RateLimitRemaining: "1"}) {
-		t.Errorf("IsRateLimited(HTTPError{Status: 403, RateLimitRemaining: 1}) = true, want false")
-	}
-	if issuex.IsRateLimited(&issuex.HTTPError{Status: 403}) {
-		t.Errorf("IsRateLimited(HTTPError{Status: 403}) = true, want false")
-	}
-	if issuex.IsRateLimited(errors.New("other")) {
-		t.Errorf("IsRateLimited(other) = true, want false")
-	}
-	if issuex.IsRateLimited(nil) {
-		t.Errorf("IsRateLimited(nil) = true, want false")
-	}
-
-	// IsNoToken
-	if !issuex.IsNoToken(issuex.ErrNoToken) {
-		t.Errorf("IsNoToken(ErrNoToken) = false, want true")
-	}
-	wrappedNoToken := fmt.Errorf("wrapped: %w", issuex.ErrNoToken)
-	if !issuex.IsNoToken(wrappedNoToken) {
-		t.Errorf("IsNoToken(wrappedNoToken) = false, want true")
-	}
-	if issuex.IsNoToken(errors.New("other")) {
-		t.Errorf("IsNoToken(other) = true, want false")
-	}
-	if issuex.IsNoToken(nil) {
-		t.Errorf("IsNoToken(nil) = true, want false")
+func TestError_KeepsTheTokenOutOfItsMessage(t *testing.T) {
+	const token = "tok-9f3a7c1e"
+	withToken := func(req *http.Request) string { return req.URL.String() + "?access_token=" + token }
+	jsonType := http.Header{"Content-Type": {"application/json"}}
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		rt      http.RoundTripper
+		kind    issuex.Kind
+	}{
+		{"status: the forge repeats the token in its 401 body", 0,
+			answering(401, jsonType, `{"message":"Bad credentials: `+token+`"}`), issuex.KindStatus},
+		{"rate limited: the forge repeats the token in its body", 0,
+			answering(429, jsonType, `{"message":"slow down, `+token+`"}`), issuex.KindRateLimited},
+		{"redirect: the Location of a cross-origin redirect holds the token", 0,
+			redirecting("https://elsewhere.example.com/login?token=" + token), issuex.KindRedirect},
+		{"timeout: the transport's error holds the token", 20 * time.Millisecond,
+			stalling(func(req *http.Request) error {
+				return &url.Error{Op: "Get", URL: withToken(req), Err: req.Context().Err()}
+			}), issuex.KindTimeout},
+		{"unreachable: the transport's error holds the token", 0,
+			roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return nil, &url.Error{Op: "Get", URL: withToken(req),
+					Err: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}}
+			}), issuex.KindUnreachable},
+		{"unreadable: the body's read error holds the token", 0,
+			roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				resp := issuex.Reply(req, 200, jsonType, "")
+				resp.ContentLength = -1
+				resp.Body = io.NopCloser(&failingReader{prefix: strings.NewReader(`{"full_name":`),
+					err: errors.New("reading " + withToken(req) + ": connection reset")})
+				return resp, nil
+			}), issuex.KindUnreadable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := issuex.Config{Token: token, Timeout: tc.timeout}
+			_, err := clientOver(t, cfg, tc.rt).GetRepository(context.Background(), errorRepo)
+			var fe *issuex.Error
+			if !errors.As(err, &fe) || fe.Kind != tc.kind {
+				t.Fatalf("err = %v, want an *Error of kind %s", err, tc.kind)
+			}
+			for e := err; e != nil; e = errors.Unwrap(e) {
+				if strings.Contains(e.Error(), token) {
+					t.Errorf("%T's message carries the token: %q", e, e.Error())
+				}
+			}
+		})
 	}
 }

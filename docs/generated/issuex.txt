@@ -41,37 +41,28 @@ var (
 
 	// ErrAmbiguousForge indicates that the forge type could not be determined from configuration or environment.
 	ErrAmbiguousForge = errors.New("ambiguous forge")
+
+	// ErrInvalidConfig indicates a Config a client cannot be built from.
+	ErrInvalidConfig = errors.New("invalid configuration")
 )
     Sentinel errors defined by the issuex package.
 
 
 FUNCTIONS
 
-func HandleResponse(resp *http.Response, authenticated bool) error
-    HandleResponse inspects an HTTP response and client authentication state.
-    If the status indicates an error (status >= 400), it returns the error
-    classifyError describes; for successful responses (status < 400), it returns
-    nil.
-
-func HandleResponseStatus(statusCode int, authenticated bool) error
-    HandleResponseStatus evaluates an HTTP status code and client authentication
-    state.
-
 func IsConflict(err error) bool
-    IsConflict returns true if the error wraps ErrConflict or is an HTTPError
-    with status 409, and false otherwise.
+    IsConflict reports whether err is, or wraps, ErrConflict: a 405 or 409
+    answer, or GitLab's 406.
 
 func IsNoToken(err error) bool
     IsNoToken returns true if the error wraps ErrNoToken, and false otherwise.
 
 func IsNotFound(err error) bool
-    IsNotFound returns true if the error wraps ErrNotFound or is an HTTPError
-    with status 404, and false otherwise.
+    IsNotFound reports whether err is, or wraps, ErrNotFound: a 404 answer.
 
 func IsRateLimited(err error) bool
-    IsRateLimited returns true if the error wraps ErrRateLimited or is an
-    HTTPError with status 429 or a 403 rate limit (forbiddenByRateLimit),
-    and false otherwise.
+    IsRateLimited reports whether err is, or wraps, ErrRateLimited: a request
+    the forge rate limited.
 
 func LimitResponseBody(r io.Reader) io.Reader
     LimitResponseBody wraps an io.Reader in an io.LimitReader bounded to
@@ -92,18 +83,12 @@ func ReadResponse(resp *http.Response) ([]byte, error)
 func ReadResponseBody(r io.Reader) ([]byte, error)
     ReadResponseBody reads from r bounded to MaxResponseBodyBytes (8 MB).
 
-func RegisterAdapter(forge ForgeType, factory func(Options) (Client, error))
+func RegisterAdapter(forge ForgeType, factory func(Config) (Client, error))
     RegisterAdapter registers a client factory function for a specific
     ForgeType. This allows provider packages (such as issuex_github or
-    issuex_gitlab) to register their implementations.
-
-func SetGitHubSleep(c Client, fn func(time.Duration))
-    SetGitHubSleep sets the rate-limit sleep function on a GitHub Client. It is
-    intended for deterministic testing of rate-limit backoff without delays.
-
-func SetGitLabSleep(c Client, fn func(time.Duration))
-    SetGitLabSleep sets the rate-limit sleep function on a GitLab Client. It is
-    intended for deterministic testing of rate-limit backoff without delays.
+    issuex_gitlab) to register their implementations. The factory receives the
+    resolved Config: its forge decided and every empty setting filled with its
+    default.
 
 
 TYPES
@@ -164,20 +149,17 @@ type Client interface {
     Client is the forge-neutral client interface declaring unified repository,
     issue, and pull request operations across Git forges like GitHub and GitLab.
 
-func New(userAgent string) (Client, error)
-    New creates a Client with default options and the specified user agent.
-
-func NewGitHub(o Options) (Client, error)
-    NewGitHub constructs a GitHub client adapter directly from Options.
-
-func NewGitLab(o Options) (Client, error)
-    NewGitLab constructs a GitLab client adapter directly from Options.
+func New(cfg Config) (Client, error)
+    New builds the client cfg describes, from cfg alone: it reads no environment
+    variable and starts no subprocess, and an empty setting is its default,
+    never a value found elsewhere. An API URL that is not an absolute https
+    or http URL with a host, or that carries userinfo, a query or a fragment,
+    is ErrInvalidConfig; a forge with no adapter is ErrUnsupportedForge;
+    a Config that names no forge and whose API URL and remote URL do not tell
+    one is ErrAmbiguousForge. A refused Config sends nothing.
 
 func NewNoOp() Client
     NewNoOp creates a new NoOpClient satisfying the Client interface.
-
-func NewWithOptions(o Options) (Client, error)
-    NewWithOptions instantiates a Client based on the provided Options.
 
 type Comment struct {
 	ID        int64     `json:"id,omitempty"`
@@ -196,6 +178,42 @@ type CommentList struct {
 }
     CommentList contains comments returned from an issue.
 
+type Config struct {
+	// Forge names the forge, github or gitlab. Empty means the forge is told
+	// from APIURL, then from the host of RemoteURL.
+	Forge ForgeType
+	// APIURL is the forge's API address: an absolute https or http URL with
+	// a host and no userinfo, query or fragment. Empty means the forge's
+	// default API URL for the host of Repo, else of RemoteURL.
+	APIURL string
+	// Token is the credential sent with every request. Empty means none.
+	Token string
+	// UserAgent is the User-Agent of every request; empty means agent-fox.
+	UserAgent string
+	// Transport sends every request; nil means http.DefaultTransport.
+	Transport http.RoundTripper
+	// Now is the clock a rate limit's reset instant is read against; nil
+	// means time.Now.
+	Now func() time.Time
+	// Wait waits d, returning the context's error if the context ends first;
+	// nil means a timer that ends with the context.
+	Wait func(ctx context.Context, d time.Duration) error
+	// Timeout is the one deadline of a request's whole answer, connecting,
+	// reading the body, a rate-limit wait and its retry included; zero means
+	// 30 seconds.
+	Timeout time.Duration
+	// MaxResponseBytes is the body limit of one answer; zero means 8 MiB.
+	MaxResponseBytes int64
+	// Repo is the repository a call that names none works on.
+	Repo Repo
+	// RemoteURL is the repository's git remote, whose host tells the forge
+	// and the default API URL when nothing else does.
+	RemoteURL string
+}
+    Config is everything a client is built from. Nothing is read from the
+    process environment: an empty field means its default, never a value found
+    elsewhere.
+
 type CreateIssueRequest struct {
 	Title     string   `json:"title"`
 	Body      string   `json:"body,omitempty"`
@@ -213,6 +231,107 @@ type CreatePullRequestRequest struct {
 }
     CreatePullRequestRequest specifies parameters for creating a pull request.
 
+type Env struct {
+	// Has unexported fields.
+}
+    Env is the forge configuration of the process environment: the five
+    variables a command line configures its forges with, read once by ReadEnv.
+    It is the one part of issuex that reads the environment or runs git;
+    a Config it returns is explicit, and New reads nothing else.
+
+func ReadEnv() Env
+    ReadEnv reads GITHUB_API_URL, GITHUB_TOKEN, GH_TOKEN, GITLAB_API_URL and
+    GITLAB_TOKEN, once.
+
+func (e Env) Config(req EnvRequest) (Config, error)
+    Config is the Config of the client req describes. The forge is, in order:
+
+      - the host of req.RemoteURL, else of req.Repo, when GITHUB_API_URL or
+        GITLAB_API_URL names it, else by its own name (github or gitlab in it);
+        a forge req names must be that host's;
+      - for a repository without a host, the forge req names, else the
+        environment's when it configures one forge only (GITHUB_API_URL,
+        GITHUB_TOKEN or GH_TOKEN for GitHub; GITLAB_API_URL or GITLAB_TOKEN for
+        GitLab), else the host of the origin remote of req.Dir, read with git -C
+        <dir> remote get-url origin.
+
+    The API URL is the forge's variable when it names the host, else the host's
+    own API URL. The token is the environment's (GITHUB_TOKEN before GH_TOKEN)
+    only for the host it is configured for: the host the variable names,
+    or the public forge while the variable is unset; any other host gets no
+    token. When nothing decides the forge, Config returns the zero Config and
+    ErrAmbiguousForge, naming the host where there is one.
+
+func (e Env) DetectRepo(dir string) (Repo, bool)
+    DetectRepo runs git -C <dir> remote get-url origin and parses the origin
+    remote with Env.ParseRemote. A directory that is not a git working tree,
+    has no origin, or an origin on no forge, and a git that cannot be run,
+    are (Repo{}, false). An empty dir is the process's working directory.
+
+func (e Env) ParseIssueURL(s string) (IssueRef, bool)
+    ParseIssueURL is ParseIssueURL that also accepts a self-hosted host
+    GITHUB_API_URL or GITLAB_API_URL names; a host GITHUB_API_URL names takes
+    GitHub's shape (owner/name, no merge requests).
+
+func (e Env) ParseRemote(remote string) (Repo, bool)
+    ParseRemote is ParseRemote that also accepts a self-hosted host
+    GITHUB_API_URL or GITLAB_API_URL names.
+
+type EnvRequest struct {
+	// Repo is the repository the client works on. Its host, when it has
+	// one, decides the forge.
+	Repo Repo
+	// Forge names the forge, github or gitlab. It decides for a repository
+	// without a host; with a host it must be the host's forge.
+	Forge ForgeType
+	// RemoteURL is the repository's git remote; its host decides the forge
+	// before Repo's.
+	RemoteURL string
+	// Dir is the working tree whose origin remote decides the forge when
+	// nothing else does. Empty means the process's working directory.
+	Dir string
+	// UserAgent is the User-Agent of the client's requests.
+	UserAgent string
+}
+    EnvRequest is what Env.Config configures a client for.
+
+type Error struct {
+	// Kind is the way the request failed.
+	Kind Kind
+	// Method and Path are the request's.
+	Method string
+	Path   string
+	// Status is the answer's status; zero when there was no answer.
+	Status int
+	// Header is the answer's headers; nil when there was no answer.
+	Header http.Header
+	// Body is the answer's body, cut at the body limit.
+	Body []byte
+	// RetryAfter is the wait the forge stated; zero when it stated none.
+	RetryAfter time.Duration
+
+	// Has unexported fields.
+}
+    Error is a failed request: the way it failed, the request, and what the
+    forge answered, where it answered. Every request that fails, other than by
+    the caller's context ending, fails with an *Error.
+
+    Its message names the request, the status and the cause, never the body,
+    a redirect's Location or the client's token.
+
+func (e *Error) Error() string
+    Error names the request, the kind of failure, the answer's status, if any,
+    and the cause.
+
+func (e *Error) Is(target error) bool
+    Is reports the sentinel an answer stands for: ErrNotFound for a 404,
+    ErrConflict for a 405, a 409 or a conflict status of the forge's own,
+    and ErrRateLimited for a rate limit. A failure without such an answer is
+    none of them.
+
+func (e *Error) Unwrap() error
+    Unwrap returns the cause of the failure.
+
 type ForgeClient = Client
     ForgeClient is an alias for Client.
 
@@ -227,34 +346,6 @@ const (
 	// ForgeTypeGitLab represents the GitLab platform.
 	ForgeTypeGitLab ForgeType = "gitlab"
 )
-func DetectForge(o Options) (ForgeType, error)
-    DetectForge resolves the ForgeType from explicit configuration, environment
-    variables, or the local git origin remote.
-
-type HTTPError struct {
-	Method             string
-	Path               string
-	Status             int
-	Message            string
-	RetryAfterHeader   string
-	RateLimitReset     string
-	RateLimitRemaining string
-}
-    HTTPError represents an HTTP error response returned by a forge API.
-
-func HTTPErrorFromResponse(resp *http.Response) *HTTPError
-    HTTPErrorFromResponse constructs an HTTPError from an http.Response.
-
-func (e *HTTPError) Error() string
-    Error formats the HTTPError as "<Method> <Path>: <Status> <Message>".
-
-func (e *HTTPError) RetryAfter() (time.Duration, bool)
-    RetryAfter calculates the backoff duration when status is 429 or status is
-    403 with RateLimitRemaining "0". It inspects numeric seconds in Retry-After
-    header or epoch timestamp in X-RateLimit-Reset header, adds a 1-second
-    buffer, and returns the duration with true. If not rate limited or headers
-    are missing, it returns (0, false).
-
 type Issue struct {
 	Number    int        `json:"number"`
 	Title     string     `json:"title"`
@@ -295,9 +386,11 @@ type IssueRef struct {
     IssueRef identifies an issue or pull request in a repository by number.
 
 func ParseIssueURL(s string) (IssueRef, bool)
-    ParseIssueURL parses GitHub web issue/PR URLs and GitLab web issue/MR URLs
-    into an IssueRef. Returns (IssueRef{}, false) if the input is malformed,
-    non-numeric, or a non-issue path.
+    ParseIssueURL parses GitHub web issue/PR URLs and GitLab web issue/MR
+    URLs into an IssueRef, on a host whose name holds github or gitlab;
+    Env.ParseIssueURL also accepts a host an API URL variable names. Returns
+    (IssueRef{}, false) if the input is malformed, non-numeric, or a non-issue
+    path.
 
 func (r IssueRef) String() string
     String returns "owner/repo#number".
@@ -312,6 +405,19 @@ type IssueThread struct {
 	CommentsErr error     `json:"comments_err,omitempty"`
 }
     IssueThread represents an issue and its comments.
+
+type Kind string
+    Kind is the way a request failed.
+
+const (
+	KindStatus      Kind = "status"
+	KindRateLimited Kind = "rate_limited"
+	KindTimeout     Kind = "timeout"
+	KindUnreachable Kind = "unreachable"
+	KindRedirect    Kind = "redirect"
+	KindUnreadable  Kind = "unreadable"
+)
+    The kinds of a failed request.
 
 type Label struct {
 	Name        string `json:"name"`
@@ -426,22 +532,6 @@ func (c *NoOpClient) UpdateIssue(ctx context.Context, ref IssueRef, req UpdateIs
     UpdateIssue performs no remote operation and returns a zero-value Issue and
     nil.
 
-type Options struct {
-	BaseURL    string
-	Token      string
-	HTTPClient *http.Client
-	UserAgent  string
-	NoOp       bool
-	Repo       Repo
-	RemoteURL  string
-	// Dir is the working tree whose origin remote decides the forge when
-	// nothing else does. Empty means the process's working directory.
-	Dir string
-
-	// Has unexported fields.
-}
-    Options configures client creation for Git forge operations.
-
 type PRState struct {
 	Number  int    `json:"number"`
 	State   string `json:"state"`
@@ -478,14 +568,10 @@ type Repo struct {
     Repo names a Git repository across GitHub or GitLab. For GitLab, Owner may
     contain nested group segments (e.g. "group/subgroup").
 
-func DetectRepo(dir string) (Repo, bool)
-    DetectRepo executes "git -C <dir> remote get-url origin" and parses the
-    output with ParseRemote. If the directory is not a git repository or origin
-    remote is not configured, it returns (Repo{}, false) without error.
-
 func ParseRemote(remote string) (Repo, bool)
     ParseRemote parses git remote URLs across HTTPS, SSH, and SCP-style syntax
-    matching a supported forge host into a Repo. It supports multi-segment
+    into a Repo, on a host whose name holds github or gitlab; Env.ParseRemote
+    also accepts a host an API URL variable names. It supports multi-segment
     owner paths (e.g. for GitLab) and strips the .git suffix. Returns (Repo{},
     false) for invalid remote URLs, missing hosts, or unsupported formats.
 

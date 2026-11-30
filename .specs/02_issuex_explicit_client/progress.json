@@ -3,27 +3,603 @@
   "spec_id": "02",
   "spec_name": "issuex_explicit_client",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-11-30T19:15:33Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_SendsEveryRequestToTheAPIURLWithTheToken",
+              "failed": {
+                "at": "2026-11-30T18:37:30Z",
+                "tree": "feefa2d6fe46a5bd95520d7295a9bab9d8b7d185"
+              },
+              "passed": {
+                "at": "2026-11-30T18:41:27Z",
+                "tree": "3ea5f21a6ffc94ca2bb5b9f531f2d38e5f6f58f6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_ReadsNoEnvironment",
+              "failed": {
+                "at": "2026-11-30T18:37:30Z",
+                "tree": "feefa2d6fe46a5bd95520d7295a9bab9d8b7d185"
+              },
+              "passed": {
+                "at": "2026-11-30T18:41:27Z",
+                "tree": "3ea5f21a6ffc94ca2bb5b9f531f2d38e5f6f58f6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_FillsEmptySettingsWithDefaults",
+              "failed": {
+                "at": "2026-11-30T18:37:30Z",
+                "tree": "feefa2d6fe46a5bd95520d7295a9bab9d8b7d185"
+              },
+              "passed": {
+                "at": "2026-11-30T18:41:27Z",
+                "tree": "3ea5f21a6ffc94ca2bb5b9f531f2d38e5f6f58f6"
+              }
+            },
+            {
+              "test": "./issuex:TestNew_DefaultBodyLimitIs8MiB",
+              "failed": {
+                "at": "2026-11-30T18:37:30Z",
+                "tree": "feefa2d6fe46a5bd95520d7295a9bab9d8b7d185"
+              },
+              "passed": {
+                "at": "2026-11-30T18:41:27Z",
+                "tree": "3ea5f21a6ffc94ca2bb5b9f531f2d38e5f6f58f6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_TellsTheForgeFromTheAPIURLThenTheRemoteURL",
+              "failed": {
+                "at": "2026-11-30T18:37:30Z",
+                "tree": "feefa2d6fe46a5bd95520d7295a9bab9d8b7d185"
+              },
+              "passed": {
+                "at": "2026-11-30T18:41:27Z",
+                "tree": "3ea5f21a6ffc94ca2bb5b9f531f2d38e5f6f58f6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_RefusesAForgeWithoutAnAdapter",
+              "failed": {
+                "at": "2026-11-30T18:37:30Z",
+                "tree": "feefa2d6fe46a5bd95520d7295a9bab9d8b7d185"
+              },
+              "passed": {
+                "at": "2026-11-30T18:41:27Z",
+                "tree": "3ea5f21a6ffc94ca2bb5b9f531f2d38e5f6f58f6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.6",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_ValidatesTheAPIURL",
+              "failed": {
+                "at": "2026-11-30T18:37:30Z",
+                "tree": "feefa2d6fe46a5bd95520d7295a9bab9d8b7d185"
+              },
+              "passed": {
+                "at": "2026-11-30T18:41:27Z",
+                "tree": "3ea5f21a6ffc94ca2bb5b9f531f2d38e5f6f58f6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.7",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_RefusesWhenNoForgeCanBeTold",
+              "failed": {
+                "at": "2026-11-30T18:37:30Z",
+                "tree": "feefa2d6fe46a5bd95520d7295a9bab9d8b7d185"
+              },
+              "passed": {
+                "at": "2026-11-30T18:41:27Z",
+                "tree": "3ea5f21a6ffc94ca2bb5b9f531f2d38e5f6f58f6"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./issuex:TestError_CarriesTheForgesAnswer",
+              "failed": {
+                "at": "2026-11-30T18:48:09Z",
+                "tree": "d3918d3755a3d778823028d28f054566e1ece55c"
+              },
+              "passed": {
+                "at": "2026-11-30T18:52:56Z",
+                "tree": "559d800032e7c0985424a519187a310013ca6c0f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./issuex:TestUnreadableAnswer_FailsWithoutAResult",
+              "failed": {
+                "at": "2026-11-30T18:48:09Z",
+                "tree": "d3918d3755a3d778823028d28f054566e1ece55c"
+              },
+              "passed": {
+                "at": "2026-11-30T18:52:56Z",
+                "tree": "559d800032e7c0985424a519187a310013ca6c0f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./issuex:TestUnreachableForge_FailsAsUnreachable",
+              "failed": {
+                "at": "2026-11-30T18:48:09Z",
+                "tree": "d3918d3755a3d778823028d28f054566e1ece55c"
+              },
+              "passed": {
+                "at": "2026-11-30T18:52:56Z",
+                "tree": "559d800032e7c0985424a519187a310013ca6c0f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "tests": [
+            {
+              "test": "./issuex:TestRateLimitAnswersAreToldFromOtherRefusals",
+              "failed": {
+                "at": "2026-11-30T18:48:09Z",
+                "tree": "d3918d3755a3d778823028d28f054566e1ece55c"
+              },
+              "passed": {
+                "at": "2026-11-30T18:52:56Z",
+                "tree": "559d800032e7c0985424a519187a310013ca6c0f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "tests": [
+            {
+              "test": "./issuex:TestClassifiers_AgreeWithTheSentinels",
+              "failed": {
+                "at": "2026-11-30T18:48:09Z",
+                "tree": "d3918d3755a3d778823028d28f054566e1ece55c"
+              },
+              "passed": {
+                "at": "2026-11-30T18:52:56Z",
+                "tree": "559d800032e7c0985424a519187a310013ca6c0f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.6",
+          "tests": [
+            {
+              "test": "./issuex:TestError_KeepsTheTokenOutOfItsMessage",
+              "failed": {
+                "at": "2026-11-30T18:48:09Z",
+                "tree": "d3918d3755a3d778823028d28f054566e1ece55c"
+              },
+              "passed": {
+                "at": "2026-11-30T18:52:56Z",
+                "tree": "559d800032e7c0985424a519187a310013ca6c0f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "no_red": "The criterion keeps today's categories: before this task cmd/issue classify already maps every row (401/403 auth, 404/422 input, 409 conflict, 5xx/429/redirect/closed forge api, --timeout end aborted with fix_hint --timeout) through *issuex.HTTPError and its default branch; the task moves classify onto *issuex.Error without changing a category, so the extended table cannot fail first.",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestErrorCategories",
+              "passed": {
+                "at": "2026-11-30T18:52:56Z",
+                "tree": "559d800032e7c0985424a519187a310013ca6c0f"
+              }
+            },
+            {
+              "test": "./cmd/issue:TestRateLimitIsRetryable",
+              "passed": {
+                "at": "2026-11-30T18:52:56Z",
+                "tree": "559d800032e7c0985424a519187a310013ca6c0f"
+              }
+            },
+            {
+              "test": "./cmd/issue:TestTheEndOfTimeoutAbortsTheCall",
+              "passed": {
+                "at": "2026-11-30T18:52:56Z",
+                "tree": "559d800032e7c0985424a519187a310013ca6c0f"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "no_red": "Already delivered by task 1 (d48061f): New(Config) sends every request through Config.Transport with the configured user agent, each forge's own headers, and the credential header only when a token is configured; the extended test (both forges, with and without a token, GetRepository and ReadPullRequest through a recording transport) passes on 7b35b38 before any change.",
+          "tests": [
+            {
+              "test": "./issuex:TestAdaptersShareOneTransportContract",
+              "passed": {
+                "at": "2026-11-30T19:03:00Z",
+                "tree": "a38242c1f7c2683fd8f376f6b58657a0d20d3f05"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./issuex:TestRedirect_SameOriginIsFollowed",
+              "failed": {
+                "at": "2026-11-30T18:59:49Z",
+                "tree": "61e529630223bc8e6f4764f8e893b46081ad532c"
+              },
+              "passed": {
+                "at": "2026-11-30T19:03:00Z",
+                "tree": "a38242c1f7c2683fd8f376f6b58657a0d20d3f05"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "tests": [
+            {
+              "test": "./issuex:TestRedirect_ElsewhereIsRefusedUnrequested",
+              "failed": {
+                "at": "2026-11-30T18:59:49Z",
+                "tree": "61e529630223bc8e6f4764f8e893b46081ad532c"
+              },
+              "passed": {
+                "at": "2026-11-30T19:03:00Z",
+                "tree": "a38242c1f7c2683fd8f376f6b58657a0d20d3f05"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "tests": [
+            {
+              "test": "./issuex:TestRequest_FailsAtTheDeadline",
+              "failed": {
+                "at": "2026-11-30T18:59:49Z",
+                "tree": "61e529630223bc8e6f4764f8e893b46081ad532c"
+              },
+              "passed": {
+                "at": "2026-11-30T19:03:00Z",
+                "tree": "a38242c1f7c2683fd8f376f6b58657a0d20d3f05"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.5",
+          "tests": [
+            {
+              "test": "./issuex:TestRateLimit_WaitsTheStatedWaitAndSendsOnceMore",
+              "failed": {
+                "at": "2026-11-30T18:59:49Z",
+                "tree": "61e529630223bc8e6f4764f8e893b46081ad532c"
+              },
+              "passed": {
+                "at": "2026-11-30T19:03:00Z",
+                "tree": "a38242c1f7c2683fd8f376f6b58657a0d20d3f05"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.6",
+          "tests": [
+            {
+              "test": "./issuex:TestRateLimit_FailsWithoutWaitingWhenNoWaitFits",
+              "failed": {
+                "at": "2026-11-30T18:59:49Z",
+                "tree": "61e529630223bc8e6f4764f8e893b46081ad532c"
+              },
+              "passed": {
+                "at": "2026-11-30T19:03:00Z",
+                "tree": "a38242c1f7c2683fd8f376f6b58657a0d20d3f05"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.7",
+          "no_red": "TestTheRateLimitWaitEndsWithTheCallersContext: already delivered by task 1 (d48061f): the default Config.Wait is a timer that ends with the caller's context and the loop returns the context's error, not an *Error, after one request; it passes on 7b35b38. TestSharedRequestContextCancellation failed first on 7b35b38 (a call whose context was cancelled before it sent one request) and that failing run was recorded before this entry was extended.",
+          "tests": [
+            {
+              "test": "./issuex:TestSharedRequestContextCancellation",
+              "failed": {
+                "at": "2026-11-30T18:59:49Z",
+                "tree": "61e529630223bc8e6f4764f8e893b46081ad532c"
+              },
+              "passed": {
+                "at": "2026-11-30T19:03:00Z",
+                "tree": "a38242c1f7c2683fd8f376f6b58657a0d20d3f05"
+              }
+            },
+            {
+              "test": "./issuex:TestTheRateLimitWaitEndsWithTheCallersContext",
+              "passed": {
+                "at": "2026-11-30T19:03:00Z",
+                "tree": "a38242c1f7c2683fd8f376f6b58657a0d20d3f05"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./issuex:TestReadEnv_ConfiguresTheForgeTheEnvironmentNames",
+              "failed": {
+                "at": "2026-11-30T19:10:30Z",
+                "tree": "5b6ceff04fc46679c12da8b99f20552963007752"
+              },
+              "passed": {
+                "at": "2026-11-30T19:13:36Z",
+                "tree": "58cad814dbc44bac0ca33accba7defbfe0443cc4"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./issuex:TestTheTokenGoesOnlyToTheHostItIsConfiguredFor",
+              "failed": {
+                "at": "2026-11-30T19:10:30Z",
+                "tree": "5b6ceff04fc46679c12da8b99f20552963007752"
+              },
+              "passed": {
+                "at": "2026-11-30T19:13:36Z",
+                "tree": "58cad814dbc44bac0ca33accba7defbfe0443cc4"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./issuex:TestReadEnv_DecidesTheForgeOfARepositoryWithoutAHost",
+              "failed": {
+                "at": "2026-11-30T19:10:30Z",
+                "tree": "5b6ceff04fc46679c12da8b99f20552963007752"
+              },
+              "passed": {
+                "at": "2026-11-30T19:13:36Z",
+                "tree": "58cad814dbc44bac0ca33accba7defbfe0443cc4"
+              }
+            },
+            {
+              "test": "./issuex:TestEnvDetectRepo",
+              "failed": {
+                "at": "2026-11-30T19:10:30Z",
+                "tree": "5b6ceff04fc46679c12da8b99f20552963007752"
+              },
+              "passed": {
+                "at": "2026-11-30T19:13:36Z",
+                "tree": "58cad814dbc44bac0ca33accba7defbfe0443cc4"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./issuex:TestReadEnv_RefusesWhenNothingDecidesTheForge",
+              "failed": {
+                "at": "2026-11-30T19:10:30Z",
+                "tree": "5b6ceff04fc46679c12da8b99f20552963007752"
+              },
+              "passed": {
+                "at": "2026-11-30T19:13:36Z",
+                "tree": "58cad814dbc44bac0ca33accba7defbfe0443cc4"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.5",
+          "tests": [
+            {
+              "test": "./issuex:TestParseRemote",
+              "failed": {
+                "at": "2026-11-30T19:10:30Z",
+                "tree": "5b6ceff04fc46679c12da8b99f20552963007752"
+              },
+              "passed": {
+                "at": "2026-11-30T19:13:36Z",
+                "tree": "58cad814dbc44bac0ca33accba7defbfe0443cc4"
+              }
+            },
+            {
+              "test": "./issuex:TestParseIssueURL",
+              "failed": {
+                "at": "2026-11-30T19:10:30Z",
+                "tree": "5b6ceff04fc46679c12da8b99f20552963007752"
+              },
+              "passed": {
+                "at": "2026-11-30T19:13:36Z",
+                "tree": "58cad814dbc44bac0ca33accba7defbfe0443cc4"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.1",
+          "no_red": "The criterion is that the command's existing tests pass with their expected envelopes and requests unchanged: they pass before the task on the Options path (DetectRepo, DetectForge, NewWithOptions, NewGitHub, NewGitLab) and the task moves connect and parseRef onto ReadEnv, Env.Config, Env.DetectRepo, Env.ParseIssueURL, Env.ParseRemote and New without changing one expectation, so they cannot fail first.",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestReadIssue",
+              "passed": {
+                "at": "2026-11-30T19:13:36Z",
+                "tree": "58cad814dbc44bac0ca33accba7defbfe0443cc4"
+              }
+            },
+            {
+              "test": "./cmd/issue:TestWriteWithoutTokenIsAuth",
+              "passed": {
+                "at": "2026-11-30T19:13:36Z",
+                "tree": "58cad814dbc44bac0ca33accba7defbfe0443cc4"
+              }
+            },
+            {
+              "test": "./cmd/issue:TestShortRefUsesOrigin",
+              "passed": {
+                "at": "2026-11-30T19:13:36Z",
+                "tree": "58cad814dbc44bac0ca33accba7defbfe0443cc4"
+              }
+            },
+            {
+              "test": "./cmd/issue:TestNoOriginIsAUsageError",
+              "passed": {
+                "at": "2026-11-30T19:13:36Z",
+                "tree": "58cad814dbc44bac0ca33accba7defbfe0443cc4"
+              }
+            },
+            {
+              "test": "./cmd/issue:TestForgeFlagMustAgreeWithTheHost",
+              "passed": {
+                "at": "2026-11-30T19:13:36Z",
+                "tree": "58cad814dbc44bac0ca33accba7defbfe0443cc4"
+              }
+            },
+            {
+              "test": "./cmd/issue:TestForgeFlagDecidesWhenBothAreConfigured",
+              "passed": {
+                "at": "2026-11-30T19:13:36Z",
+                "tree": "58cad814dbc44bac0ca33accba7defbfe0443cc4"
+              }
+            },
+            {
+              "test": "./cmd/issue:TestGitLabReadMergeRequest",
+              "passed": {
+                "at": "2026-11-30T19:13:36Z",
+                "tree": "58cad814dbc44bac0ca33accba7defbfe0443cc4"
+              }
+            },
+            {
+              "test": "./cmd/issue:TestParseRef",
+              "passed": {
+                "at": "2026-11-30T19:13:36Z",
+                "tree": "58cad814dbc44bac0ca33accba7defbfe0443cc4"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "The integration task's smoke test runs the path the implement tasks built (New, the GitHub adapter, the shared request loop, net/http against httptest); it is written after them and passes on first run.",
+          "tests": [
+            {
+              "test": "./issuex:TestSmoke_AServerReadsARepositoryWithNoCredential",
+              "passed": {
+                "at": "2026-11-30T19:15:32Z",
+                "tree": "ce612001dababb8132cc032b5d0c281f85006ca9"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "TestReadIssue is extended with the environment's token and the Authorization the fake forge saw; task 4 already moved the command onto ReadEnv and New, so the path passes on first run.",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestReadIssue",
+              "passed": {
+                "at": "2026-11-30T19:15:32Z",
+                "tree": "ce612001dababb8132cc032b5d0c281f85006ca9"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-3",
+          "no_red": "PATH-3 is a one-off run by hand (make api-golden, make doc, make check); TestExportedAPI is its committed component. Run by hand: with main's issuex.golden restored TestExportedAPI failed naming make api-golden; make api-golden, make doc and make check then exited 0 with only issuex.golden and issuex.txt changed from main.",
+          "tests": [
+            {
+              "test": ".:TestExportedAPI",
+              "passed": {
+                "at": "2026-11-30T19:15:32Z",
+                "tree": "ce612001dababb8132cc032b5d0c281f85006ca9"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

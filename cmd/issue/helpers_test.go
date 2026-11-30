@@ -21,6 +21,9 @@ type request struct {
 	Path   string // escaped, without the query
 	Query  string
 	Body   map[string]any
+	// Auth is the request's Authorization header, the credential GitHub
+	// takes.
+	Auth string
 }
 
 func (r request) String() string { return r.Method + " " + r.Path }
@@ -45,7 +48,7 @@ func newFakeForge(t *testing.T) *fakeForge {
 	f := &fakeForge{routes: map[string]func(request) reply{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		req := request{Method: r.Method, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery}
+		req := request{Method: r.Method, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery, Auth: r.Header.Get("Authorization")}
 		if len(b) > 0 {
 			_ = json.Unmarshal(b, &req.Body)
 		}

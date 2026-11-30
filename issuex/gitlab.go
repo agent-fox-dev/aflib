@@ -5,12 +5,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -24,44 +22,33 @@ type gitlabClient struct {
 	userAgent  string
 	httpClient *http.Client
 	repo       Repo
-	sleep      func(time.Duration)
+	// timeout is the deadline of one request.
+	timeout time.Duration
+	// maxBody is the body limit of one answer.
+	maxBody int64
+	now     func() time.Time
+	wait    func(context.Context, time.Duration) error
 }
 
-// NewGitLab constructs a GitLab client adapter directly from Options.
-func NewGitLab(o Options) (Client, error) {
-	baseURL := strings.TrimRight(strings.TrimSpace(o.BaseURL), "/")
-	if baseURL == "" {
-		baseURL = strings.TrimRight(strings.TrimSpace(cmp.Or(os.Getenv("GITLAB_API_URL"), gitlabPublicAPI)), "/")
-	}
+// newGitLabClient is the GitLab adapter of a resolved Config, which it takes
+// as it is: nothing is read from the environment here. An API URL that lacks
+// /api/v4 gets it, whatever its source.
+func newGitLabClient(cfg Config) (Client, error) {
+	baseURL := strings.TrimRight(cfg.APIURL, "/")
 	if !strings.HasSuffix(baseURL, "/api/v4") {
 		baseURL += "/api/v4"
 	}
-
-	token := strings.TrimSpace(o.Token)
-	if token == "" && !o.withholdEnvToken {
-		token = envToken(ForgeTypeGitLab)
-	}
-
-	// A supplied client is used as is: its timeout, or the lack of one, is
-	// the caller's choice. The default is for a caller that supplies none.
-	//
-	// The default client does not carry PRIVATE-TOKEN across a redirect to
-	// another host: it is a header of GitLab's own, which Go does not strip
-	// there the way it strips Authorization. A supplied client's redirect
-	// policy is the caller's.
-	hc := o.HTTPClient
-	if hc == nil {
-		hc = &http.Client{Timeout: 30 * time.Second, CheckRedirect: dropTokenAcrossHosts}
-	}
-
-	ua := cmp.Or(strings.TrimSpace(o.UserAgent), defaultUserAgent)
-
+	hc, timeout := cfg.connection()
 	return &gitlabClient{
 		baseURL:    baseURL,
-		token:      token,
-		userAgent:  ua,
+		token:      cfg.Token,
+		userAgent:  cfg.UserAgent,
 		httpClient: hc,
-		repo:       o.Repo,
+		repo:       cfg.Repo,
+		timeout:    timeout,
+		maxBody:    cfg.MaxResponseBytes,
+		now:        cfg.Now,
+		wait:       cfg.Wait,
 	}, nil
 }
 
@@ -74,21 +61,6 @@ func (c *gitlabClient) Close() error {
 		c.httpClient.CloseIdleConnections()
 	}
 	return nil
-}
-
-// SetSleep sets the rate-limit backoff sleep function on the client.
-// If fn is nil, the default wait is used, which ends when the run is cancelled.
-func (c *gitlabClient) SetSleep(fn func(time.Duration)) {
-	// nil restores the default: a wait that ends when the run is cancelled.
-	c.sleep = fn
-}
-
-// SetGitLabSleep sets the rate-limit sleep function on a GitLab Client.
-// It is intended for deterministic testing of rate-limit backoff without delays.
-func SetGitLabSleep(c Client, fn func(time.Duration)) {
-	if gc, ok := c.(*gitlabClient); ok {
-		gc.SetSleep(fn)
-	}
 }
 
 func (c *gitlabClient) do(ctx context.Context, method, path string, reqBody, respTarget any) error {
@@ -109,8 +81,12 @@ func (c *gitlabClient) forge() forgeHTTP {
 	return forgeHTTP{
 		baseURL:       c.baseURL,
 		client:        c.httpClient,
-		sleep:         c.sleep,
+		wait:          c.wait,
+		now:           c.now,
+		timeout:       c.timeout,
+		maxBody:       c.maxBody,
 		authenticated: c.Authenticated(),
+		token:         c.token,
 		header: func(req *http.Request) {
 			req.Header.Set("Accept", "application/json")
 			req.Header.Set("User-Agent", c.userAgent)
@@ -118,32 +94,25 @@ func (c *gitlabClient) forge() forgeHTTP {
 				req.Header.Set("PRIVATE-TOKEN", c.token)
 			}
 		},
-		newError:  newGitLabHTTPError,
-		conflicts: []int{http.StatusNotAcceptable},
+		readAnswer: readGitLabAnswer,
+		conflicts:  []int{http.StatusNotAcceptable},
 	}
 }
 
-func newGitLabHTTPError(method, path string, resp *http.Response, body []byte) *HTTPError {
-	msg := parseGitLabErrorMessage(body, http.StatusText(resp.StatusCode))
-	rateLimitReset := getHeader(resp.Header, "RateLimit-Reset")
-	if rateLimitReset == "" {
-		rateLimitReset = getHeader(resp.Header, "X-RateLimit-Reset")
-	}
-	rateLimitRemaining := getHeader(resp.Header, "RateLimit-Remaining")
-	if rateLimitRemaining == "" {
-		rateLimitRemaining = getHeader(resp.Header, "X-RateLimit-Remaining")
-	}
-	return &HTTPError{
-		Method:             method,
-		Path:               path,
-		Status:             resp.StatusCode,
-		Message:            msg,
-		RetryAfterHeader:   getHeader(resp.Header, "Retry-After"),
-		RateLimitReset:     rateLimitReset,
-		RateLimitRemaining: rateLimitRemaining,
+// readGitLabAnswer reads GitLab's error payload and its rate-limit headers,
+// RateLimit-* before the X-RateLimit-* some versions send.
+func readGitLabAnswer(resp *http.Response, body []byte) forgeAnswer {
+	return forgeAnswer{
+		message:    parseGitLabErrorMessage(body, http.StatusText(resp.StatusCode)),
+		retryAfter: getHeader(resp.Header, "Retry-After"),
+		reset:      cmp.Or(getHeader(resp.Header, "RateLimit-Reset"), getHeader(resp.Header, "X-RateLimit-Reset")),
+		remaining:  cmp.Or(getHeader(resp.Header, "RateLimit-Remaining"), getHeader(resp.Header, "X-RateLimit-Remaining")),
 	}
 }
 
+// parseGitLabErrorMessage is the message of GitLab's error payload (a
+// string, a validation object, or error and error_description), else
+// defaultMsg: never the body itself, which stays out of an error's message.
 func parseGitLabErrorMessage(body []byte, defaultMsg string) string {
 	if len(bytes.TrimSpace(body)) == 0 {
 		return defaultMsg
@@ -151,9 +120,6 @@ func parseGitLabErrorMessage(body []byte, defaultMsg string) string {
 
 	var raw map[string]any
 	if err := json.Unmarshal(body, &raw); err != nil {
-		if s := strings.TrimSpace(string(body)); s != "" {
-			return s
-		}
 		return defaultMsg
 	}
 
@@ -208,13 +174,8 @@ func parseGitLabErrorMessage(body []byte, defaultMsg string) string {
 		}
 	}
 
-	if defaultMsg != "" {
-		return defaultMsg
-	}
-	return strings.TrimSpace(string(body))
+	return defaultMsg
 }
-
-// Client interface method stubs (implemented in subsequent tasks)
 
 // projectPath formats a Repo into a URL-encoded project path with slashes replaced by %2F.
 func projectPath(repo Repo) string {
@@ -284,17 +245,4 @@ func (c *gitlabClient) GetRepository(ctx context.Context, repo Repo) (Repository
 		AllowSquashMerge: project.SquashOption != "never",
 		AllowRebaseMerge: project.MergeMethod == "rebase_merge" || project.MergeMethod == "ff",
 	}, nil
-}
-
-// dropTokenAcrossHosts is the default GitLab client's redirect policy: Go's
-// own, plus PRIVATE-TOKEN removed when the redirect leaves the host the
-// request was sent to.
-func dropTokenAcrossHosts(req *http.Request, via []*http.Request) error {
-	if len(via) >= 10 {
-		return errors.New("stopped after 10 redirects")
-	}
-	if len(via) > 0 && req.URL.Host != via[0].URL.Host {
-		req.Header.Del("PRIVATE-TOKEN")
-	}
-	return nil
 }

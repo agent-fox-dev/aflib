@@ -266,7 +266,7 @@ func (c *gitlabClient) AddComment(ctx context.Context, ref IssueRef, body string
 
 // noteURL builds {issue web URL}#note_{id} for a note. GitLab's Notes API
 // returns no web_url, so this is the URL a real instance gets. The web host is
-// the API base URL without its /api/v4 suffix, which NewGitLab guarantees.
+// the API base URL without its /api/v4 suffix, which the GitLab adapter guarantees.
 func (c *gitlabClient) noteURL(ref IssueRef, id int) string {
 	webURL := strings.TrimSuffix(c.baseURL, "/api/v4")
 	return fmt.Sprintf("%s/%s/-/%s/%d#note_%d", webURL, ref.Repo.String(), threadKind(ref), ref.Number, id)

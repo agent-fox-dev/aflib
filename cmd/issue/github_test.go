@@ -1,17 +1,21 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agent-fox-dev/aflib/envelope"
+	"github.com/agent-fox-dev/aflib/issuex"
 )
 
 func TestReadIssue(t *testing.T) {
 	f := newFakeForge(t)
-	githubEnv(t, f, "")
+	githubEnv(t, f, "tok")
 	f.on("GET", "/repos/o/r/issues/42", 200, ghIssue(42, "open", "Crash on start", false))
 	f.on("GET", "/repos/o/r/issues/42/comments", 200, []any{})
 
@@ -34,6 +38,12 @@ func TestReadIssue(t *testing.T) {
 	}
 	if want := `issue: o/r#42 open: "Crash on start" (0 comments)`; o.env.Summary != want {
 		t.Errorf("summary %q, want %q", o.env.Summary, want)
+	}
+	if res.Issue != nil && res.Issue.Number != 42 {
+		t.Errorf("issue number %d, want 42", res.Issue.Number)
+	}
+	if got := f.find(t, "GET", "/repos/o/r/issues/42").Auth; got != "Bearer tok" {
+		t.Errorf("the forge saw Authorization %q, want the environment's token", got)
 	}
 }
 
@@ -386,25 +396,74 @@ func TestCreateLabelAndPR(t *testing.T) {
 }
 
 func TestErrorCategories(t *testing.T) {
-	for _, tc := range []struct {
-		status    int
-		headers   string
-		category  string
-		retryable bool
-	}{
-		{http.StatusNotFound, "", envelope.CategoryInput, false},
-		{http.StatusUnauthorized, "", envelope.CategoryAuth, false},
-		{http.StatusUnprocessableEntity, "", envelope.CategoryInput, false},
-		{http.StatusBadGateway, "", envelope.CategoryAPI, true},
-	} {
-		f := newFakeForge(t)
-		githubEnv(t, f, "tok")
-		f.on("GET", "/repos/o/r/issues/1", tc.status, map[string]any{"message": "nope"})
-		o := runIssue(t, "", "o/r#1")
-		e := o.env.Error
-		if o.code != 1 || e.Stage != "read" || e.Category != tc.category || e.Retryable != tc.retryable {
-			t.Errorf("status %d: exit %d, error %+v", tc.status, o.code, e)
+	answer := func(status int, header http.Header) func(*testing.T, *fakeForge) {
+		return func(t *testing.T, f *fakeForge) {
+			f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for k, v := range header {
+					w.Header()[k] = v
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"message": "nope"}`))
+			})
 		}
+	}
+	for _, tc := range []struct {
+		name     string
+		setup    func(*testing.T, *fakeForge)
+		category string
+	}{
+		{"401", answer(http.StatusUnauthorized, nil), envelope.CategoryAuth},
+		{"403", answer(http.StatusForbidden, nil), envelope.CategoryAuth},
+		{"404", answer(http.StatusNotFound, nil), envelope.CategoryInput},
+		{"409", answer(http.StatusConflict, nil), envelope.CategoryConflict},
+		{"422", answer(http.StatusUnprocessableEntity, nil), envelope.CategoryInput},
+		{"500", answer(http.StatusInternalServerError, nil), envelope.CategoryAPI},
+		{"502", answer(http.StatusBadGateway, nil), envelope.CategoryAPI},
+		{"429 with no wait", answer(http.StatusTooManyRequests, nil), envelope.CategoryAPI},
+		{"a redirect to another host", func(t *testing.T, f *fakeForge) {
+			// The other host only ever redirects, so following it never ends
+			// in an answer either.
+			other := httptest.NewServer(nil)
+			t.Cleanup(other.Close)
+			other.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, other.URL+r.URL.Path, http.StatusFound)
+			})
+			f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, other.URL+r.URL.Path, http.StatusFound)
+			})
+		}, envelope.CategoryAPI},
+		{"a forge closed before the call", func(t *testing.T, f *fakeForge) { f.srv.Close() }, envelope.CategoryAPI},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeForge(t)
+			githubEnv(t, f, "tok")
+			tc.setup(t, f)
+			o := runIssue(t, "", "o/r#42")
+			e := o.env.Error
+			if o.code != 1 || e.Stage != "read" || e.Category != tc.category || e.Retryable != envelope.RetryableFor(tc.category) {
+				t.Errorf("exit %d, error %+v; want category %s", o.code, e, tc.category)
+			}
+		})
+	}
+}
+
+// A request that failed without an answer to judge it by (its own deadline
+// passed, the forge was unreachable, its answer could not be read, or it
+// redirected elsewhere) is the forge's failure, api, never aborted: only the
+// end of --timeout aborts the call. A request's deadline is issuex's 30
+// seconds, too long to reach through the command, so classify is asked
+// directly.
+func TestRequestFailuresWithoutAnAnswerAreAPI(t *testing.T) {
+	for _, kind := range []issuex.Kind{issuex.KindTimeout, issuex.KindUnreachable, issuex.KindUnreadable, issuex.KindRedirect} {
+		t.Run(string(kind), func(t *testing.T) {
+			c := &call{opts: &options{}, forge: issuex.ForgeTypeGitHub}
+			err := fmt.Errorf("reading o/r#42: %w", &issuex.Error{Kind: kind, Method: "GET", Path: "/repos/o/r/issues/42"})
+			info := c.classify("read", "reading o/r#42", err)
+			if info.Category != envelope.CategoryAPI || info.FixHint != nil {
+				t.Errorf("%s: category %q, fix hint %+v; want api and no hint", kind, info.Category, info.FixHint)
+			}
+		})
 	}
 }
 
@@ -417,6 +476,24 @@ func TestRateLimitIsRetryable(t *testing.T) {
 	})
 	o := runIssue(t, "", "o/r#1")
 	if e := o.env.Error; o.code != 1 || e.Category != envelope.CategoryAPI || !e.Retryable {
+		t.Errorf("exit %d: %s", o.code, o.stdout)
+	}
+}
+
+// Only the end of --timeout aborts the call; a forge that stalls past it is
+// not reported as the forge's failure.
+func TestTheEndOfTimeoutAbortsTheCall(t *testing.T) {
+	f := newFakeForge(t)
+	githubEnv(t, f, "tok")
+	f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	})
+	o := runIssue(t, "", "o/r#42", "--timeout", "50ms")
+	e := o.env.Error
+	if o.code != 1 || e.Category != envelope.CategoryAborted || e.FixHint == nil || e.FixHint.Flag != "--timeout" {
 		t.Errorf("exit %d: %s", o.code, o.stdout)
 	}
 }

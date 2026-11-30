@@ -14,21 +14,13 @@ import (
 	"time"
 )
 
-func newTestGitLabClient(o Options) *gitlabClient {
-	c, _ := NewGitLab(o)
-	if gc, ok := c.(*gitlabClient); ok {
-		return gc
-	}
-	return nil
-}
-
 // TestGitLab_Client_Lifecycle_TS_03_1 verifies TS-03-1:
 // GitLab client adapter implements Client interface, handles authentication state, and closes idle transport connections.
 // Verifies: 03-REQ-1.1, 03-REQ-1.5
 func TestGitLab_Client_Lifecycle_TS_03_1(t *testing.T) {
 	var _ Client = (*gitlabClient)(nil)
 
-	c := newTestGitLabClient(Options{Token: "glpat_secret"})
+	c := newTestGitLabClient(Config{Token: "glpat_secret"})
 	if c == nil {
 		t.Fatalf("expected non-nil client")
 	}
@@ -39,7 +31,7 @@ func TestGitLab_Client_Lifecycle_TS_03_1(t *testing.T) {
 		t.Errorf("expected Close() == nil, got %v", err)
 	}
 
-	unauth := newTestGitLabClient(Options{})
+	unauth := newTestGitLabClient(Config{})
 	if unauth == nil {
 		t.Fatalf("expected non-nil client")
 	}
@@ -49,11 +41,14 @@ func TestGitLab_Client_Lifecycle_TS_03_1(t *testing.T) {
 }
 
 // TestGitLab_Constructor_TS_03_2 verifies TS-03-2:
-// NewGitLab constructor resolves base URL, token, HTTP client, and user agent from options and environment variables.
+// New builds the GitLab adapter with the API URL, token and user agent of the
+// Config, /api/v4 appended where the API URL lacks it, and their defaults
+// where it names none.
 // Verifies: 03-REQ-1.2
 func TestGitLab_Constructor_TS_03_2(t *testing.T) {
-	c1, err1 := NewGitLab(Options{
-		BaseURL:   "https://gitlab.example.com/subpath/",
+	c1, err1 := New(Config{
+		Forge:     ForgeTypeGitLab,
+		APIURL:    "https://gitlab.example.com/subpath/",
 		Token:     "tok1",
 		UserAgent: "custom-ua",
 	})
@@ -74,9 +69,7 @@ func TestGitLab_Constructor_TS_03_2(t *testing.T) {
 		t.Errorf("userAgent = %q, want %q", gc1.userAgent, "custom-ua")
 	}
 
-	t.Setenv("GITLAB_API_URL", "https://gl.corp/api/v4/")
-	t.Setenv("GITLAB_TOKEN", "tok2")
-	c2, err2 := NewGitLab(Options{})
+	c2, err2 := New(Config{Forge: ForgeTypeGitLab, APIURL: "https://gl.corp/api/v4/"})
 	if err2 != nil {
 		t.Fatalf("unexpected error: %v", err2)
 	}
@@ -87,22 +80,22 @@ func TestGitLab_Constructor_TS_03_2(t *testing.T) {
 	if gc2.baseURL != "https://gl.corp/api/v4" {
 		t.Errorf("baseURL = %q, want %q", gc2.baseURL, "https://gl.corp/api/v4")
 	}
-	if gc2.token != "tok2" {
-		t.Errorf("token = %q, want %q", gc2.token, "tok2")
+	if gc2.token != "" {
+		t.Errorf("token = %q, want none", gc2.token)
 	}
 	if gc2.userAgent != "agent-fox" {
 		t.Errorf("userAgent = %q, want agent-fox", gc2.userAgent)
 	}
-	if gc2.httpClient == nil || gc2.httpClient.Timeout != 30*time.Second {
-		t.Errorf("expected 30s timeout on default httpClient")
+	if gc2.timeout != 30*time.Second {
+		t.Errorf("expected a 30s request deadline, got %v", gc2.timeout)
 	}
 }
 
 // TestGitLab_Factory_Wiring_TS_03_3 verifies TS-03-3:
-// NewWithOptions factory constructs and returns GitLab client when forge type resolves to GitLab.
+// New constructs and returns the GitLab client when the remote URL names GitLab.
 // Verifies: 03-REQ-1.3
 func TestGitLab_Factory_Wiring_TS_03_3(t *testing.T) {
-	client, err := NewWithOptions(Options{
+	client, err := New(Config{
 		Repo:      Repo{Owner: "group/subgroup", Name: "project"},
 		RemoteURL: "https://gitlab.com/group/subgroup/project.git",
 		Token:     "glpat-token",
@@ -154,7 +147,7 @@ func TestGitLab_Headers_Property_TS_03_5(t *testing.T) {
 		}
 		token := tokenBuilder.String()
 
-		c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: token})
+		c := newTestGitLabClient(Config{APIURL: srv.URL, Token: token})
 		_ = c.do(context.Background(), method, path, body, nil)
 
 		mu.Lock()
@@ -186,39 +179,17 @@ func TestGitLab_Headers_Property_TS_03_5(t *testing.T) {
 	}
 }
 
-// TestGitLab_Transport_LimitReader_TS_03_25 verifies TS-03-25:
-// Transport limits response body reading to 8 MB via io.LimitReader.
-// Verifies: 03-REQ-7.1
-func TestGitLab_Transport_LimitReader_TS_03_25(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		chunk := make([]byte, 1024*1024)
-		for i := 0; i < 9; i++ {
-			_, _ = w.Write(chunk)
-		}
-	}))
-	defer srv.Close()
-
-	c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "tok"})
-	_, body, err := c.forge().do(context.Background(), "GET", "/test", nil, nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(body) != 8*1024*1024 {
-		t.Errorf("len(body) = %d, want %d", len(body), 8*1024*1024)
-	}
-}
-
 // TestGitLab_Transport_RateLimit_TS_03_26 verifies TS-03-26:
-// Rate-limit backoff sleeps via injectable function and retries once, failing with ErrRateLimited if duration exceeds 120s or retry fails.
+// Rate-limit backoff waits through the configured wait and retries once, failing with ErrRateLimited if the wait exceeds the deadline or the retry fails.
 // Verifies: 03-REQ-7.2, 03-REQ-7.3, 03-REQ-7.6
 func TestGitLab_Transport_RateLimit_TS_03_26(t *testing.T) {
 	var mu sync.Mutex
 	var sleepDurations []time.Duration
-	mockSleep := func(d time.Duration) {
+	mockWait := func(_ context.Context, d time.Duration) error {
 		mu.Lock()
 		sleepDurations = append(sleepDurations, d)
 		mu.Unlock()
+		return nil
 	}
 
 	calls := 0
@@ -252,10 +223,10 @@ func TestGitLab_Transport_RateLimit_TS_03_26(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "tok"})
-	c.sleep = mockSleep
+	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+	c.wait = mockWait
 
-	// Case 1: Retry-After <= 120s retries once and succeeds
+	// Case 1: a Retry-After that fits the 30s deadline retries once and succeeds
 	mu.Lock()
 	calls = 0
 	sleepDurations = nil
@@ -265,13 +236,13 @@ func TestGitLab_Transport_RateLimit_TS_03_26(t *testing.T) {
 	if err1 != nil {
 		t.Fatalf("expected err1 == nil, got %v", err1)
 	}
-	// Exactly the Retry-After plus the one second HTTPError.RetryAfter adds
+	// Exactly the Retry-After plus the one second the stated wait adds
 	// (docs/errata/03_retry_after_buffer.md).
 	if len(sleepDurations) != 1 || sleepDurations[0] != 11*time.Second {
 		t.Errorf("expected exactly one sleep of 11s (Retry-After 10 + 1), got %v", sleepDurations)
 	}
 
-	// Case 2: Retry-After > 120s aborts immediately with ErrRateLimited
+	// Case 2: a Retry-After beyond the deadline aborts immediately with ErrRateLimited
 	err2 := c.do(context.Background(), "GET", "/retry-excessive", nil, nil)
 	if !IsRateLimited(err2) {
 		t.Errorf("expected IsRateLimited(err2) == true, got %v", err2)
@@ -285,7 +256,7 @@ func TestGitLab_Transport_RateLimit_TS_03_26(t *testing.T) {
 }
 
 // TestGitLab_Transport_ErrorPayloads_TS_03_27 verifies TS-03-27:
-// Error response payloads format HTTPError message from string, validation object, or error description.
+// Error response payloads format the error message from string, validation object, or error description.
 // Verifies: 03-REQ-7.4
 func TestGitLab_Transport_ErrorPayloads_TS_03_27(t *testing.T) {
 	cleanWord := func(s, def string) string {
@@ -339,7 +310,7 @@ func TestGitLab_Transport_ErrorPayloads_TS_03_27(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "tok"})
+		c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
 		err := c.do(context.Background(), "GET", "/err", nil, nil)
 		return err != nil && strings.Contains(err.Error(), expectedMessage)
 	}
@@ -372,7 +343,7 @@ func TestGitLab_Transport_SentinelErrors_TS_03_28(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
 
 	err404 := c.do(context.Background(), "GET", "/404", nil, nil)
 	if !IsNotFound(err404) {
@@ -452,7 +423,7 @@ func TestGitLab_GetRepository_TS_03_7(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "glpat-tok"})
+	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "glpat-tok"})
 	repo, err := c.GetRepository(context.Background(), Repo{Owner: "group", Name: "project"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -478,10 +449,10 @@ func TestGitLab_GetRepository_TS_03_7(t *testing.T) {
 	}
 
 	// Test fallback to c.repo when called with empty Repo{}
-	cWithRepo := newTestGitLabClient(Options{
-		BaseURL: srv.URL,
-		Token:   "glpat-tok",
-		Repo:    Repo{Owner: "group", Name: "project"},
+	cWithRepo := newTestGitLabClient(Config{
+		APIURL: srv.URL,
+		Token:  "glpat-tok",
+		Repo:   Repo{Owner: "group", Name: "project"},
 	})
 	repo2, err2 := cWithRepo.GetRepository(context.Background(), Repo{})
 	if err2 != nil {
@@ -506,7 +477,7 @@ func TestGitLab_GetRepository_TS_03_7(t *testing.T) {
 	}))
 	defer srvPublic.Close()
 
-	cPub := newTestGitLabClient(Options{BaseURL: srvPublic.URL})
+	cPub := newTestGitLabClient(Config{APIURL: srvPublic.URL})
 	repoPub, errPub := cPub.GetRepository(context.Background(), Repo{Owner: "open", Name: "repo"})
 	if errPub != nil {
 		t.Fatalf("unexpected error: %v", errPub)
@@ -542,7 +513,7 @@ func TestGitLab_GetRepository_TS_03_7(t *testing.T) {
 	}))
 	defer srvAdmin.Close()
 
-	cAdmin := newTestGitLabClient(Options{BaseURL: srvAdmin.URL, Token: "glpat-tok"})
+	cAdmin := newTestGitLabClient(Config{APIURL: srvAdmin.URL, Token: "glpat-tok"})
 	repoAdmin, errAdmin := cAdmin.GetRepository(context.Background(), Repo{Owner: "corp", Name: "admin-proj"})
 	if errAdmin != nil {
 		t.Fatalf("unexpected error: %v", errAdmin)
@@ -565,7 +536,7 @@ func TestGitLab_GetRepository_NotFound_TS_03_8(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	unauth := newTestGitLabClient(Options{BaseURL: srv.URL})
+	unauth := newTestGitLabClient(Config{APIURL: srv.URL})
 	_, err1 := unauth.GetRepository(context.Background(), Repo{Owner: "org", Name: "secret"})
 	if !IsNotFound(err1) {
 		t.Errorf("expected IsNotFound(err1) == true, got %v", err1)
@@ -574,7 +545,7 @@ func TestGitLab_GetRepository_NotFound_TS_03_8(t *testing.T) {
 		t.Errorf("expected guidance mentioning GITLAB_TOKEN, got %q", err1.Error())
 	}
 
-	auth := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "glpat-tok"})
+	auth := newTestGitLabClient(Config{APIURL: srv.URL, Token: "glpat-tok"})
 	_, err2 := auth.GetRepository(context.Background(), Repo{Owner: "org", Name: "missing"})
 	if !IsNotFound(err2) {
 		t.Errorf("expected IsNotFound(err2) == true, got %v", err2)

@@ -23,9 +23,12 @@ issue 42 --close --body "Fixed in #43" --dry-run
 make install                                 # into $GOBIN, stamped with git describe
 ```
 
-`issuex` and `jobqueue` were moved here unchanged: `issuex` from agent-fox, `jobqueue` from hub. The
-exported API of each is as it was, so a consumer switches by changing an import
-path. [`docs/architecture.md`](docs/architecture.md) says where each came from.
+`issuex` and `jobqueue` were moved here unchanged: `issuex` from agent-fox, `jobqueue` from hub.
+`jobqueue`'s exported API is as it was. `issuex` has since been made embeddable in
+a server: a client is built with `issuex.New(issuex.Config{…})` from explicit
+configuration, and `issuex.ReadEnv` reads the environment for a command line
+([ADR 02](docs/adr/02-build-the-forge-client-from-explicit-configuration.md)).
+[`docs/architecture.md`](docs/architecture.md) says where each came from.
 
 ## Use it
 

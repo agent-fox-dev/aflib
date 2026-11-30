@@ -1,6 +1,9 @@
 package issuex
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 // Client is the forge-neutral client interface declaring unified repository,
 // issue, and pull request operations across Git forges like GitHub and GitLab.
@@ -39,7 +42,32 @@ type Client interface {
 // ForgeClient is an alias for Client.
 type ForgeClient = Client
 
-// New creates a Client with default options and the specified user agent.
-func New(userAgent string) (Client, error) {
-	return NewWithOptions(Options{UserAgent: userAgent})
+// New builds the client cfg describes, from cfg alone: it reads no
+// environment variable and starts no subprocess, and an empty setting is its
+// default, never a value found elsewhere. An API URL that is not an absolute
+// https or http URL with a host, or that carries userinfo, a query or a
+// fragment, is ErrInvalidConfig; a forge with no adapter is
+// ErrUnsupportedForge; a Config that names no forge and whose API URL and
+// remote URL do not tell one is ErrAmbiguousForge. A refused Config sends
+// nothing.
+func New(cfg Config) (Client, error) {
+	cfg.APIURL = strings.TrimSpace(cfg.APIURL)
+	if cfg.APIURL != "" {
+		apiURL, err := checkAPIURL(cfg.APIURL)
+		if err != nil {
+			return nil, err
+		}
+		cfg.APIURL = apiURL
+	}
+	ft, err := tellForge(cfg)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Forge = ft
+	factory, err := adapterFor(ft)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Token = strings.TrimSpace(cfg.Token)
+	return factory(cfg.withDefaults())
 }

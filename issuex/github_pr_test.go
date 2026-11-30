@@ -51,7 +51,7 @@ func TestGitHub_PR_Create_Read_TS_02_16(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 	pr, err := c.CreatePullRequest(context.Background(), Repo{Owner: "o", Name: "r"}, CreatePullRequestRequest{
 		Title: "PR 88",
 		Head:  "feature",
@@ -96,9 +96,7 @@ func TestGitHub_PR_Read_UnauthenticatedNotFound_TS_02_17(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	t.Setenv("GITHUB_TOKEN", "")
-	t.Setenv("GH_TOKEN", "")
-	unauth := newTestGitHubClient(Options{BaseURL: srv.URL})
+	unauth := newTestGitHubClient(Config{APIURL: srv.URL})
 	_, err := unauth.ReadPullRequest(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 99})
 	if !IsNotFound(err) {
 		t.Fatalf("expected IsNotFound(err) == true, got %v", err)
@@ -140,7 +138,7 @@ func TestGitHub_PR_Files_State_Close_TS_02_18(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 5}
 
 	files, errFiles := c.ReadChangedFiles(context.Background(), ref)
@@ -215,7 +213,7 @@ func TestGitHub_PR_CI_Reviews_Comment_TS_02_19(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 7}
 
 	checks, errChecks := c.GetCIChecks(context.Background(), ref)
@@ -288,7 +286,7 @@ func TestGitHub_PR_Merge_TS_02_20(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 10}
 
 	// Explicit squash
@@ -327,9 +325,7 @@ func TestGitHub_PR_Merge_TS_02_20(t *testing.T) {
 // TestGitHub_PR_Unauthenticated verifies 02-REQ-5.7 and 02-REQ-6.7:
 // Mutating PR operations reject unauthenticated calls immediately with ErrNoToken.
 func TestGitHub_PR_Unauthenticated(t *testing.T) {
-	t.Setenv("GITHUB_TOKEN", "")
-	t.Setenv("GH_TOKEN", "")
-	unauth := newTestGitHubClient(Options{})
+	unauth := newTestGitHubClient(Config{})
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 1}
 
 	_, err := unauth.CreatePullRequest(context.Background(), Repo{Owner: "o", Name: "r"}, CreatePullRequestRequest{

@@ -46,7 +46,7 @@ func TestGitLab_MR_CreatePullRequest_TS_03_18(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
 	pr, err := c.CreatePullRequest(context.Background(), Repo{Owner: "org", Name: "repo"}, CreatePullRequestRequest{
 		Title: "new feature",
 		Body:  "body",
@@ -67,7 +67,7 @@ func TestGitLab_MR_CreatePullRequest_TS_03_18(t *testing.T) {
 		t.Errorf("expected Merged false, got true")
 	}
 
-	cUnauth := newTestGitLabClient(Options{BaseURL: srv.URL})
+	cUnauth := newTestGitLabClient(Config{APIURL: srv.URL})
 	ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 10}
 	_, errCreate := cUnauth.CreatePullRequest(context.Background(), ref.Repo, CreatePullRequestRequest{})
 	if !IsNoToken(errCreate) {
@@ -106,7 +106,7 @@ func TestGitLab_MR_ReadPullRequest_TS_03_19(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
 	pr, err := c.ReadPullRequest(context.Background(), IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 15})
 	if err != nil {
 		t.Fatalf("ReadPullRequest failed: %v", err)
@@ -130,7 +130,7 @@ func TestGitLab_MR_ReadPullRequest_TS_03_19(t *testing.T) {
 		t.Errorf("expected HeadSHA 'def5678', got %q", pr.HeadSHA)
 	}
 
-	cUnauth := newTestGitLabClient(Options{BaseURL: srv.URL})
+	cUnauth := newTestGitLabClient(Config{APIURL: srv.URL})
 	_, errNotFound := cUnauth.ReadPullRequest(context.Background(), IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 99})
 	if !IsNotFound(errNotFound) {
 		t.Errorf("expected IsNotFound true, got %v", errNotFound)
@@ -173,7 +173,7 @@ func TestGitLab_MR_ReadChangedFiles_TS_03_20(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
 	files, err := c.ReadChangedFiles(context.Background(), IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 1})
 	if err != nil {
 		t.Fatalf("ReadChangedFiles failed: %v", err)
@@ -218,7 +218,7 @@ func TestGitLab_MR_GetPRState_ClosePullRequest_TS_03_21(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
 	ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 20}
 	state, errState := c.GetPRState(context.Background(), ref)
 	if errState != nil {
@@ -273,7 +273,7 @@ func TestGitLab_CI_GetCIChecks_TS_03_22(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
 	repo := Repo{Owner: "org", Name: "repo"}
 	checks, err1 := c.GetCIChecks(context.Background(), IssueRef{Repo: repo, Number: 1})
 	if err1 != nil {
@@ -336,7 +336,7 @@ func TestGitLab_Review_GetPRReviews_PostReviewComment_TS_03_23(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
 	ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 1}
 	reviews, err := c.GetPRReviews(context.Background(), ref)
 	if err != nil {
@@ -411,7 +411,7 @@ func TestGitLab_Merge_MergePullRequest_TS_03_24(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
 	ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 1}
 
 	res, err := c.MergePullRequest(context.Background(), ref, MergeOptions{
@@ -466,7 +466,7 @@ func TestGitLab_Merge_MergePullRequest_TS_03_24(t *testing.T) {
 		t.Errorf("expected IsConflict true for 406 not acceptable, got %v", err406)
 	}
 
-	cUnauth := newTestGitLabClient(Options{})
+	cUnauth := newTestGitLabClient(Config{})
 	_, errUnauth := cUnauth.MergePullRequest(context.Background(), ref, MergeOptions{})
 	if !IsNoToken(errUnauth) {
 		t.Errorf("expected IsNoToken for unauth MergePullRequest, got %v", errUnauth)

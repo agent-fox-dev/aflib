@@ -14,11 +14,8 @@ var (
 	ErrRateLimited      = errors.New("rate limited")
 	ErrUnsupportedForge = errors.New("unsupported forge")
 	ErrAmbiguousForge   = errors.New("ambiguous forge")
+	ErrInvalidConfig    = errors.New("invalid configuration")
 )
-
-func HandleResponse(resp *http.Response, authenticated bool) error
-
-func HandleResponseStatus(statusCode int, authenticated bool) error
 
 func IsConflict(err error) bool
 
@@ -36,11 +33,7 @@ func ReadResponse(resp *http.Response) ([]byte, error)
 
 func ReadResponseBody(r io.Reader) ([]byte, error)
 
-func RegisterAdapter(forge ForgeType, factory func(Options) (Client, error))
-
-func SetGitHubSleep(c Client, fn func(time.Duration))
-
-func SetGitLabSleep(c Client, fn func(time.Duration))
+func RegisterAdapter(forge ForgeType, factory func(Config) (Client, error))
 
 type BodyLimiter interface {
 	MaxBodyLength() int
@@ -86,15 +79,9 @@ type Client interface {
 	ClosePullRequest(ctx context.Context, ref IssueRef) error
 }
 
-func New(userAgent string) (Client, error)
-
-func NewGitHub(o Options) (Client, error)
-
-func NewGitLab(o Options) (Client, error)
+func New(cfg Config) (Client, error)
 
 func NewNoOp() Client
-
-func NewWithOptions(o Options) (Client, error)
 
 type Comment struct {
 	ID        int64     `json:"id,omitempty"`
@@ -109,6 +96,20 @@ type Comment struct {
 type CommentList struct {
 	Comments  []Comment `json:"comments"`
 	Truncated bool      `json:"truncated"`
+}
+
+type Config struct {
+	Forge            ForgeType
+	APIURL           string
+	Token            string
+	UserAgent        string
+	Transport        http.RoundTripper
+	Now              func() time.Time
+	Wait             func(ctx context.Context, d time.Duration) error
+	Timeout          time.Duration
+	MaxResponseBytes int64
+	Repo             Repo
+	RemoteURL        string
 }
 
 type CreateIssueRequest struct {
@@ -126,6 +127,42 @@ type CreatePullRequestRequest struct {
 	Draft bool   `json:"draft,omitempty"`
 }
 
+type Env struct{}
+
+func ReadEnv() Env
+
+func (e Env) Config(req EnvRequest) (Config, error)
+
+func (e Env) DetectRepo(dir string) (Repo, bool)
+
+func (e Env) ParseIssueURL(s string) (IssueRef, bool)
+
+func (e Env) ParseRemote(remote string) (Repo, bool)
+
+type EnvRequest struct {
+	Repo      Repo
+	Forge     ForgeType
+	RemoteURL string
+	Dir       string
+	UserAgent string
+}
+
+type Error struct {
+	Kind       Kind
+	Method     string
+	Path       string
+	Status     int
+	Header     http.Header
+	Body       []byte
+	RetryAfter time.Duration
+}
+
+func (e *Error) Error() string
+
+func (e *Error) Is(target error) bool
+
+func (e *Error) Unwrap() error
+
 type ForgeClient = Client
 
 type ForgeType string
@@ -135,24 +172,6 @@ const (
 	ForgeTypeGitHub  ForgeType = "github"
 	ForgeTypeGitLab  ForgeType = "gitlab"
 )
-
-func DetectForge(o Options) (ForgeType, error)
-
-type HTTPError struct {
-	Method             string
-	Path               string
-	Status             int
-	Message            string
-	RetryAfterHeader   string
-	RateLimitReset     string
-	RateLimitRemaining string
-}
-
-func HTTPErrorFromResponse(resp *http.Response) *HTTPError
-
-func (e *HTTPError) Error() string
-
-func (e *HTTPError) RetryAfter() (time.Duration, bool)
 
 type Issue struct {
 	Number    int        `json:"number"`
@@ -201,6 +220,17 @@ type IssueThread struct {
 	Truncated   bool      `json:"truncated"`
 	CommentsErr error     `json:"comments_err,omitempty"`
 }
+
+type Kind string
+
+const (
+	KindStatus      Kind = "status"
+	KindRateLimited Kind = "rate_limited"
+	KindTimeout     Kind = "timeout"
+	KindUnreachable Kind = "unreachable"
+	KindRedirect    Kind = "redirect"
+	KindUnreadable  Kind = "unreadable"
+)
 
 type Label struct {
 	Name        string `json:"name"`
@@ -276,17 +306,6 @@ func (c *NoOpClient) RemoveLabel(ctx context.Context, ref IssueRef, label string
 
 func (c *NoOpClient) UpdateIssue(ctx context.Context, ref IssueRef, req UpdateIssueRequest) (Issue, error)
 
-type Options struct {
-	BaseURL    string
-	Token      string
-	HTTPClient *http.Client
-	UserAgent  string
-	NoOp       bool
-	Repo       Repo
-	RemoteURL  string
-	Dir        string
-}
-
 type PRState struct {
 	Number  int    `json:"number"`
 	State   string `json:"state"`
@@ -318,8 +337,6 @@ type Repo struct {
 	Name  string `json:"name"`
 	Host  string `json:"host,omitempty"`
 }
-
-func DetectRepo(dir string) (Repo, bool)
 
 func ParseRemote(remote string) (Repo, bool)
 

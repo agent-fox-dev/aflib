@@ -1,12 +1,10 @@
 package issuex
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -20,36 +18,28 @@ type githubClient struct {
 	userAgent  string
 	httpClient *http.Client
 	repo       Repo
-	sleep      func(time.Duration)
+	// timeout is the deadline of one request.
+	timeout time.Duration
+	// maxBody is the body limit of one answer.
+	maxBody int64
+	now     func() time.Time
+	wait    func(context.Context, time.Duration) error
 }
 
-// NewGitHub constructs a GitHub client adapter directly from Options.
-func NewGitHub(o Options) (Client, error) {
-	baseURL := strings.TrimRight(strings.TrimSpace(o.BaseURL), "/")
-	if baseURL == "" {
-		baseURL = strings.TrimRight(strings.TrimSpace(cmp.Or(os.Getenv("GITHUB_API_URL"), githubPublicAPI)), "/")
-	}
-
-	token := strings.TrimSpace(o.Token)
-	if token == "" && !o.withholdEnvToken {
-		token = envToken(ForgeTypeGitHub)
-	}
-
-	// A supplied client is used as is: its timeout, or the lack of one, is
-	// the caller's choice. The default is for a caller that supplies none.
-	hc := o.HTTPClient
-	if hc == nil {
-		hc = &http.Client{Timeout: 30 * time.Second}
-	}
-
-	ua := cmp.Or(strings.TrimSpace(o.UserAgent), defaultUserAgent)
-
+// newGitHubClient is the GitHub adapter of a resolved Config, which it takes
+// as it is: nothing is read from the environment here.
+func newGitHubClient(cfg Config) (Client, error) {
+	hc, timeout := cfg.connection()
 	return &githubClient{
-		baseURL:    baseURL,
-		token:      token,
-		userAgent:  ua,
+		baseURL:    strings.TrimRight(cfg.APIURL, "/"),
+		token:      cfg.Token,
+		userAgent:  cfg.UserAgent,
 		httpClient: hc,
-		repo:       o.Repo,
+		repo:       cfg.Repo,
+		timeout:    timeout,
+		maxBody:    cfg.MaxResponseBytes,
+		now:        cfg.Now,
+		wait:       cfg.Wait,
 	}, nil
 }
 
@@ -62,21 +52,6 @@ func (c *githubClient) Close() error {
 		c.httpClient.CloseIdleConnections()
 	}
 	return nil
-}
-
-// SetSleep sets the rate-limit backoff sleep function on the client.
-// If fn is nil, the default wait is used, which ends when the run is cancelled.
-func (c *githubClient) SetSleep(fn func(time.Duration)) {
-	// nil restores the default: a wait that ends when the run is cancelled.
-	c.sleep = fn
-}
-
-// SetGitHubSleep sets the rate-limit sleep function on a GitHub Client.
-// It is intended for deterministic testing of rate-limit backoff without delays.
-func SetGitHubSleep(c Client, fn func(time.Duration)) {
-	if gc, ok := c.(*githubClient); ok {
-		gc.SetSleep(fn)
-	}
 }
 
 func (c *githubClient) do(ctx context.Context, method, path string, reqBody, respTarget any) error {
@@ -96,8 +71,12 @@ func (c *githubClient) forge() forgeHTTP {
 	return forgeHTTP{
 		baseURL:       c.baseURL,
 		client:        c.httpClient,
-		sleep:         c.sleep,
+		wait:          c.wait,
+		now:           c.now,
+		timeout:       c.timeout,
+		maxBody:       c.maxBody,
 		authenticated: c.Authenticated(),
+		token:         c.token,
 		header: func(req *http.Request) {
 			req.Header.Set("Accept", "application/vnd.github+json")
 			req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
@@ -106,7 +85,7 @@ func (c *githubClient) forge() forgeHTTP {
 				req.Header.Set("Authorization", "Bearer "+c.token)
 			}
 		},
-		newError: newGitHubHTTPError,
+		readAnswer: readGitHubAnswer,
 	}
 }
 
@@ -130,18 +109,19 @@ func hasNextPage(resp *http.Response) bool {
 	return false
 }
 
-func newGitHubHTTPError(method, path string, resp *http.Response, body []byte) *HTTPError {
-	return &HTTPError{
-		Method:             method,
-		Path:               path,
-		Status:             resp.StatusCode,
-		Message:            parseErrorMessage(body, http.StatusText(resp.StatusCode)),
-		RetryAfterHeader:   getHeader(resp.Header, "Retry-After"),
-		RateLimitReset:     getHeader(resp.Header, "X-RateLimit-Reset"),
-		RateLimitRemaining: getHeader(resp.Header, "X-RateLimit-Remaining"),
+// readGitHubAnswer reads GitHub's error payload and its X-RateLimit headers.
+func readGitHubAnswer(resp *http.Response, body []byte) forgeAnswer {
+	return forgeAnswer{
+		message:    parseErrorMessage(body, http.StatusText(resp.StatusCode)),
+		retryAfter: getHeader(resp.Header, "Retry-After"),
+		reset:      getHeader(resp.Header, "X-RateLimit-Reset"),
+		remaining:  getHeader(resp.Header, "X-RateLimit-Remaining"),
 	}
 }
 
+// parseErrorMessage is the message of GitHub's error payload with its field
+// errors, else defaultMsg: never the body itself, which stays out of an
+// error's message.
 func parseErrorMessage(body []byte, defaultMsg string) string {
 	var payload struct {
 		Message string `json:"message"`
@@ -153,10 +133,7 @@ func parseErrorMessage(body []byte, defaultMsg string) string {
 		} `json:"errors"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil || strings.TrimSpace(payload.Message) == "" {
-		if defaultMsg != "" {
-			return defaultMsg
-		}
-		return strings.TrimSpace(string(body))
+		return defaultMsg
 	}
 
 	msg := strings.TrimSpace(payload.Message)

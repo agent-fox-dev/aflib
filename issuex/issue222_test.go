@@ -3,12 +3,13 @@ package issuex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -36,7 +37,7 @@ func TestAGitLabMergeRequestRefUsesTheMergeRequestEndpoints(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
 	ref := IssueRef{Repo: Repo{Host: "gitlab.com", Owner: "g", Name: "p"}, Number: 5, IsPullRequest: true}
 	ctx := context.Background()
 	if _, err := c.ReadIssue(ctx, ref); err != nil {
@@ -59,6 +60,8 @@ func TestAGitLabMergeRequestRefUsesTheMergeRequestEndpoints(t *testing.T) {
 }
 
 // Issue #222 (2): a credential goes only to the host its configuration names.
+// The environment step gives a host the variables do not name its own API URL
+// and no token, and a client built from that Config sends no credential.
 func TestTheTokenGoesOnlyToTheHostItIsConfiguredFor(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -69,10 +72,12 @@ func TestTheTokenGoesOnlyToTheHostItIsConfiguredFor(t *testing.T) {
 		wantToken string
 	}{
 		{"self-hosted GitLab, no API URL", map[string]string{"GITLAB_TOKEN": "gl"},
+			"gitlab.example.com", ForgeTypeGitLab, "https://gitlab.example.com/api/v4", ""},
+		{"self-hosted GitLab, the API URL naming another host", map[string]string{"GITLAB_TOKEN": "gl", "GITLAB_API_URL": "https://git.acme.com"},
 			"gitlab.acme.com", ForgeTypeGitLab, "https://gitlab.acme.com/api/v4", ""},
 		{"self-hosted GitHub, no API URL", map[string]string{"GITHUB_TOKEN": "gh"},
 			"github.acme.com", ForgeTypeGitHub, "https://github.acme.com/api/v3", ""},
-		{"github.com with a GHES API URL", map[string]string{"GITHUB_TOKEN": "gh", "GITHUB_API_URL": "https://ghe.acme.com/api/v3"},
+		{"github.com with a GHES API URL", map[string]string{"GITHUB_TOKEN": "gh", "GITHUB_API_URL": "https://ghe.example.com/api/v3"},
 			"github.com", ForgeTypeGitHub, "https://api.github.com", ""},
 		{"github.com with its own API URL", map[string]string{"GITHUB_TOKEN": "gh", "GITHUB_API_URL": "https://api.github.com"},
 			"github.com", ForgeTypeGitHub, "https://api.github.com", "gh"},
@@ -87,102 +92,161 @@ func TestTheTokenGoesOnlyToTheHostItIsConfiguredFor(t *testing.T) {
 			for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "GITHUB_API_URL", "GITLAB_TOKEN", "GITLAB_API_URL"} {
 				t.Setenv(k, tc.env[k])
 			}
-			ft, opts, err := detectForge(Options{Repo: Repo{Host: tc.host, Owner: "g", Name: "p"}})
+			repo := Repo{Host: tc.host, Owner: "g", Name: "p"}
+			cfg, err := ReadEnv().Config(EnvRequest{Repo: repo})
 			if err != nil {
-				t.Fatalf("detectForge: %v", err)
+				t.Fatalf("ReadEnv().Config: %v", err)
 			}
-			if ft != tc.wantType || opts.BaseURL != tc.wantBase {
-				t.Errorf("forge %q at %q, want %q at %q", ft, opts.BaseURL, tc.wantType, tc.wantBase)
+			if cfg.Forge != tc.wantType || cfg.APIURL != tc.wantBase || cfg.Token != tc.wantToken {
+				t.Errorf("forge %q at %q with token %q, want %q at %q with token %q",
+					cfg.Forge, cfg.APIURL, cfg.Token, tc.wantType, tc.wantBase, tc.wantToken)
 			}
-			c, err := NewWithOptions(Options{Repo: Repo{Host: tc.host, Owner: "g", Name: "p"}})
+
+			rec := &RecordingTransport{}
+			cfg.Transport = rec
+			c, err := New(cfg)
 			if err != nil {
-				t.Fatalf("NewWithOptions: %v", err)
+				t.Fatalf("New: %v", err)
 			}
 			if got := c.Authenticated(); got != (tc.wantToken != "") {
 				t.Errorf("Authenticated() = %v, want a token only when it belongs to this host (%q)", got, tc.wantToken)
+			}
+			if _, err := c.GetRepository(context.Background(), repo); err != nil {
+				t.Fatalf("GetRepository: %v", err)
+			}
+			req := rec.Last()
+			if req == nil {
+				t.Fatal("the transport received no request")
+			}
+			if !strings.HasPrefix(req.URL.String(), tc.wantBase+"/") {
+				t.Errorf("request URL %q, want one under %q", req.URL, tc.wantBase)
+			}
+			auth, private := req.Header.Get("Authorization"), req.Header.Get("PRIVATE-TOKEN")
+			if tc.wantToken == "" && (auth != "" || private != "") {
+				t.Errorf("the request carried Authorization %q, PRIVATE-TOKEN %q; want no credential", auth, private)
+			}
+			if tc.wantToken != "" && !strings.Contains(auth+private, tc.wantToken) {
+				t.Errorf("the request carried Authorization %q, PRIVATE-TOKEN %q; want the token %q", auth, private, tc.wantToken)
 			}
 		})
 	}
 }
 
-// Issue #222 (3): forge detection reads the origin of --dir, not of the
-// process's working directory, and a host named by an API URL is that forge.
-func TestDetectionReadsTheOriginOfTheGivenDirectory(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is not installed")
+// Issue #222 (smaller): a redirect is followed only on the origin it
+// answers, at most 10 times for one request; any other is refused before its
+// target is requested, so no credential reaches another host. Go strips only
+// its own auth headers across hosts, not GitLab's PRIVATE-TOKEN.
+func TestRedirect_ElsewhereIsRefusedUnrequested(t *testing.T) {
+	var targetCount atomic.Int32
+	count := func(w http.ResponseWriter, r *http.Request) {
+		targetCount.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"full_name": "o/r", "path_with_namespace": "o/r"}`))
 	}
-	dir := t.TempDir()
-	for _, argv := range [][]string{
-		{"git", "init", "-q", "-b", "main"},
-		{"git", "remote", "add", "origin", "https://gitlab.com/team/app.git"},
-	} {
-		cmd := exec.Command(argv[0], argv[1:]...)
-		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%v: %v %s", argv, err, out)
+	other := httptest.NewServer(http.HandlerFunc(count))
+	defer other.Close()
+	secure := httptest.NewTLSServer(http.HandlerFunc(count))
+	defer secure.Close()
+
+	for _, forge := range []ForgeType{ForgeTypeGitHub, ForgeTypeGitLab} {
+		for _, tc := range []struct {
+			name     string
+			location func(forge *httptest.Server, r *http.Request, n int32) string
+			requests int32
+		}{
+			{"to another port", func(_ *httptest.Server, r *http.Request, _ int32) string {
+				return other.URL + r.URL.Path
+			}, 1},
+			{"from http to https on the same host name", func(_ *httptest.Server, r *http.Request, _ int32) string {
+				return secure.URL + r.URL.Path
+			}, 1},
+			{"an 11th redirect on the same origin", func(_ *httptest.Server, _ *http.Request, n int32) string {
+				return fmt.Sprintf("/hop/%d", n)
+			}, 11},
+		} {
+			t.Run(string(forge)+": "+tc.name, func(t *testing.T) {
+				targetCount.Store(0)
+				var forgeCount atomic.Int32
+				var srv *httptest.Server
+				srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					n := forgeCount.Add(1)
+					http.Redirect(w, r, tc.location(srv, r, n), http.StatusFound)
+				}))
+				defer srv.Close()
+				c, err := New(Config{Forge: forge, APIURL: srv.URL, Token: "secret"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = c.GetRepository(context.Background(), Repo{Owner: "o", Name: "r"})
+				var e *Error
+				if !errors.As(err, &e) || e.Kind != KindRedirect {
+					t.Fatalf("err = %v, want an *Error of kind redirect", err)
+				}
+				if errors.Unwrap(e) == nil {
+					t.Errorf("a refused redirect carries no cause: %v", e)
+				}
+				if got := targetCount.Load(); got != 0 {
+					t.Errorf("the redirect's target received %d requests, want none", got)
+				}
+				if got := forgeCount.Load(); got != tc.requests {
+					t.Errorf("the forge received %d requests, want %d", got, tc.requests)
+				}
+			})
 		}
 	}
-	// Both forges configured: the origin decides. This test runs in a
-	// checkout whose own origin is on GitHub.
-	t.Setenv("GITHUB_TOKEN", "gh")
-	t.Setenv("GITLAB_TOKEN", "gl")
-	t.Setenv("GITHUB_API_URL", "")
-	t.Setenv("GITLAB_API_URL", "")
-	ft, _, err := detectForge(Options{Dir: dir})
-	if err != nil || ft != ForgeTypeGitLab {
-		t.Errorf("forge = %q (%v), want gitlab from %s's origin", ft, err, dir)
-	}
-
-	// A self-hosted host is matched against the configured API URLs before
-	// anything else, whatever the checkout's origin.
-	t.Setenv("GITLAB_API_URL", "https://git.example.com")
-	ft, opts, err := detectForge(Options{Dir: dir, Repo: Repo{Host: "git.example.com", Owner: "team", Name: "app"}})
-	if err != nil || ft != ForgeTypeGitLab || !strings.HasPrefix(opts.BaseURL, "https://git.example.com") {
-		t.Errorf("forge = %q at %q (%v), want gitlab at git.example.com", ft, opts.BaseURL, err)
-	}
 }
 
-// Issue #222 (smaller): GitLab's PRIVATE-TOKEN is not carried across a
-// redirect to another host; Go strips only its own auth headers.
-func TestTheGitLabTokenDoesNotFollowACrossHostRedirect(t *testing.T) {
-	var leaked string
-	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		leaked = r.Header.Get("PRIVATE-TOKEN")
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"iid": 1, "title": "t", "state": "opened"}`))
-	}))
-	defer other.Close()
-	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		target := strings.Replace(other.URL, "127.0.0.1", "localhost", 1) + r.URL.Path
-		http.Redirect(w, r, target, http.StatusFound)
-	}))
-	defer first.Close()
-
-	c, err := NewWithOptions(Options{BaseURL: first.URL + "/gitlab/api/v4", Token: "secret",
-		Repo: Repo{Host: "gitlab.com", Owner: "g", Name: "p"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = c.ReadPullRequest(context.Background(), IssueRef{Repo: Repo{Host: "gitlab.com", Owner: "g", Name: "p"}, Number: 1})
-	if leaked != "" {
-		t.Errorf("PRIVATE-TOKEN %q reached another host after a redirect", leaked)
-	}
-}
-
-// Issue #222 (smaller): GitHub's secondary rate limit — 403 while requests
-// remain, saying so in its message — is a rate limit, waited out once. A 403
-// with requests remaining and no such message is a refusal (TS-01-21).
-func TestASecondaryRateLimitIsARateLimit(t *testing.T) {
-	e := &HTTPError{Status: http.StatusForbidden, RetryAfterHeader: "3", RateLimitRemaining: "4999",
-		Message: "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}
-	if wait, ok := e.RetryAfter(); !ok || wait < 3*time.Second {
-		t.Errorf("RetryAfter = %v, %v", wait, ok)
-	}
-	if !IsRateLimited(e) {
-		t.Error("IsRateLimited = false for a secondary rate limit")
-	}
-	if _, ok := (&HTTPError{Status: http.StatusForbidden, RateLimitRemaining: "4999"}).RetryAfter(); ok {
-		t.Error("a plain 403 is treated as a rate limit")
+// Issue #222 (smaller): a 429, a 403 that reports no requests remaining, and
+// GitHub's secondary rate limit (a 403 while requests remain, saying so in its
+// message) are rate limits; any other 403 is a refusal. With no wait stated,
+// each fails after its one request.
+func TestRateLimitAnswersAreToldFromOtherRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		forge  ForgeType
+		status int
+		header http.Header
+		body   string
+		want   Kind
+	}{
+		{"429", ForgeTypeGitHub, 429, nil, `{"message":"slow down"}`, KindRateLimited},
+		{"403 with no requests remaining", ForgeTypeGitHub, 403,
+			http.Header{"X-Ratelimit-Remaining": {"0"}}, `{"message":"API rate limit exceeded"}`, KindRateLimited},
+		{"gitlab 403 with no requests remaining", ForgeTypeGitLab, 403,
+			http.Header{"Ratelimit-Remaining": {"0"}}, `{"message":"403 Forbidden"}`, KindRateLimited},
+		{"403 naming a secondary rate limit", ForgeTypeGitHub, 403,
+			http.Header{"X-Ratelimit-Remaining": {"12"}}, `{"message":"You have exceeded a secondary rate limit"}`, KindRateLimited},
+		{"403 refusing the request", ForgeTypeGitHub, 403,
+			http.Header{"X-Ratelimit-Remaining": {"12"}}, `{"message":"Resource not accessible by integration"}`, KindStatus},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var count atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				count.Add(1)
+				for k, v := range tc.header {
+					w.Header()[k] = v
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			c, err := New(Config{Forge: tc.forge, APIURL: srv.URL, Token: "tok"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.GetRepository(context.Background(), Repo{Owner: "o", Name: "r"})
+			var e *Error
+			if !errors.As(err, &e) || e.Kind != tc.want {
+				t.Fatalf("err = %v, want an *Error of kind %s", err, tc.want)
+			}
+			if e.Status != tc.status {
+				t.Errorf("Status = %d, want %d", e.Status, tc.status)
+			}
+			if got := count.Load(); got != 1 {
+				t.Errorf("the forge received %d requests, want 1", got)
+			}
+		})
 	}
 }
 
@@ -229,7 +293,7 @@ func TestPullRequestListsArePaginated(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(body)
 	}))
 	defer srv.Close()
-	c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 1, IsPullRequest: true}
 	ctx := context.Background()
 	if files, err := c.ReadChangedFiles(ctx, ref); err != nil || len(files) != 107 {
@@ -263,30 +327,49 @@ func TestPullRequestListsArePaginated(t *testing.T) {
 		}
 	}))
 	defer gl.Close()
-	g := newTestGitLabClient(Options{BaseURL: gl.URL, Token: "tok"})
+	g := newTestGitLabClient(Config{APIURL: gl.URL, Token: "tok"})
 	reviews, err := g.GetPRReviews(ctx, IssueRef{Repo: Repo{Owner: "g", Name: "p"}, Number: 2, IsPullRequest: true})
 	if err != nil || len(reviews) != 103 {
 		t.Errorf("GitLab GetPRReviews = %d (%v), want 103 notes", len(reviews), err)
 	}
 }
 
-// Issue #222 (smaller): the rate-limit wait ends when the run is cancelled.
-func TestTheRateLimitWaitHonoursCancellation(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Retry-After", "60")
-		w.WriteHeader(http.StatusTooManyRequests)
-	}))
-	defer srv.Close()
-	c, err := NewGitHub(Options{BaseURL: srv.URL, Token: "tok"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	_, _ = c.ReadIssue(ctx, IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 1})
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("the run waited %s past its cancellation", d)
+// Issue #222 (smaller): the rate-limit wait ends when the caller's context
+// is cancelled, and the cancellation is the answer: nothing more is sent.
+func TestTheRateLimitWaitEndsWithTheCallersContext(t *testing.T) {
+	for _, forge := range []ForgeType{ForgeTypeGitHub, ForgeTypeGitLab} {
+		t.Run(string(forge), func(t *testing.T) {
+			var count atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				count.Add(1)
+				w.Header().Set("Retry-After", "20")
+				w.WriteHeader(http.StatusTooManyRequests)
+			}))
+			defer srv.Close()
+			c, err := New(Config{Forge: forge, APIURL: srv.URL, Token: "tok"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			start := time.Now()
+			time.AfterFunc(50*time.Millisecond, cancel)
+			_, err = c.GetRepository(ctx, Repo{Owner: "o", Name: "r"})
+			elapsed := time.Since(start)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want the context's cancellation", err)
+			}
+			var e *Error
+			if errors.As(err, &e) {
+				t.Errorf("err = %v is an *Error; the caller's cancellation is not a failed request", err)
+			}
+			if elapsed >= 2*time.Second {
+				t.Errorf("the call returned %s after it started, want soon after the cancellation at 50ms", elapsed)
+			}
+			if got := count.Load(); got != 1 {
+				t.Errorf("the forge received %d requests, want 1", got)
+			}
+		})
 	}
 }
 

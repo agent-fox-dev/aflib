@@ -3,11 +3,9 @@ package issuex_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -23,18 +21,15 @@ import (
 // Given: a caller instantiating a client with NoOp enabled
 // When: the caller initializes NoOpClient and executes an issue creation workflow
 // Then:
-// - NewWithOptions returns an active NoOpClient
+// - NewNoOp returns an active NoOpClient
 // - Authenticated() returns false
 // - CreateIssue executes silently returning a zero Issue and nil error
 func TestSmoke_NoOpClientSilentIssueCreation_TS_01_30(t *testing.T) {
-	// Step 1: caller invokes NewWithOptions with Options{NoOp: true}
-	// Step 2: client factory instantiates and returns a NoOpClient instance
-	client, err := issuex.NewWithOptions(issuex.Options{NoOp: true})
-	if err != nil {
-		t.Fatalf("expected NewWithOptions(NoOp: true) to succeed, got error: %v", err)
-	}
+	// Step 1: caller invokes NewNoOp, the one way to a no-op client
+	// Step 2: NewNoOp returns a NoOpClient instance
+	var client issuex.Client = issuex.NewNoOp()
 	if client == nil {
-		t.Fatal("expected non-nil Client from NewWithOptions")
+		t.Fatal("expected non-nil Client from NewNoOp")
 	}
 
 	// Verify the concrete type is *NoOpClient
@@ -210,118 +205,65 @@ func TestSmoke_GitRemoteAndIssueURLParsing_TS_01_31(t *testing.T) {
 	})
 }
 
-// TestSmoke_RateLimitErrorBackoffCalculation_TS_01_32 verifies TS-01-32:
-// Rate-limit HTTP error inspection and backoff duration calculation execution path.
-// Verifies: 01-PATH-3
-// Given: an HTTP 429 response carrying a Retry-After header
-// When: the caller receives a 429 response and inspects the rate limit status
-// Then:
-// - the transport builds an HTTPError preserving response headers
-// - IsRateLimited reports true for the error
-// - RetryAfter returns the backoff duration plus a 1-second safety buffer
-func TestSmoke_RateLimitErrorBackoffCalculation_TS_01_32(t *testing.T) {
-	// Step 1: caller receives an HTTP response with status 429 and Retry-After header
-	resp := &http.Response{
-		StatusCode: http.StatusTooManyRequests,
-		Status:     "429 Too Many Requests",
-		Header: http.Header{
-			"Retry-After": []string{"30"},
-		},
-		Request: &http.Request{
-			Method: "GET",
-			URL:    &url.URL{Path: "/api/v1/repos/agent-fox-dev/agentfox/issues"},
-		},
+// A server holding its own credentials builds a client with none and reads
+// a repository: the five forge variables of its process, set and pointing
+// at another server, play no part.
+func TestSmoke_AServerReadsARepositoryWithNoCredential(t *testing.T) {
+	var envRequests atomic.Int32
+	envSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		envRequests.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer envSrv.Close()
+	t.Setenv("GITHUB_TOKEN", "env-tok")
+	t.Setenv("GH_TOKEN", "env-tok")
+	t.Setenv("GITLAB_TOKEN", "env-tok")
+	t.Setenv("GITHUB_API_URL", envSrv.URL)
+	t.Setenv("GITLAB_API_URL", envSrv.URL+"/api/v4")
+
+	var mu sync.Mutex
+	var seen []*http.Request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Clone(context.Background()))
+		mu.Unlock()
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/o/r" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"full_name":"o/r","default_branch":"main"}`))
+	}))
+	defer srv.Close()
+
+	c, err := issuex.New(issuex.Config{Forge: issuex.ForgeTypeGitHub, APIURL: srv.URL, UserAgent: "parleyd/test"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+
+	repo, err := c.GetRepository(context.Background(), issuex.Repo{Owner: "o", Name: "r"})
+	if err != nil {
+		t.Fatalf("GetRepository: %v", err)
+	}
+	if repo.FullName != "o/r" || repo.DefaultBranch != "main" {
+		t.Errorf("repository = %+v, want the one the forge answered", repo)
 	}
 
-	// Step 2: transport parses the response status and headers into an HTTPError struct
-	httpErr := issuex.HTTPErrorFromResponse(resp)
-	if httpErr == nil {
-		t.Fatal("expected HTTPErrorFromResponse to return non-nil *HTTPError")
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 1 {
+		t.Fatalf("the configured forge received %d requests, want 1", len(seen))
 	}
-	if httpErr.Status != http.StatusTooManyRequests {
-		t.Errorf("httpErr.Status = %d, want %d", httpErr.Status, http.StatusTooManyRequests)
+	if ua := seen[0].Header.Get("User-Agent"); ua != "parleyd/test" {
+		t.Errorf("User-Agent = %q, want parleyd/test", ua)
 	}
-	if httpErr.Method != "GET" {
-		t.Errorf("httpErr.Method = %q, want GET", httpErr.Method)
+	if auth, ok := seen[0].Header["Authorization"]; ok {
+		t.Errorf("a client with no credential sent Authorization %q", auth)
 	}
-	if httpErr.Path != "/api/v1/repos/agent-fox-dev/agentfox/issues" {
-		t.Errorf("httpErr.Path = %q, want /api/v1/repos/agent-fox-dev/agentfox/issues", httpErr.Path)
+	if n := envRequests.Load(); n != 0 {
+		t.Errorf("the server the environment names received %d requests, want none", n)
 	}
-	if httpErr.RetryAfterHeader != "30" {
-		t.Errorf("httpErr.RetryAfterHeader = %q, want 30", httpErr.RetryAfterHeader)
-	}
-
-	// Step 3: caller invokes IsRateLimited(err) and err.RetryAfter() to inspect the error
-	// Step 4: error classifier reports true for IsRateLimited and returns the backoff duration with a 1-second buffer
-	if !issuex.IsRateLimited(httpErr) {
-		t.Errorf("expected IsRateLimited(httpErr) to be true")
-	}
-
-	wait, ok := httpErr.RetryAfter()
-	if !ok {
-		t.Fatalf("expected RetryAfter() to return ok = true")
-	}
-	expectedWait := 31 * time.Second // 30s + 1s safety buffer
-	if wait != expectedWait {
-		t.Errorf("RetryAfter() duration = %v, want %v", wait, expectedWait)
-	}
-
-	// Verify integration through HandleResponse
-	err := issuex.HandleResponse(resp, false)
-	if err == nil {
-		t.Fatal("expected HandleResponse to return non-nil error")
-	}
-	if !issuex.IsRateLimited(err) {
-		t.Errorf("expected IsRateLimited(err) to be true for error returned by HandleResponse")
-	}
-	if !errors.Is(err, issuex.ErrRateLimited) {
-		t.Errorf("expected errors.Is(err, ErrRateLimited) to be true")
-	}
-	var extractedHTTPError *issuex.HTTPError
-	if !errors.As(err, &extractedHTTPError) {
-		t.Fatalf("expected errors.As to extract *HTTPError from wrapped error")
-	}
-	extractedWait, extractedOK := extractedHTTPError.RetryAfter()
-	if !extractedOK || extractedWait != expectedWait {
-		t.Errorf("extracted HTTPError.RetryAfter() = (%v, %v), want (%v, true)", extractedWait, extractedOK, expectedWait)
-	}
-
-	// Verify secondary rate limiting trigger: 403 Forbidden with X-RateLimit-Remaining: 0 and X-RateLimit-Reset
-	t.Run("SecondaryRateLimit_403WithReset", func(t *testing.T) {
-		resetEpoch := time.Now().Add(45 * time.Second).Unix()
-		resp403 := &http.Response{
-			StatusCode: http.StatusForbidden,
-			Status:     "403 Forbidden",
-			Header: http.Header{
-				"X-RateLimit-Remaining": []string{"0"},
-				"X-RateLimit-Reset":     []string{fmt.Sprintf("%d", resetEpoch)},
-			},
-			Request: &http.Request{
-				Method: "POST",
-				URL:    &url.URL{Path: "/api/v1/repos/agent-fox-dev/agentfox/issues"},
-			},
-		}
-
-		err403 := issuex.HandleResponse(resp403, true)
-		if err403 == nil {
-			t.Fatal("expected HandleResponse for 403 rate-limit to return error")
-		}
-		if !issuex.IsRateLimited(err403) {
-			t.Errorf("expected IsRateLimited(err403) to be true")
-		}
-		var he *issuex.HTTPError
-		if !errors.As(err403, &he) {
-			t.Fatalf("expected errors.As to extract *HTTPError from err403")
-		}
-		d, ok := he.RetryAfter()
-		if !ok {
-			t.Fatalf("expected RetryAfter() on 403 with reset header to return ok = true")
-		}
-		// Duration should be roughly 45s + 1s buffer (~46s)
-		if d < 40*time.Second || d > 50*time.Second {
-			t.Errorf("unexpected RetryAfter() duration on 403: %v", d)
-		}
-	})
 }
 
 // TestSmoke_GitHubIssueLifecycle_TS_02_25 verifies TS-02-25:
@@ -494,12 +436,13 @@ func TestSmoke_GitHubIssueLifecycle_TS_02_25(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. Construct authenticated client targeting mock server
-	c, err := issuex.NewGitHub(issuex.Options{
-		BaseURL: srv.URL,
-		Token:   "ghp_mocktoken",
+	c, err := issuex.New(issuex.Config{
+		Forge:  issuex.ForgeTypeGitHub,
+		APIURL: srv.URL,
+		Token:  "ghp_mocktoken",
 	})
 	if err != nil {
-		t.Fatalf("NewGitHub failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	if !c.Authenticated() {
 		t.Fatal("expected authenticated client")
@@ -574,7 +517,7 @@ func TestSmoke_GitHubIssueLifecycle_TS_02_25(t *testing.T) {
 // TestSmoke_PullRequestWorkflowAndDefaultMerge_TS_02_26 verifies TS-02-26:
 // Pull request check runs inspection, review commenting, and repository-policy merge end-to-end flow.
 // Verifies: 02-PATH-2
-// Given: an authenticated GitHub client configured via NewWithOptions targeting a repository with merge commit policy
+// Given: an authenticated GitHub client configured via New targeting a repository with merge commit policy
 // When: reading a pull request, inspecting CI check runs, submitting a review comment, and executing repository default merge
 // Then:
 // - PR metadata and head SHA are resolved
@@ -696,18 +639,18 @@ func TestSmoke_PullRequestWorkflowAndDefaultMerge_TS_02_26(t *testing.T) {
 
 	ctx := context.Background()
 
-	// 1. Invoke NewWithOptions targeting GitHub repository
-	c, err := issuex.NewWithOptions(issuex.Options{
+	// 1. Invoke New targeting GitHub repository
+	c, err := issuex.New(issuex.Config{
 		Repo:      issuex.Repo{Owner: "agentfox", Name: "agent-fox"},
 		RemoteURL: "https://github.com/agentfox/agent-fox.git",
 		Token:     "ghp_mocktoken",
-		BaseURL:   srv.URL,
+		APIURL:    srv.URL,
 	})
 	if err != nil {
-		t.Fatalf("NewWithOptions failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	if c == nil {
-		t.Fatal("expected non-nil Client from NewWithOptions")
+		t.Fatal("expected non-nil Client from New")
 	}
 
 	ref := issuex.IssueRef{Repo: issuex.Repo{Owner: "agentfox", Name: "agent-fox"}, Number: 10}
@@ -797,18 +740,19 @@ func TestSmoke_RateLimitBackoffAndRetry_TS_02_27(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := issuex.NewGitHub(issuex.Options{
-		BaseURL: srv.URL,
-		Token:   "ghp_mocktoken",
+	c, err := issuex.New(issuex.Config{
+		Forge:  issuex.ForgeTypeGitHub,
+		APIURL: srv.URL,
+		Token:  "ghp_mocktoken",
+		Wait: func(_ context.Context, d time.Duration) error {
+			slept = d
+			sleepCalls++
+			return nil
+		},
 	})
 	if err != nil {
-		t.Fatalf("NewGitHub failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
-
-	issuex.SetGitHubSleep(c, func(d time.Duration) {
-		slept = d
-		sleepCalls++
-	})
 
 	ctx := context.Background()
 	repo, err := c.GetRepository(ctx, issuex.Repo{Owner: "agentfox", Name: "agent-fox"})

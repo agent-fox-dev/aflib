@@ -187,14 +187,15 @@ func TestSmoke_GitLabIssueLifecycle_TS_03_29(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Step 1: caller invokes NewGitLab with authentication token and project repository target
+	// Step 1: caller invokes New for GitLab with authentication token and project repository target
 	// Step 2: client factory constructs and returns an authenticated GitLab client with normalized API base URL
-	c, err := issuex.NewGitLab(issuex.Options{
-		BaseURL: srv.URL,
-		Token:   "glpat-secret",
+	c, err := issuex.New(issuex.Config{
+		Forge:  issuex.ForgeTypeGitLab,
+		APIURL: srv.URL,
+		Token:  "glpat-secret",
 	})
 	if err != nil {
-		t.Fatalf("NewGitLab failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	if !c.Authenticated() {
 		t.Fatal("expected Authenticated() == true")
@@ -402,15 +403,15 @@ func TestSmoke_GitLabMergeRequestLifecycle_TS_03_30(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Step 1: caller invokes NewWithOptions for a GitLab repository and calls ReadPullRequest
-	c, err := issuex.NewWithOptions(issuex.Options{
+	// Step 1: caller invokes New for a GitLab repository and calls ReadPullRequest
+	c, err := issuex.New(issuex.Config{
 		Repo:      issuex.Repo{Owner: "group/subgroup", Name: "project"},
 		RemoteURL: "https://gitlab.com/group/subgroup/project.git",
-		BaseURL:   srv.URL,
+		APIURL:    srv.URL,
 		Token:     "glpat-tok",
 	})
 	if err != nil {
-		t.Fatalf("NewWithOptions failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 
 	ref := issuex.IssueRef{Repo: issuex.Repo{Owner: "group/subgroup", Name: "project"}, Number: 10}
@@ -513,21 +514,22 @@ func TestSmoke_GitLabRateLimitBackoffAndRetry_TS_03_31(t *testing.T) {
 	defer srv.Close()
 
 	// Step 1: caller calls GetRepository on an authenticated GitLab client
-	c, err := issuex.NewGitLab(issuex.Options{
-		BaseURL: srv.URL,
-		Token:   "glpat-tok",
+	// The configured wait records the wait instead of waiting 3 seconds.
+	c, err := issuex.New(issuex.Config{
+		Forge:  issuex.ForgeTypeGitLab,
+		APIURL: srv.URL,
+		Token:  "glpat-tok",
+		Wait: func(_ context.Context, d time.Duration) error {
+			slept = d
+			return nil
+		},
 	})
 	if err != nil {
-		t.Fatalf("NewGitLab failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 
-	// Inject sleep function to avoid sleeping for real 3 seconds
-	issuex.SetGitLabSleep(c, func(d time.Duration) {
-		slept = d
-	})
-
 	// Step 2-5: GetRepository encounters HTTP 429 with Retry-After 2, sleeps 3s
-	// (the header plus the one second HTTPError.RetryAfter adds; see
+	// (the header plus the one second the stated wait adds; see
 	// docs/errata/03_retry_after_buffer.md), retries once, and returns Repository
 	ctx := context.Background()
 	repo, err := c.GetRepository(ctx, issuex.Repo{Owner: "group", Name: "project"})
@@ -592,19 +594,23 @@ func TestSmoke_GitLabSelfHostedViaAPIURL_TS_03_32(t *testing.T) {
 	defer srv.Close()
 
 	// Step 1: the host is named by GITLAB_API_URL; srv.URL contains neither "github" nor "gitlab"
-	clearForgeEnv(t)
+	issuex.ClearForgeEnv(t)
 	t.Setenv("GITLAB_API_URL", srv.URL+"/api/v4")
 	t.Setenv("GITLAB_TOKEN", "glpat-tok")
 	remoteURL := srv.URL + "/selfhosted/sub/app.git"
-	c, err := issuex.NewWithOptions(issuex.Options{
+	cfg, err := issuex.ReadEnv().Config(issuex.EnvRequest{
 		Repo:      issuex.Repo{Owner: "selfhosted/sub", Name: "app"},
 		RemoteURL: remoteURL,
 	})
 	if err != nil {
-		t.Fatalf("NewWithOptions failed: %v", err)
+		t.Fatalf("ReadEnv().Config failed: %v", err)
+	}
+	c, err := issuex.New(cfg)
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
 	}
 
-	// Step 3: client factory constructs and returns a GitLab client configured for the self-hosted instance BaseURL
+	// Step 3: New constructs and returns a GitLab client configured for the self-hosted instance's API URL
 	if !c.Authenticated() {
 		t.Fatal("expected client to be authenticated")
 	}

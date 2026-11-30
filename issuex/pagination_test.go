@@ -100,12 +100,12 @@ func TestListIssues_IncompleteMeansMoreRemain(t *testing.T) {
 			filter := IssueFilter{Limit: tc.limit}
 			if tc.forge == "github" {
 				srv := pagedServer(t, tc.pages, githubNext)
-				list, err = newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"}).ListIssues(context.Background(), repo, filter)
+				list, err = newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"}).ListIssues(context.Background(), repo, filter)
 			} else {
 				srv := pagedServer(t, tc.pages, gitlabNext)
-				c, cErr := NewGitLab(Options{BaseURL: srv.URL, Token: "tok"})
+				c, cErr := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL, Token: "tok"})
 				if cErr != nil {
-					t.Fatalf("NewGitLab failed: %v", cErr)
+					t.Fatalf("New failed: %v", cErr)
 				}
 				list, err = c.ListIssues(context.Background(), repo, filter)
 			}
@@ -156,12 +156,12 @@ func TestListComments_TruncatedMeansMoreRemain(t *testing.T) {
 			ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 1}
 			if tc.forge == "github" {
 				srv := pagedServer(t, tc.pages, githubNext)
-				list, err = newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"}).ListComments(context.Background(), ref)
+				list, err = newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"}).ListComments(context.Background(), ref)
 			} else {
 				srv := pagedServer(t, tc.pages, gitlabNext)
-				c, cErr := NewGitLab(Options{BaseURL: srv.URL, Token: "tok"})
+				c, cErr := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL, Token: "tok"})
 				if cErr != nil {
-					t.Fatalf("NewGitLab failed: %v", cErr)
+					t.Fatalf("New failed: %v", cErr)
 				}
 				list, err = c.ListComments(context.Background(), ref)
 			}
