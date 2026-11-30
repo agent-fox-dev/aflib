@@ -97,6 +97,7 @@ func (c *githubClient) forge() forgeHTTP {
 		timeout:       c.timeout,
 		maxBody:       c.maxBody,
 		authenticated: c.Authenticated(),
+		token:         c.token,
 		header: func(req *http.Request) {
 			req.Header.Set("Accept", "application/vnd.github+json")
 			req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
@@ -105,7 +106,7 @@ func (c *githubClient) forge() forgeHTTP {
 				req.Header.Set("Authorization", "Bearer "+c.token)
 			}
 		},
-		newError: newGitHubHTTPError,
+		readAnswer: readGitHubAnswer,
 	}
 }
 
@@ -129,18 +130,19 @@ func hasNextPage(resp *http.Response) bool {
 	return false
 }
 
-func newGitHubHTTPError(method, path string, resp *http.Response, body []byte) *HTTPError {
-	return &HTTPError{
-		Method:             method,
-		Path:               path,
-		Status:             resp.StatusCode,
-		Message:            parseErrorMessage(body, http.StatusText(resp.StatusCode)),
-		RetryAfterHeader:   getHeader(resp.Header, "Retry-After"),
-		RateLimitReset:     getHeader(resp.Header, "X-RateLimit-Reset"),
-		RateLimitRemaining: getHeader(resp.Header, "X-RateLimit-Remaining"),
+// readGitHubAnswer reads GitHub's error payload and its X-RateLimit headers.
+func readGitHubAnswer(resp *http.Response, body []byte) forgeAnswer {
+	return forgeAnswer{
+		message:    parseErrorMessage(body, http.StatusText(resp.StatusCode)),
+		retryAfter: getHeader(resp.Header, "Retry-After"),
+		reset:      getHeader(resp.Header, "X-RateLimit-Reset"),
+		remaining:  getHeader(resp.Header, "X-RateLimit-Remaining"),
 	}
 }
 
+// parseErrorMessage is the message of GitHub's error payload with its field
+// errors, else defaultMsg: never the body itself, which stays out of an
+// error's message.
 func parseErrorMessage(body []byte, defaultMsg string) string {
 	var payload struct {
 		Message string `json:"message"`
@@ -152,10 +154,7 @@ func parseErrorMessage(body []byte, defaultMsg string) string {
 		} `json:"errors"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil || strings.TrimSpace(payload.Message) == "" {
-		if defaultMsg != "" {
-			return defaultMsg
-		}
-		return strings.TrimSpace(string(body))
+		return defaultMsg
 	}
 
 	msg := strings.TrimSpace(payload.Message)

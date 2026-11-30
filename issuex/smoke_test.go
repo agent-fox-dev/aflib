@@ -3,11 +3,9 @@ package issuex_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -206,120 +204,6 @@ func TestSmoke_GitRemoteAndIssueURLParsing_TS_01_31(t *testing.T) {
 		}
 		if got := mrRef.URL(); got != "https://gitlab.com/group/subgroup/project/-/merge_requests/88" {
 			t.Errorf("mrRef.URL() = %q, want %q", got, "https://gitlab.com/group/subgroup/project/-/merge_requests/88")
-		}
-	})
-}
-
-// TestSmoke_RateLimitErrorBackoffCalculation_TS_01_32 verifies TS-01-32:
-// Rate-limit HTTP error inspection and backoff duration calculation execution path.
-// Verifies: 01-PATH-3
-// Given: an HTTP 429 response carrying a Retry-After header
-// When: the caller receives a 429 response and inspects the rate limit status
-// Then:
-// - the transport builds an HTTPError preserving response headers
-// - IsRateLimited reports true for the error
-// - RetryAfter returns the backoff duration plus a 1-second safety buffer
-func TestSmoke_RateLimitErrorBackoffCalculation_TS_01_32(t *testing.T) {
-	// Step 1: caller receives an HTTP response with status 429 and Retry-After header
-	resp := &http.Response{
-		StatusCode: http.StatusTooManyRequests,
-		Status:     "429 Too Many Requests",
-		Header: http.Header{
-			"Retry-After": []string{"30"},
-		},
-		Request: &http.Request{
-			Method: "GET",
-			URL:    &url.URL{Path: "/api/v1/repos/agent-fox-dev/agentfox/issues"},
-		},
-	}
-
-	// Step 2: transport parses the response status and headers into an HTTPError struct
-	httpErr := issuex.HTTPErrorFromResponse(resp)
-	if httpErr == nil {
-		t.Fatal("expected HTTPErrorFromResponse to return non-nil *HTTPError")
-	}
-	if httpErr.Status != http.StatusTooManyRequests {
-		t.Errorf("httpErr.Status = %d, want %d", httpErr.Status, http.StatusTooManyRequests)
-	}
-	if httpErr.Method != "GET" {
-		t.Errorf("httpErr.Method = %q, want GET", httpErr.Method)
-	}
-	if httpErr.Path != "/api/v1/repos/agent-fox-dev/agentfox/issues" {
-		t.Errorf("httpErr.Path = %q, want /api/v1/repos/agent-fox-dev/agentfox/issues", httpErr.Path)
-	}
-	if httpErr.RetryAfterHeader != "30" {
-		t.Errorf("httpErr.RetryAfterHeader = %q, want 30", httpErr.RetryAfterHeader)
-	}
-
-	// Step 3: caller invokes IsRateLimited(err) and err.RetryAfter() to inspect the error
-	// Step 4: error classifier reports true for IsRateLimited and returns the backoff duration with a 1-second buffer
-	if !issuex.IsRateLimited(httpErr) {
-		t.Errorf("expected IsRateLimited(httpErr) to be true")
-	}
-
-	wait, ok := httpErr.RetryAfter()
-	if !ok {
-		t.Fatalf("expected RetryAfter() to return ok = true")
-	}
-	expectedWait := 31 * time.Second // 30s + 1s safety buffer
-	if wait != expectedWait {
-		t.Errorf("RetryAfter() duration = %v, want %v", wait, expectedWait)
-	}
-
-	// Verify integration through HandleResponse
-	err := issuex.HandleResponse(resp, false)
-	if err == nil {
-		t.Fatal("expected HandleResponse to return non-nil error")
-	}
-	if !issuex.IsRateLimited(err) {
-		t.Errorf("expected IsRateLimited(err) to be true for error returned by HandleResponse")
-	}
-	if !errors.Is(err, issuex.ErrRateLimited) {
-		t.Errorf("expected errors.Is(err, ErrRateLimited) to be true")
-	}
-	var extractedHTTPError *issuex.HTTPError
-	if !errors.As(err, &extractedHTTPError) {
-		t.Fatalf("expected errors.As to extract *HTTPError from wrapped error")
-	}
-	extractedWait, extractedOK := extractedHTTPError.RetryAfter()
-	if !extractedOK || extractedWait != expectedWait {
-		t.Errorf("extracted HTTPError.RetryAfter() = (%v, %v), want (%v, true)", extractedWait, extractedOK, expectedWait)
-	}
-
-	// Verify secondary rate limiting trigger: 403 Forbidden with X-RateLimit-Remaining: 0 and X-RateLimit-Reset
-	t.Run("SecondaryRateLimit_403WithReset", func(t *testing.T) {
-		resetEpoch := time.Now().Add(45 * time.Second).Unix()
-		resp403 := &http.Response{
-			StatusCode: http.StatusForbidden,
-			Status:     "403 Forbidden",
-			Header: http.Header{
-				"X-RateLimit-Remaining": []string{"0"},
-				"X-RateLimit-Reset":     []string{fmt.Sprintf("%d", resetEpoch)},
-			},
-			Request: &http.Request{
-				Method: "POST",
-				URL:    &url.URL{Path: "/api/v1/repos/agent-fox-dev/agentfox/issues"},
-			},
-		}
-
-		err403 := issuex.HandleResponse(resp403, true)
-		if err403 == nil {
-			t.Fatal("expected HandleResponse for 403 rate-limit to return error")
-		}
-		if !issuex.IsRateLimited(err403) {
-			t.Errorf("expected IsRateLimited(err403) to be true")
-		}
-		var he *issuex.HTTPError
-		if !errors.As(err403, &he) {
-			t.Fatalf("expected errors.As to extract *HTTPError from err403")
-		}
-		d, ok := he.RetryAfter()
-		if !ok {
-			t.Fatalf("expected RetryAfter() on 403 with reset header to return ok = true")
-		}
-		// Duration should be roughly 45s + 1s buffer (~46s)
-		if d < 40*time.Second || d > 50*time.Second {
-			t.Errorf("unexpected RetryAfter() duration on 403: %v", d)
 		}
 	})
 }

@@ -262,7 +262,7 @@ func TestGitHub_Transport_RateLimit_TS_02_22(t *testing.T) {
 }
 
 // TestGitHub_Transport_ErrorFormat_TS_02_23 verifies TS-02-23:
-// GitHub REST error JSON payloads format into HTTPError message with field-level details.
+// GitHub REST error JSON payloads format into the error message with field-level details.
 // Verifies: 02-REQ-7.4
 func TestGitHub_Transport_ErrorFormat_TS_02_23(t *testing.T) {
 	type fieldError struct {
@@ -298,8 +298,8 @@ func TestGitHub_Transport_ErrorFormat_TS_02_23(t *testing.T) {
 			return false
 		}
 
-		httpErr := &HTTPError{Method: "POST", Path: "/repos/o/r/labels", Status: http.StatusUnprocessableEntity,
-			Message: parseErrorMessage(payload, http.StatusText(http.StatusUnprocessableEntity))}
+		resp := &http.Response{StatusCode: http.StatusUnprocessableEntity, Header: http.Header{}}
+		httpErr := forgeHTTP{readAnswer: readGitHubAnswer, authenticated: true}.answerError("POST", "/repos/o/r/labels", resp, payload)
 		expectedPrefix := msg
 		if !strings.Contains(httpErr.Error(), expectedPrefix) {
 			return false
@@ -318,7 +318,7 @@ func TestGitHub_Transport_ErrorFormat_TS_02_23(t *testing.T) {
 }
 
 // TestGitHub_Transport_SentinelErrors_TS_02_24 verifies TS-02-24:
-// Transport maps HTTP 404 to ErrNotFound and 409 and 405 to ErrConflict in HTTPError.
+// Transport maps HTTP 404 to ErrNotFound and 409 and 405 to ErrConflict.
 // Verifies: 02-REQ-7.5
 func TestGitHub_Transport_SentinelErrors_TS_02_24(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

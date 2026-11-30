@@ -366,7 +366,7 @@ func TestGitLab_AddLabelsSendsNothingWhenThereAreNone(t *testing.T) {
 }
 
 // 01-REQ-6.2 as built: the backoff is the Retry-After the forge sent plus one
-// second (HTTPError.RetryAfter), the same for both adapters; see
+// second (the stated wait), the same for both adapters; see
 // docs/errata/03_retry_after_buffer.md. The assertions are exact.
 func TestRateLimitBackoffIsRetryAfterPlusOneSecond(t *testing.T) {
 	for name, build := range map[string]func(string, func(time.Duration)) (Client, error){

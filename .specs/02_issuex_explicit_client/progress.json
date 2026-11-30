@@ -3,7 +3,7 @@
   "spec_id": "02",
   "spec_name": "issuex_explicit_client",
   "schema_version": 3,
-  "updated_at": "2026-11-30T18:41:27Z",
+  "updated_at": "2026-11-30T18:52:58Z",
   "tasks": [
     {
       "id": 1,
@@ -136,7 +136,132 @@
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./issuex:TestError_CarriesTheForgesAnswer",
+              "failed": {
+                "at": "2026-11-30T18:48:09Z",
+                "tree": "d3918d3755a3d778823028d28f054566e1ece55c"
+              },
+              "passed": {
+                "at": "2026-11-30T18:52:56Z",
+                "tree": "559d800032e7c0985424a519187a310013ca6c0f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./issuex:TestUnreadableAnswer_FailsWithoutAResult",
+              "failed": {
+                "at": "2026-11-30T18:48:09Z",
+                "tree": "d3918d3755a3d778823028d28f054566e1ece55c"
+              },
+              "passed": {
+                "at": "2026-11-30T18:52:56Z",
+                "tree": "559d800032e7c0985424a519187a310013ca6c0f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./issuex:TestUnreachableForge_FailsAsUnreachable",
+              "failed": {
+                "at": "2026-11-30T18:48:09Z",
+                "tree": "d3918d3755a3d778823028d28f054566e1ece55c"
+              },
+              "passed": {
+                "at": "2026-11-30T18:52:56Z",
+                "tree": "559d800032e7c0985424a519187a310013ca6c0f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "tests": [
+            {
+              "test": "./issuex:TestRateLimitAnswersAreToldFromOtherRefusals",
+              "failed": {
+                "at": "2026-11-30T18:48:09Z",
+                "tree": "d3918d3755a3d778823028d28f054566e1ece55c"
+              },
+              "passed": {
+                "at": "2026-11-30T18:52:56Z",
+                "tree": "559d800032e7c0985424a519187a310013ca6c0f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "tests": [
+            {
+              "test": "./issuex:TestClassifiers_AgreeWithTheSentinels",
+              "failed": {
+                "at": "2026-11-30T18:48:09Z",
+                "tree": "d3918d3755a3d778823028d28f054566e1ece55c"
+              },
+              "passed": {
+                "at": "2026-11-30T18:52:56Z",
+                "tree": "559d800032e7c0985424a519187a310013ca6c0f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.6",
+          "tests": [
+            {
+              "test": "./issuex:TestError_KeepsTheTokenOutOfItsMessage",
+              "failed": {
+                "at": "2026-11-30T18:48:09Z",
+                "tree": "d3918d3755a3d778823028d28f054566e1ece55c"
+              },
+              "passed": {
+                "at": "2026-11-30T18:52:56Z",
+                "tree": "559d800032e7c0985424a519187a310013ca6c0f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "no_red": "The criterion keeps today's categories: before this task cmd/issue classify already maps every row (401/403 auth, 404/422 input, 409 conflict, 5xx/429/redirect/closed forge api, --timeout end aborted with fix_hint --timeout) through *issuex.HTTPError and its default branch; the task moves classify onto *issuex.Error without changing a category, so the extended table cannot fail first.",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestErrorCategories",
+              "passed": {
+                "at": "2026-11-30T18:52:56Z",
+                "tree": "559d800032e7c0985424a519187a310013ca6c0f"
+              }
+            },
+            {
+              "test": "./cmd/issue:TestRateLimitIsRetryable",
+              "passed": {
+                "at": "2026-11-30T18:52:56Z",
+                "tree": "559d800032e7c0985424a519187a310013ca6c0f"
+              }
+            },
+            {
+              "test": "./cmd/issue:TestTheEndOfTimeoutAbortsTheCall",
+              "passed": {
+                "at": "2026-11-30T18:52:56Z",
+                "tree": "559d800032e7c0985424a519187a310013ca6c0f"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 3,

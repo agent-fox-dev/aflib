@@ -70,10 +70,18 @@ func (rt *RecordingTransport) Last() *http.Request {
 
 // Answer is a response to req with the status and a JSON body.
 func Answer(req *http.Request, status int, body string) *http.Response {
+	return Reply(req, status, http.Header{"Content-Type": {"application/json"}}, body)
+}
+
+// Reply is a response to req with the status, the headers and the body.
+func Reply(req *http.Request, status int, header http.Header, body string) *http.Response {
+	if header == nil {
+		header = http.Header{}
+	}
 	return &http.Response{
 		StatusCode:    status,
 		Status:        http.StatusText(status),
-		Header:        http.Header{"Content-Type": {"application/json"}},
+		Header:        header,
 		Body:          io.NopCloser(strings.NewReader(body)),
 		ContentLength: int64(len(body)),
 		Request:       req,

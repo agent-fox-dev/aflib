@@ -80,11 +80,14 @@ func tokenEnv(forge issuex.ForgeType) []string {
 // classify turns an error of issuex into the envelope's error: the stage the
 // call was at, a category that says whether running it again could help, and
 // a fix hint where one is mechanical. what says what the call was doing.
+// A failed request is an *issuex.Error, and its kind and status decide; the
+// end of --timeout is the context's error, never an *issuex.Error.
 func (c *call) classify(stage, what string, err error) *envelope.ErrorInfo {
 	info := (&envelope.ErrorInfo{Stage: stage, Message: what + ": " + err.Error()}).WithCause(err)
-	var he *issuex.HTTPError
-	hasHTTP := errors.As(err, &he)
+	var fe *issuex.Error
 	switch {
+	case errors.As(err, &fe):
+		c.classifyFailedRequest(info, fe, err)
 	case errors.Is(err, context.DeadlineExceeded):
 		info.Category = envelope.CategoryAborted
 		info.Message = fmt.Sprintf("%s: the call did not finish within --timeout %s", what, c.opts.timeout)
@@ -98,24 +101,36 @@ func (c *call) classify(stage, what string, err error) *envelope.ErrorInfo {
 	case errors.Is(err, issuex.ErrAmbiguousForge), errors.Is(err, issuex.ErrUnsupportedForge):
 		info.Category = envelope.CategoryInput
 		info.FixHint = &envelope.FixHint{Flag: "--forge", Valid: forges, Env: []string{"GITHUB_API_URL", "GITLAB_API_URL"}}
-	case issuex.IsRateLimited(err):
+	case issuex.IsNotFound(err):
+		info.Category = envelope.CategoryInput
+	case issuex.IsConflict(err):
+		// A write the forge answered but did not make, such as a merge.
+		info.Category = envelope.CategoryConflict
+	default:
+		// A failure before anything was sent.
 		info.Category = envelope.CategoryAPI
+	}
+	return info
+}
+
+// classifyFailedRequest sets the category of a failed request: a refused
+// credential is auth, a missing or invalid input is input, a conflict is
+// conflict, and the forge failing, a rate limit, a timeout of the request, an
+// unreachable forge, an unreadable answer and a refused redirect are api.
+func (c *call) classifyFailedRequest(info *envelope.ErrorInfo, fe *issuex.Error, err error) {
+	switch {
+	case fe.Kind == issuex.KindStatus && (fe.Status == http.StatusUnauthorized || fe.Status == http.StatusForbidden):
+		info.Category = envelope.CategoryAuth
+		info.FixHint = &envelope.FixHint{Env: tokenEnv(c.forge)}
 	case issuex.IsNotFound(err):
 		info.Category = envelope.CategoryInput
 	case issuex.IsConflict(err):
 		info.Category = envelope.CategoryConflict
-	case hasHTTP && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden):
-		info.Category = envelope.CategoryAuth
-		info.FixHint = &envelope.FixHint{Env: tokenEnv(c.forge)}
-	case hasHTTP && he.Status >= 500:
-		info.Category = envelope.CategoryAPI
-	case hasHTTP:
+	case fe.Kind == issuex.KindStatus && fe.Status < http.StatusInternalServerError:
 		info.Category = envelope.CategoryInput
 	default:
-		// A transport failure, or a response that could not be decoded.
 		info.Category = envelope.CategoryAPI
 	}
-	return info
 }
 
 func forgeName(f issuex.ForgeType) string {

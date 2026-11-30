@@ -49,10 +49,10 @@ func (tt *scriptedTransport) RoundTrip(req *http.Request) (*http.Response, error
 // scriptedForge is the shared request executor over a scriptedTransport.
 func scriptedForge(tt *scriptedTransport, sleep func(time.Duration)) forgeHTTP {
 	return forgeHTTP{
-		baseURL:  "https://api.example.com",
-		client:   &http.Client{Transport: tt},
-		sleep:    sleep,
-		newError: newGitHubHTTPError,
+		baseURL:    "https://api.example.com",
+		client:     &http.Client{Transport: tt},
+		sleep:      sleep,
+		readAnswer: readGitHubAnswer,
 	}
 }
 
@@ -237,10 +237,10 @@ func TestAdaptersShareOneTransportContract(t *testing.T) {
 				t.Errorf("got %v, want ErrRateLimited", err)
 			}
 		}},
-		{"500 is the bare HTTPError", 500, nil, "tok", 1, func(t *testing.T, err error) {
-			var he *HTTPError
-			if !errors.As(err, &he) || he.Status != 500 || errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) || errors.Is(err, ErrRateLimited) {
-				t.Errorf("got %v, want a bare *HTTPError with status 500", err)
+		{"500 is kind status and no sentinel", 500, nil, "tok", 1, func(t *testing.T, err error) {
+			var e *Error
+			if !errors.As(err, &e) || e.Kind != KindStatus || e.Status != 500 || errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) || errors.Is(err, ErrRateLimited) {
+				t.Errorf("got %v, want an *Error of kind status with status 500", err)
 			}
 		}},
 	}

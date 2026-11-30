@@ -17,10 +17,6 @@ var (
 	ErrInvalidConfig    = errors.New("invalid configuration")
 )
 
-func HandleResponse(resp *http.Response, authenticated bool) error
-
-func HandleResponseStatus(statusCode int, authenticated bool) error
-
 func IsConflict(err error) bool
 
 func IsNoToken(err error) bool
@@ -153,6 +149,8 @@ type Error struct {
 
 func (e *Error) Error() string
 
+func (e *Error) Is(target error) bool
+
 func (e *Error) Unwrap() error
 
 type ForgeClient = Client
@@ -166,22 +164,6 @@ const (
 )
 
 func DetectForge(o Options) (ForgeType, error)
-
-type HTTPError struct {
-	Method             string
-	Path               string
-	Status             int
-	Message            string
-	RetryAfterHeader   string
-	RateLimitReset     string
-	RateLimitRemaining string
-}
-
-func HTTPErrorFromResponse(resp *http.Response) *HTTPError
-
-func (e *HTTPError) Error() string
-
-func (e *HTTPError) RetryAfter() (time.Duration, bool)
 
 type Issue struct {
 	Number    int        `json:"number"`

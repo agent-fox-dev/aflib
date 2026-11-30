@@ -242,7 +242,7 @@ func TestGitLab_Transport_RateLimit_TS_03_26(t *testing.T) {
 	if err1 != nil {
 		t.Fatalf("expected err1 == nil, got %v", err1)
 	}
-	// Exactly the Retry-After plus the one second HTTPError.RetryAfter adds
+	// Exactly the Retry-After plus the one second the stated wait adds
 	// (docs/errata/03_retry_after_buffer.md).
 	if len(sleepDurations) != 1 || sleepDurations[0] != 11*time.Second {
 		t.Errorf("expected exactly one sleep of 11s (Retry-After 10 + 1), got %v", sleepDurations)
@@ -262,7 +262,7 @@ func TestGitLab_Transport_RateLimit_TS_03_26(t *testing.T) {
 }
 
 // TestGitLab_Transport_ErrorPayloads_TS_03_27 verifies TS-03-27:
-// Error response payloads format HTTPError message from string, validation object, or error description.
+// Error response payloads format the error message from string, validation object, or error description.
 // Verifies: 03-REQ-7.4
 func TestGitLab_Transport_ErrorPayloads_TS_03_27(t *testing.T) {
 	cleanWord := func(s, def string) string {

@@ -2,6 +2,7 @@ package issuex
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -111,6 +112,7 @@ func (c *gitlabClient) forge() forgeHTTP {
 		timeout:       c.timeout,
 		maxBody:       c.maxBody,
 		authenticated: c.Authenticated(),
+		token:         c.token,
 		header: func(req *http.Request) {
 			req.Header.Set("Accept", "application/json")
 			req.Header.Set("User-Agent", c.userAgent)
@@ -118,32 +120,25 @@ func (c *gitlabClient) forge() forgeHTTP {
 				req.Header.Set("PRIVATE-TOKEN", c.token)
 			}
 		},
-		newError:  newGitLabHTTPError,
-		conflicts: []int{http.StatusNotAcceptable},
+		readAnswer: readGitLabAnswer,
+		conflicts:  []int{http.StatusNotAcceptable},
 	}
 }
 
-func newGitLabHTTPError(method, path string, resp *http.Response, body []byte) *HTTPError {
-	msg := parseGitLabErrorMessage(body, http.StatusText(resp.StatusCode))
-	rateLimitReset := getHeader(resp.Header, "RateLimit-Reset")
-	if rateLimitReset == "" {
-		rateLimitReset = getHeader(resp.Header, "X-RateLimit-Reset")
-	}
-	rateLimitRemaining := getHeader(resp.Header, "RateLimit-Remaining")
-	if rateLimitRemaining == "" {
-		rateLimitRemaining = getHeader(resp.Header, "X-RateLimit-Remaining")
-	}
-	return &HTTPError{
-		Method:             method,
-		Path:               path,
-		Status:             resp.StatusCode,
-		Message:            msg,
-		RetryAfterHeader:   getHeader(resp.Header, "Retry-After"),
-		RateLimitReset:     rateLimitReset,
-		RateLimitRemaining: rateLimitRemaining,
+// readGitLabAnswer reads GitLab's error payload and its rate-limit headers,
+// RateLimit-* before the X-RateLimit-* some versions send.
+func readGitLabAnswer(resp *http.Response, body []byte) forgeAnswer {
+	return forgeAnswer{
+		message:    parseGitLabErrorMessage(body, http.StatusText(resp.StatusCode)),
+		retryAfter: getHeader(resp.Header, "Retry-After"),
+		reset:      cmp.Or(getHeader(resp.Header, "RateLimit-Reset"), getHeader(resp.Header, "X-RateLimit-Reset")),
+		remaining:  cmp.Or(getHeader(resp.Header, "RateLimit-Remaining"), getHeader(resp.Header, "X-RateLimit-Remaining")),
 	}
 }
 
+// parseGitLabErrorMessage is the message of GitLab's error payload (a
+// string, a validation object, or error and error_description), else
+// defaultMsg: never the body itself, which stays out of an error's message.
 func parseGitLabErrorMessage(body []byte, defaultMsg string) string {
 	if len(bytes.TrimSpace(body)) == 0 {
 		return defaultMsg
@@ -151,9 +146,6 @@ func parseGitLabErrorMessage(body []byte, defaultMsg string) string {
 
 	var raw map[string]any
 	if err := json.Unmarshal(body, &raw); err != nil {
-		if s := strings.TrimSpace(string(body)); s != "" {
-			return s
-		}
 		return defaultMsg
 	}
 
@@ -208,10 +200,7 @@ func parseGitLabErrorMessage(body []byte, defaultMsg string) string {
 		}
 	}
 
-	if defaultMsg != "" {
-		return defaultMsg
-	}
-	return strings.TrimSpace(string(body))
+	return defaultMsg
 }
 
 // Client interface method stubs (implemented in subsequent tasks)

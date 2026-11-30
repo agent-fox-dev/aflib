@@ -1,10 +1,11 @@
 package issuex
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -47,7 +48,11 @@ const (
 )
 
 // Error is a failed request: the way it failed, the request, and what the
-// forge answered, where it answered.
+// forge answered, where it answered. Every request that fails, other than
+// by the caller's context ending, fails with an *Error.
+//
+// Its message names the request, the status and the cause, never the body,
+// a redirect's Location or the client's token.
 type Error struct {
 	// Kind is the way the request failed.
 	Kind Kind
@@ -63,14 +68,29 @@ type Error struct {
 	// RetryAfter is the wait the forge stated; zero when it stated none.
 	RetryAfter time.Duration
 
-	cause error
+	// message is the forge's own account of the failure, read from its
+	// error payload, without the token.
+	message string
+	// note tells the caller what the answer may mean.
+	note string
+	// conflict marks a status the forge reports a conflict with beyond 405
+	// and 409, such as GitLab's 406.
+	conflict bool
+	cause    error
 }
 
-// Error names the request, the answer's status, if any, and the cause.
+// Error names the request, the kind of failure, the answer's status, if
+// any, and the cause.
 func (e *Error) Error() string {
 	msg := e.Method + " " + e.Path
+	if e.Kind != KindStatus && e.Kind != "" {
+		msg += ": " + strings.ReplaceAll(string(e.Kind), "_", " ")
+	}
 	if e.Status != 0 {
-		msg += fmt.Sprintf(": %d %s", e.Status, http.StatusText(e.Status))
+		msg += fmt.Sprintf(": %d %s", e.Status, cmp.Or(e.message, http.StatusText(e.Status)))
+	}
+	if e.note != "" {
+		msg += ": " + e.note
 	}
 	if e.cause != nil {
 		msg += ": " + e.cause.Error()
@@ -81,115 +101,38 @@ func (e *Error) Error() string {
 // Unwrap returns the cause of the failure.
 func (e *Error) Unwrap() error { return e.cause }
 
-// HTTPError represents an HTTP error response returned by a forge API.
-type HTTPError struct {
-	Method             string
-	Path               string
-	Status             int
-	Message            string
-	RetryAfterHeader   string
-	RateLimitReset     string
-	RateLimitRemaining string
+// Is reports the sentinel an answer stands for: ErrNotFound for a 404,
+// ErrConflict for a 405, a 409 or a conflict status of the forge's own, and
+// ErrRateLimited for a rate limit. A failure without such an answer is none
+// of them.
+func (e *Error) Is(target error) bool {
+	switch target {
+	case ErrNotFound:
+		return e.Kind == KindStatus && e.Status == http.StatusNotFound
+	case ErrConflict:
+		return e.Kind == KindStatus &&
+			(e.Status == http.StatusConflict || e.Status == http.StatusMethodNotAllowed || e.conflict)
+	case ErrRateLimited:
+		return e.Kind == KindRateLimited
+	}
+	return false
 }
 
-// Error formats the HTTPError as "<Method> <Path>: <Status> <Message>".
-func (e *HTTPError) Error() string {
-	return fmt.Sprintf("%s %s: %d %s", e.Method, e.Path, e.Status, e.Message)
-}
-
-// RetryAfter calculates the backoff duration when status is 429 or status is 403
-// with RateLimitRemaining "0". It inspects numeric seconds in Retry-After header
-// or epoch timestamp in X-RateLimit-Reset header, adds a 1-second buffer, and
-// returns the duration with true. If not rate limited or headers are missing,
-// it returns (0, false).
-func (e *HTTPError) RetryAfter() (time.Duration, bool) {
-	if e == nil {
-		return 0, false
-	}
-	if e.Status != http.StatusTooManyRequests && !e.forbiddenByRateLimit() {
-		return 0, false
-	}
-
-	if s := strings.TrimSpace(e.RetryAfterHeader); s != "" {
-		if n, err := strconv.Atoi(s); err == nil && n >= 0 {
-			return time.Duration(n)*time.Second + time.Second, true
-		}
-	}
-
-	if s := strings.TrimSpace(e.RateLimitReset); s != "" {
-		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-			d := time.Until(time.Unix(n, 0))
-			if d > 0 {
-				return d + time.Second, true
-			}
-			return time.Second, true
-		}
-	}
-
-	return 0, false
-}
-
-// IsNotFound returns true if the error wraps ErrNotFound or is an HTTPError with status 404,
-// and false otherwise.
+// IsNotFound reports whether err is, or wraps, ErrNotFound: a 404 answer.
 func IsNotFound(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, ErrNotFound) {
-		return true
-	}
-	var he *HTTPError
-	if errors.As(err, &he) && he.Status == http.StatusNotFound {
-		return true
-	}
-	return false
+	return errors.Is(err, ErrNotFound)
 }
 
-// IsConflict returns true if the error wraps ErrConflict or is an HTTPError with status 409,
-// and false otherwise.
+// IsConflict reports whether err is, or wraps, ErrConflict: a 405 or 409
+// answer, or GitLab's 406.
 func IsConflict(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, ErrConflict) {
-		return true
-	}
-	var he *HTTPError
-	if errors.As(err, &he) && he.Status == http.StatusConflict {
-		return true
-	}
-	return false
+	return errors.Is(err, ErrConflict)
 }
 
-// forbiddenByRateLimit reports a 403 that is a rate limit: the primary one
-// (no requests remaining) or GitHub's secondary one, which answers 403 while
-// requests remain and says so in its message ("You have exceeded a secondary
-// rate limit"). A 403 that is neither is a refusal, not a wait.
-func (e *HTTPError) forbiddenByRateLimit() bool {
-	return e.Status == http.StatusForbidden &&
-		(strings.TrimSpace(e.RateLimitRemaining) == "0" ||
-			strings.Contains(strings.ToLower(e.Message), "secondary rate limit"))
-}
-
-// IsRateLimited returns true if the error wraps ErrRateLimited or is an HTTPError with status 429
-// or a 403 rate limit (forbiddenByRateLimit), and false otherwise.
+// IsRateLimited reports whether err is, or wraps, ErrRateLimited: a request
+// the forge rate limited.
 func IsRateLimited(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, ErrRateLimited) {
-		return true
-	}
-	var he *HTTPError
-	if errors.As(err, &he) {
-		if he.Status == http.StatusTooManyRequests {
-			return true
-		}
-		if he.forbiddenByRateLimit() {
-			return true
-		}
-	}
-	return false
+	return errors.Is(err, ErrRateLimited)
 }
 
 // IsNoToken returns true if the error wraps ErrNoToken, and false otherwise.
@@ -198,4 +141,31 @@ func IsNoToken(err error) bool {
 		return false
 	}
 	return errors.Is(err, ErrNoToken)
+}
+
+// redacted is s with every form of token a URL may carry replaced, so that
+// an error message never repeats the credential.
+func redacted(s, token string) string {
+	if token == "" {
+		return s
+	}
+	for _, form := range []string{token, url.QueryEscape(token), url.PathEscape(token)} {
+		s = strings.ReplaceAll(s, form, "[redacted]")
+	}
+	return s
+}
+
+// scrubbed is err fit to be the cause of an *Error: err itself when no
+// message along its chain carries the token, else only its message with the
+// token redacted.
+func scrubbed(err error, token string) error {
+	if err == nil || token == "" {
+		return err
+	}
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if msg := e.Error(); redacted(msg, token) != msg {
+			return errors.New(redacted(err.Error(), token))
+		}
+	}
+	return err
 }

@@ -2,23 +2,19 @@ package issuex_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
-	"strings"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/agent-fox-dev/aflib/issuex"
 )
 
-func handleResponse(statusCode int, authenticated bool) error {
-	return issuex.HandleResponseStatus(statusCode, authenticated)
-}
-
-// TestSharedTransportBoundsResponseBody_TS_01_23 verifies TS-01-23:
-// Shared transport bounds response body reads to a maximum of 8 MB (8388608 bytes).
-// Verifies: 01-REQ-6.1
-func TestSharedTransportBoundsResponseBody_TS_01_23(t *testing.T) {
+// The exported read helpers stop at 8 MiB, and ReadResponse closes the body.
+func TestReadResponseBody_StopsAt8MiB(t *testing.T) {
 	largeBody := make([]byte, 10<<20) // 10 MB
 	for i := range largeBody {
 		largeBody[i] = byte(i % 256)
@@ -72,60 +68,88 @@ func TestSharedTransportBoundsResponseBody_TS_01_23(t *testing.T) {
 	}
 }
 
-// TestSharedTransportAnnotates404Unauthenticated_TS_01_26 verifies TS-01-26:
-// Shared transport annotates 404 on unauthenticated client with private resource guidance.
-// Verifies: 01-REQ-6.4
-func TestSharedTransportAnnotates404Unauthenticated_TS_01_26(t *testing.T) {
-	err := handleResponse(404, false)
-	if !issuex.IsNotFound(err) {
-		t.Fatalf("expected IsNotFound(err) == true, got false for unauthenticated 404")
+func TestUnreadableAnswer_FailsWithoutAResult(t *testing.T) {
+	body33 := `{"full_name":"o/r","x":"abcdefg"}`
+	for _, tc := range []struct {
+		name    string
+		limit   int64
+		handler http.HandlerFunc
+	}{
+		{"a body over the body limit", 32, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body33))
+		}},
+		{"a body that ends before its declared length", 0, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Length", "100")
+			_, _ = w.Write([]byte(`{"full_nam`))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.handler)
+			defer srv.Close()
+			c, err := issuex.New(issuex.Config{Forge: issuex.ForgeTypeGitHub, APIURL: srv.URL, Token: "tok", MaxResponseBytes: tc.limit})
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo, err := c.GetRepository(context.Background(), issuex.Repo{Owner: "o", Name: "r"})
+			var e *issuex.Error
+			if !errors.As(err, &e) || e.Kind != issuex.KindUnreadable {
+				t.Fatalf("err = %v, want an *Error of kind unreadable", err)
+			}
+			if e.Status != http.StatusOK || e.Header.Get("Content-Type") != "application/json" {
+				t.Errorf("Status %d, Content-Type %q: want the answer's", e.Status, e.Header.Get("Content-Type"))
+			}
+			if errors.Unwrap(e) == nil {
+				t.Error("no cause")
+			}
+			if repo != (issuex.Repository{}) {
+				t.Errorf("a partial result came back: %+v", repo)
+			}
+		})
 	}
-	if !strings.Contains(err.Error(), "resource may be private") {
-		t.Fatalf("expected error message to contain 'resource may be private', got: %q", err.Error())
-	}
+}
 
-	// Authenticated 404 should satisfy IsNotFound but not contain "resource may be private"
-	errAuth := handleResponse(404, true)
-	if !issuex.IsNotFound(errAuth) {
-		t.Fatalf("expected IsNotFound(errAuth) == true, got false for authenticated 404")
+func TestUnreachableForge_FailsAsUnreachable(t *testing.T) {
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(errAuth.Error(), "resource may be private") {
-		t.Fatalf("expected authenticated 404 not to contain 'resource may be private', got: %q", errAuth.Error())
-	}
+	refusedURL := "http://" + closed.Addr().String()
+	_ = closed.Close()
+	untrusted := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer untrusted.Close()
 
-	// Verify HandleResponse with http.Response objects
-	resp404Unauth := &http.Response{
-		StatusCode: http.StatusNotFound,
-		Header:     make(http.Header),
-	}
-	errResp := issuex.HandleResponse(resp404Unauth, false)
-	if !issuex.IsNotFound(errResp) || !strings.Contains(errResp.Error(), "resource may be private") {
-		t.Fatalf("expected unauthenticated 404 guidance from HandleResponse, got: %v", errResp)
-	}
-
-	// Verify 200 returns nil
-	resp200 := &http.Response{StatusCode: 200}
-	if err := issuex.HandleResponse(resp200, false); err != nil {
-		t.Fatalf("expected nil for 200 response, got: %v", err)
-	}
-
-	// Verify 409 returns IsConflict
-	resp409 := &http.Response{StatusCode: 409, Header: make(http.Header)}
-	errConflict := issuex.HandleResponse(resp409, true)
-	if !issuex.IsConflict(errConflict) {
-		t.Fatalf("expected IsConflict == true for 409, got: %v", errConflict)
-	}
-
-	// Verify 405 returns ErrConflict, as the adapters report it
-	resp405 := &http.Response{StatusCode: 405, Header: make(http.Header)}
-	if err405 := issuex.HandleResponse(resp405, true); !errors.Is(err405, issuex.ErrConflict) {
-		t.Fatalf("expected ErrConflict for 405, got: %v", err405)
-	}
-
-	// Verify 429 returns IsRateLimited
-	resp429 := &http.Response{StatusCode: 429, Header: make(http.Header)}
-	errRate := issuex.HandleResponse(resp429, true)
-	if !issuex.IsRateLimited(errRate) {
-		t.Fatalf("expected IsRateLimited == true for 429, got: %v", errRate)
+	for _, tc := range []struct {
+		name      string
+		apiURL    string
+		transport http.RoundTripper
+	}{
+		{"the host name does not resolve", "https://forge.example.com",
+			roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, &net.DNSError{Err: "no such host", Name: "forge.example.com", IsNotFound: true}
+			})},
+		{"the connection is refused", refusedURL, nil},
+		{"the TLS handshake fails", untrusted.URL, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := issuex.New(issuex.Config{Forge: issuex.ForgeTypeGitHub, APIURL: tc.apiURL, Token: "tok", Transport: tc.transport})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.GetRepository(context.Background(), issuex.Repo{Owner: "o", Name: "r"})
+			var e *issuex.Error
+			if !errors.As(err, &e) || e.Kind != issuex.KindUnreachable {
+				t.Fatalf("err = %v, want an *Error of kind unreachable", err)
+			}
+			if e.Status != 0 {
+				t.Errorf("Status = %d, want 0", e.Status)
+			}
+			if errors.Unwrap(e) == nil {
+				t.Error("no cause")
+			}
+		})
 	}
 }

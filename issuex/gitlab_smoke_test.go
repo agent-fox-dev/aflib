@@ -527,7 +527,7 @@ func TestSmoke_GitLabRateLimitBackoffAndRetry_TS_03_31(t *testing.T) {
 	})
 
 	// Step 2-5: GetRepository encounters HTTP 429 with Retry-After 2, sleeps 3s
-	// (the header plus the one second HTTPError.RetryAfter adds; see
+	// (the header plus the one second the stated wait adds; see
 	// docs/errata/03_retry_after_buffer.md), retries once, and returns Repository
 	ctx := context.Background()
 	repo, err := c.GetRepository(ctx, issuex.Repo{Owner: "group", Name: "project"})

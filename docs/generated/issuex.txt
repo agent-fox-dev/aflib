@@ -50,31 +50,19 @@ var (
 
 FUNCTIONS
 
-func HandleResponse(resp *http.Response, authenticated bool) error
-    HandleResponse inspects an HTTP response and client authentication state.
-    If the status indicates an error (status >= 400), it returns the error
-    classifyError describes; for successful responses (status < 400), it returns
-    nil.
-
-func HandleResponseStatus(statusCode int, authenticated bool) error
-    HandleResponseStatus evaluates an HTTP status code and client authentication
-    state.
-
 func IsConflict(err error) bool
-    IsConflict returns true if the error wraps ErrConflict or is an HTTPError
-    with status 409, and false otherwise.
+    IsConflict reports whether err is, or wraps, ErrConflict: a 405 or 409
+    answer, or GitLab's 406.
 
 func IsNoToken(err error) bool
     IsNoToken returns true if the error wraps ErrNoToken, and false otherwise.
 
 func IsNotFound(err error) bool
-    IsNotFound returns true if the error wraps ErrNotFound or is an HTTPError
-    with status 404, and false otherwise.
+    IsNotFound reports whether err is, or wraps, ErrNotFound: a 404 answer.
 
 func IsRateLimited(err error) bool
-    IsRateLimited returns true if the error wraps ErrRateLimited or is an
-    HTTPError with status 429 or a 403 rate limit (forbiddenByRateLimit),
-    and false otherwise.
+    IsRateLimited reports whether err is, or wraps, ErrRateLimited: a request
+    the forge rate limited.
 
 func LimitResponseBody(r io.Reader) io.Reader
     LimitResponseBody wraps an io.Reader in an io.LimitReader bounded to
@@ -277,10 +265,21 @@ type Error struct {
 	// Has unexported fields.
 }
     Error is a failed request: the way it failed, the request, and what the
-    forge answered, where it answered.
+    forge answered, where it answered. Every request that fails, other than by
+    the caller's context ending, fails with an *Error.
+
+    Its message names the request, the status and the cause, never the body,
+    a redirect's Location or the client's token.
 
 func (e *Error) Error() string
-    Error names the request, the answer's status, if any, and the cause.
+    Error names the request, the kind of failure, the answer's status, if any,
+    and the cause.
+
+func (e *Error) Is(target error) bool
+    Is reports the sentinel an answer stands for: ErrNotFound for a 404,
+    ErrConflict for a 405, a 409 or a conflict status of the forge's own,
+    and ErrRateLimited for a rate limit. A failure without such an answer is
+    none of them.
 
 func (e *Error) Unwrap() error
     Unwrap returns the cause of the failure.
@@ -302,30 +301,6 @@ const (
 func DetectForge(o Options) (ForgeType, error)
     DetectForge resolves the ForgeType from explicit configuration, environment
     variables, or the local git origin remote.
-
-type HTTPError struct {
-	Method             string
-	Path               string
-	Status             int
-	Message            string
-	RetryAfterHeader   string
-	RateLimitReset     string
-	RateLimitRemaining string
-}
-    HTTPError represents an HTTP error response returned by a forge API.
-
-func HTTPErrorFromResponse(resp *http.Response) *HTTPError
-    HTTPErrorFromResponse constructs an HTTPError from an http.Response.
-
-func (e *HTTPError) Error() string
-    Error formats the HTTPError as "<Method> <Path>: <Status> <Message>".
-
-func (e *HTTPError) RetryAfter() (time.Duration, bool)
-    RetryAfter calculates the backoff duration when status is 429 or status is
-    403 with RateLimitRemaining "0". It inspects numeric seconds in Retry-After
-    header or epoch timestamp in X-RateLimit-Reset header, adds a 1-second
-    buffer, and returns the duration with true. If not rate limited or headers
-    are missing, it returns (0, false).
 
 type Issue struct {
 	Number    int        `json:"number"`

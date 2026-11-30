@@ -3,12 +3,14 @@ package issuex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -169,20 +171,57 @@ func TestTheGitLabTokenDoesNotFollowACrossHostRedirect(t *testing.T) {
 	}
 }
 
-// Issue #222 (smaller): GitHub's secondary rate limit — 403 while requests
-// remain, saying so in its message — is a rate limit, waited out once. A 403
-// with requests remaining and no such message is a refusal (TS-01-21).
-func TestASecondaryRateLimitIsARateLimit(t *testing.T) {
-	e := &HTTPError{Status: http.StatusForbidden, RetryAfterHeader: "3", RateLimitRemaining: "4999",
-		Message: "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}
-	if wait, ok := e.RetryAfter(); !ok || wait < 3*time.Second {
-		t.Errorf("RetryAfter = %v, %v", wait, ok)
-	}
-	if !IsRateLimited(e) {
-		t.Error("IsRateLimited = false for a secondary rate limit")
-	}
-	if _, ok := (&HTTPError{Status: http.StatusForbidden, RateLimitRemaining: "4999"}).RetryAfter(); ok {
-		t.Error("a plain 403 is treated as a rate limit")
+// Issue #222 (smaller): a 429, a 403 that reports no requests remaining, and
+// GitHub's secondary rate limit (a 403 while requests remain, saying so in its
+// message) are rate limits; any other 403 is a refusal. With no wait stated,
+// each fails after its one request.
+func TestRateLimitAnswersAreToldFromOtherRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		forge  ForgeType
+		status int
+		header http.Header
+		body   string
+		want   Kind
+	}{
+		{"429", ForgeTypeGitHub, 429, nil, `{"message":"slow down"}`, KindRateLimited},
+		{"403 with no requests remaining", ForgeTypeGitHub, 403,
+			http.Header{"X-Ratelimit-Remaining": {"0"}}, `{"message":"API rate limit exceeded"}`, KindRateLimited},
+		{"gitlab 403 with no requests remaining", ForgeTypeGitLab, 403,
+			http.Header{"Ratelimit-Remaining": {"0"}}, `{"message":"403 Forbidden"}`, KindRateLimited},
+		{"403 naming a secondary rate limit", ForgeTypeGitHub, 403,
+			http.Header{"X-Ratelimit-Remaining": {"12"}}, `{"message":"You have exceeded a secondary rate limit"}`, KindRateLimited},
+		{"403 refusing the request", ForgeTypeGitHub, 403,
+			http.Header{"X-Ratelimit-Remaining": {"12"}}, `{"message":"Resource not accessible by integration"}`, KindStatus},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var count atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				count.Add(1)
+				for k, v := range tc.header {
+					w.Header()[k] = v
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			c, err := New(Config{Forge: tc.forge, APIURL: srv.URL, Token: "tok"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.GetRepository(context.Background(), Repo{Owner: "o", Name: "r"})
+			var e *Error
+			if !errors.As(err, &e) || e.Kind != tc.want {
+				t.Fatalf("err = %v, want an *Error of kind %s", err, tc.want)
+			}
+			if e.Status != tc.status {
+				t.Errorf("Status = %d, want %d", e.Status, tc.status)
+			}
+			if got := count.Load(); got != 1 {
+				t.Errorf("the forge received %d requests, want 1", got)
+			}
+		})
 	}
 }
 
