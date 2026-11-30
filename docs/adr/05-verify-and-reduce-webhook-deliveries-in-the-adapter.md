@@ -72,10 +72,11 @@ tilde (0x20 to 0x7E), else a `*DeliveryError` of `ErrDeliveryIdentity` with
 `Field` `id`; then the event name must be present and non-empty, else `Field`
 `event`. Every refusal gives the zero `Delivery`.
 
-**Reduction is shared, the mapping is the forge's.** `Reduce` decodes the
-body once: anything but one JSON object (`null`, an array, a decode error or
-trailing data) is a `*DeliveryError` of `ErrDeliveryMalformed` with `Field`
-`body`, whatever the event name. The repository is the string at
+**Reduction is shared, the mapping is the forge's.** `Reduce` reads
+every body through one decoder before the forge's mapping sees it: anything
+but one JSON object (`null`, an array, a decode error or trailing data) is
+a `*DeliveryError` of `ErrDeliveryMalformed` with `Field` `body`, whatever
+the event name. The repository is the string at
 `RepositoryField` and the sender the first string among `SenderFields`;
 absent or of another type, each is empty, never an error. The forge's
 `Events` then maps the body to forge-neutral events (`issue`, `comment`,

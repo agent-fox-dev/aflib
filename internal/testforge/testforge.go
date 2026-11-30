@@ -15,7 +15,6 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -124,45 +123,46 @@ func webhook() *issuex.WebhookScheme {
 //	{"action": "opened", "ticket": {"number": 1, "url": "...", "title": "..."}, ...}
 const ticketEvent = "ticket"
 
-// ticketBody is what the test forge reads of a ticket delivery's body.
-type ticketBody struct {
-	Action string `json:"action"`
-	Ticket struct {
-		Number *int   `json:"number"`
-		URL    string `json:"url"`
-		Title  string `json:"title"`
-	} `json:"ticket"`
-}
-
 // events reduces a body issuex has already read as one JSON object: an
 // opened ticket is one issue opened event, which requires the ticket's
-// number; every other event or action is none. A field of another JSON type
-// is refused, naming it.
+// number, an integer; every other event or action is none. Names match
+// exactly, and a field the mapping does not require that is absent or of
+// another JSON type is left empty, as for every forge (ADR 05).
 func events(event string, body []byte) ([]issuex.Event, error) {
 	if event != ticketEvent {
 		return nil, nil
 	}
-	var b ticketBody
-	if err := json.Unmarshal(body, &b); err != nil {
-		var te *json.UnmarshalTypeError
-		if errors.As(err, &te) && te.Field != "" {
-			return nil, &issuex.DeliveryError{Field: te.Field, Err: issuex.ErrDeliveryMalformed}
-		}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(body, &top); err != nil {
 		return nil, &issuex.DeliveryError{Field: "body", Err: issuex.ErrDeliveryMalformed}
 	}
-	if b.Action != "opened" {
+	if text(top["action"]) != "opened" {
 		return nil, nil
 	}
-	if b.Ticket.Number == nil {
+	var ticket map[string]json.RawMessage
+	if json.Unmarshal(top["ticket"], &ticket) != nil {
+		ticket = nil
+	}
+	var number *int
+	if json.Unmarshal(ticket["number"], &number) != nil || number == nil {
 		return nil, &issuex.DeliveryError{Field: "ticket.number", Err: issuex.ErrDeliveryMalformed}
 	}
 	return []issuex.Event{{
 		Kind:   issuex.EventIssue,
-		Action: b.Action,
-		Number: *b.Ticket.Number,
-		URL:    b.Ticket.URL,
-		Title:  b.Ticket.Title,
+		Action: "opened",
+		Number: *number,
+		URL:    text(ticket["url"]),
+		Title:  text(ticket["title"]),
 	}}, nil
+}
+
+// text is a JSON string's value; empty when raw is absent or not a string.
+func text(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return s
 }
 
 func namesTestForge(s string) bool {

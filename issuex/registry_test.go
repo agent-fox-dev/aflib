@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -187,5 +188,27 @@ func TestNew_TellsTheForgeFromTheAPIURLThenTheRemoteURL(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Register keeps its own copy of a scheme, so changing the scheme after
+// registration changes nothing; and a forge registered without a scheme is
+// passed over when the forge of a delivery is asked for.
+func TestRegister_KeepsItsOwnCopyOfTheWebhookScheme(t *testing.T) {
+	registerTestForge()
+	scheme := &WebhookScheme{Header: "X-Copy-Test-Token", IDHeaders: []string{"X-Copy-Test-Delivery"}, EventHeader: "X-Copy-Test-Event"}
+	Register(Forge{Name: "webhook-copy-test", New: func(Config) (Client, error) { return NewNoOp(), nil }, Webhook: scheme})
+	scheme.Header = "X-Changed"
+	scheme.IDHeaders[0] = "X-Changed"
+
+	f, ok := DeliveryForge(http.Header{"X-Copy-Test-Token": {"s"}})
+	if !ok || f.Name != "webhook-copy-test" || !slices.Equal(f.Webhook.IDHeaders, []string{"X-Copy-Test-Delivery"}) {
+		t.Errorf("DeliveryForge(the registered header) = %q, %v with id headers %v; want webhook-copy-test with its id headers as registered", f.Name, ok, f.Webhook)
+	}
+	if f, ok := DeliveryForge(http.Header{"X-Changed": {"s"}}); ok {
+		t.Errorf("DeliveryForge(the header set after registration) = %q, want none", f.Name)
+	}
+	if f, ok := DeliveryForge(http.Header{"Authorization": {"Bearer t"}}); ok {
+		t.Errorf("DeliveryForge(no forge's header) = %q, want none: a forge without a scheme recognises nothing", f.Name)
 	}
 }

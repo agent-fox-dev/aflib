@@ -246,7 +246,7 @@ GitLab's `user.username` (`user_username` in a push body). The mapping:
 |---|---|---|---|
 | GitHub | `issues`: `opened`, `edited`, `closed`, `reopened` | `issue` with that action: number, `html_url`, title, label names | `issue.number` |
 | GitHub | `issues`: `labeled`, `unlabeled` | the same, with `Label` | `issue.number`, `label.name` |
-| GitHub | `issue_comment`: `created` | `comment` `created`: number, comment `html_url`, `OnPullRequest` when `issue.pull_request` is present | `issue.number` |
+| GitHub | `issue_comment`: `created` | `comment` `created`: number, comment `html_url`, `OnPullRequest` when `issue.pull_request` is present and not null | `issue.number` |
 | GitHub | `pull_request`: `opened`, `reopened`, `synchronize` | `pull_request` with that action: number, `html_url`, head and base `ref` | `pull_request.number` |
 | GitHub | `pull_request`: `closed` | `merged` when `pull_request.merged` is true, else `closed` | `pull_request.number` |
 | GitHub | `push` | `push`: `ref`, `before`, `after` | `ref` |

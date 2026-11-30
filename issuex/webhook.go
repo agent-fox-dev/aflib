@@ -37,7 +37,14 @@ type DeliveryError struct {
 	Err error
 }
 
-func (e *DeliveryError) Error() string { return e.Err.Error() + ": " + e.Field }
+// Error is the sentinel's message and the field; a DeliveryError a forge built
+// without a sentinel still names its field.
+func (e *DeliveryError) Error() string {
+	if e.Err == nil {
+		return "webhook delivery refused: " + e.Field
+	}
+	return e.Err.Error() + ": " + e.Field
+}
 
 // Unwrap returns Err, so errors.Is finds the sentinel.
 func (e *DeliveryError) Unwrap() error { return e.Err }

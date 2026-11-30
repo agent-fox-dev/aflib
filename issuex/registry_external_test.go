@@ -98,9 +98,12 @@ func TestDeliveryForge_AnswersTheFirstForgeWhoseSchemeRecognisesTheHeaders(t *te
 				return
 			}
 			// The answer is a copy: changing its scheme changes no registration.
+			ids := slices.Clone(f.Webhook.IDHeaders)
 			f.Webhook.Header = "X-Changed"
-			if again, _ := issuex.DeliveryForge(tc.h); again.Name != tc.want {
-				t.Errorf("DeliveryForge(%v) = %q after a change to an earlier answer, want %q", tc.h, again.Name, tc.want)
+			f.Webhook.IDHeaders[0] = "X-Changed"
+			again, _ := issuex.DeliveryForge(tc.h)
+			if again.Name != tc.want || !slices.Equal(again.Webhook.IDHeaders, ids) {
+				t.Errorf("DeliveryForge(%v) = %q with id headers %v after a change to an earlier answer, want %q with %v", tc.h, again.Name, again.Webhook.IDHeaders, tc.want, ids)
 			}
 		})
 	}
@@ -131,6 +134,12 @@ func TestWebhookScheme_ReducesTheTestForgesOwnPayloadByTheSharedRules(t *testing
 		{"another event", "build", `{"action":"opened",` + ticket + `,` + named + `}`, nil, "o/r", "ada", ""},
 		{"an opened ticket without its number", "ticket", `{"action":"opened","ticket":{"title":"A bug"},` + named + `}`, nil, "", "", "ticket.number"},
 		{"an opened ticket whose number is a string", "ticket", `{"action":"opened","ticket":{"number":"1"},` + named + `}`, nil, "", "", "ticket.number"},
+		{"an opened ticket whose number is null", "ticket", `{"action":"opened","ticket":{"number":null},` + named + `}`, nil, "", "", "ticket.number"},
+		{"a closed ticket whose title is a number", "ticket", `{"action":"closed","ticket":{"number":1,"title":5},` + named + `}`, nil, "o/r", "ada", ""},
+		{"an action that is a number", "ticket", `{"action":5,` + ticket + `,` + named + `}`, nil, "o/r", "ada", ""},
+		{"an opened ticket in upper-case names", "ticket", `{"ACTION":"opened","TICKET":{"NUMBER":1},` + named + `}`, nil, "o/r", "ada", ""},
+		{"an opened ticket whose title and url are numbers", "ticket", `{"action":"opened","ticket":{"number":1,"url":2,"title":3},` + named + `}`,
+			[]issuex.Event{{Kind: issuex.EventIssue, Action: "opened", Number: 1}}, "o/r", "ada", ""},
 		{"an array", "ticket", `[]`, nil, "", "", "body"},
 		{"two objects", "ticket", `{} {}`, nil, "", "", "body"},
 	} {

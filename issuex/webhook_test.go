@@ -208,3 +208,19 @@ func TestWebhookScheme_RefusesABodyThatIsNotOneJSONObject(t *testing.T) {
 		}
 	}
 }
+
+// A DeliveryError a forge builds without a sentinel still names its field
+// rather than failing whoever prints it.
+func TestDeliveryError_NamesTheFieldWithoutASentinel(t *testing.T) {
+	for _, tc := range []struct {
+		err  *DeliveryError
+		want string
+	}{
+		{&DeliveryError{Field: "ticket.number", Err: ErrDeliveryMalformed}, "malformed webhook delivery body: ticket.number"},
+		{&DeliveryError{Field: "ticket.number"}, "webhook delivery refused: ticket.number"},
+	} {
+		if got := tc.err.Error(); got != tc.want {
+			t.Errorf("Error() = %q, want %q", got, tc.want)
+		}
+	}
+}

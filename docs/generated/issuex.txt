@@ -308,6 +308,8 @@ type DeliveryError struct {
     (ErrDeliveryMalformed).
 
 func (e *DeliveryError) Error() string
+    Error is the sentinel's message and the field; a DeliveryError a forge built
+    without a sentinel still names its field.
 
 func (e *DeliveryError) Unwrap() error
     Unwrap returns Err, so errors.Is finds the sentinel.

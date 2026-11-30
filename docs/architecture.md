@@ -191,8 +191,10 @@ holds the registry, a list in registration order behind a lock.
   identity under one `ErrDeliveryUnverified`, the id and event name, and one
   decoder that reads a body as exactly one JSON object and gives the
   repository and the sender; the forge's `Authenticates` and `Events` hold
-  its signature check and its mapping to forge-neutral events, reading
-  fields through an unexported dotted-path reader
+  its signature check and its mapping to forge-neutral events. GitHub's
+  and GitLab's mappings read the body again through an unexported
+  dotted-path reader; a forge registered outside `issuex`, such as the test
+  forge, reads it with `encoding/json`
   ([ADR 05](adr/05-verify-and-reduce-webhook-deliveries-in-the-adapter.md)).
   Payload fixtures of both forges are in `issuex/testdata/webhook/`.
 
