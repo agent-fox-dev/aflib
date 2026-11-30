@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -83,13 +81,10 @@ func (c *idleCloser) CloseIdleConnections() { c.closed.Add(1) }
 // 02-REQ-1.4, 03-REQ-1.5: Close closes the idle connections of the transport it
 // was given.
 func TestClose_ClosesIdleTransportConnections(t *testing.T) {
-	for name, build := range map[string]func(*http.Client) (Client, error){
-		"github": func(hc *http.Client) (Client, error) { return NewGitHub(Options{Token: "t", HTTPClient: hc}) },
-		"gitlab": func(hc *http.Client) (Client, error) { return NewGitLab(Options{Token: "t", HTTPClient: hc}) },
-	} {
-		t.Run(name, func(t *testing.T) {
+	for _, forge := range []ForgeType{ForgeTypeGitHub, ForgeTypeGitLab} {
+		t.Run(string(forge), func(t *testing.T) {
 			spy := &idleCloser{}
-			c, err := build(&http.Client{Transport: spy})
+			c, err := New(Config{Forge: forge, Token: "t", Transport: spy})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -103,71 +98,36 @@ func TestClose_ClosesIdleTransportConnections(t *testing.T) {
 	}
 }
 
-// 01-REQ-4.2..4.6: the forge NewWithOptions resolves is the one the input names,
-// not merely some client: GitHub and GitLab URLs, environment variables and the
-// origin remote each yield the matching adapter.
-func TestNewWithOptions_ResolvesTheMatchingAdapter(t *testing.T) {
-	clear := func(t *testing.T) {
-		for _, v := range []string{"GITHUB_API_URL", "GITHUB_TOKEN", "GH_TOKEN", "GITLAB_API_URL", "GITLAB_TOKEN"} {
-			t.Setenv(v, "")
-		}
-	}
+// The forge New resolves is the one the input names, not merely some client:
+// an API URL naming GitHub or GitLab, and a named forge with no API URL, each
+// yield the matching adapter at the matching address.
+func TestNew_ResolvesTheMatchingAdapter(t *testing.T) {
 	typeOf := func(c Client) string { return fmt.Sprintf("%T", c) }
 
-	t.Run("explicit base URLs", func(t *testing.T) {
-		clear(t)
-		for opts, want := range map[string]string{
+	t.Run("API URLs", func(t *testing.T) {
+		for apiURL, want := range map[string]string{
 			"https://api.github.com":            "*issuex.githubClient",
 			"https://gitlab.example.com/api/v4": "*issuex.gitlabClient",
 		} {
-			c, err := NewWithOptions(Options{BaseURL: opts})
+			c, err := New(Config{APIURL: apiURL})
 			if err != nil {
-				t.Fatalf("%s: %v", opts, err)
+				t.Fatalf("%s: %v", apiURL, err)
 			}
 			if got := typeOf(c); got != want {
-				t.Errorf("BaseURL %s resolved to %s, want %s", opts, got, want)
-			}
-			ft, derr := DetectForge(Options{BaseURL: opts})
-			if derr != nil || (ft == ForgeTypeGitHub) != strings.Contains(want, "github") {
-				t.Errorf("DetectForge(%s) = %v, %v", opts, ft, derr)
-			}
-		}
-	})
-
-	t.Run("environment", func(t *testing.T) {
-		for _, tc := range []struct{ env, val, want string }{
-			{"GITHUB_TOKEN", "x", "*issuex.githubClient"},
-			{"GH_TOKEN", "x", "*issuex.githubClient"},
-			{"GITLAB_TOKEN", "x", "*issuex.gitlabClient"},
-		} {
-			clear(t)
-			t.Setenv(tc.env, tc.val)
-			dir := t.TempDir()
-			old, _ := os.Getwd()
-			if err := os.Chdir(dir); err != nil {
-				t.Fatal(err)
-			}
-			c, err := NewWithOptions(Options{})
-			_ = os.Chdir(old)
-			if err != nil {
-				t.Fatalf("%s: %v", tc.env, err)
-			}
-			if got := typeOf(c); got != tc.want {
-				t.Errorf("%s resolved to %s, want %s", tc.env, got, tc.want)
+				t.Errorf("API URL %s resolved to %s, want %s", apiURL, got, want)
 			}
 		}
 	})
 
 	t.Run("default endpoints", func(t *testing.T) {
-		clear(t)
-		gh, err := NewGitHub(Options{Token: "x"})
+		gh, err := New(Config{Forge: ForgeTypeGitHub, Token: "x"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got := gh.(*githubClient).baseURL; got != "https://api.github.com" {
 			t.Errorf("GitHub default base URL = %q", got)
 		}
-		gl, err := NewGitLab(Options{Token: "x"})
+		gl, err := New(Config{Forge: ForgeTypeGitLab, Token: "x"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -177,62 +137,12 @@ func TestNewWithOptions_ResolvesTheMatchingAdapter(t *testing.T) {
 	})
 }
 
-// 01-REQ-4.4, 01-REQ-4.5: GITHUB_API_URL and GITLAB_API_URL name where the
-// requests go, and the credential travels with them in the forge's own header.
-func TestNewWithOptions_HonoursTheAPIURLVariables(t *testing.T) {
-	for _, v := range []string{"GITHUB_API_URL", "GITHUB_TOKEN", "GH_TOKEN", "GITLAB_API_URL", "GITLAB_TOKEN"} {
-		t.Setenv(v, "")
-	}
-	nonGit := t.TempDir()
-	old, _ := os.Getwd()
-	if err := os.Chdir(nonGit); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = os.Chdir(old) }()
-	repo := Repo{Owner: "o", Name: "r"}
-
-	t.Run("github", func(t *testing.T) {
-		srv, rec := recordingServer(t, func(request) (int, string) { return 200, `{"full_name": "o/r"}` })
-		t.Setenv("GITHUB_API_URL", srv.URL+"/api/v3")
-		t.Setenv("GITHUB_TOKEN", "gh-secret")
-		c, err := NewWithOptions(Options{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := c.GetRepository(context.Background(), repo); err != nil {
-			t.Fatalf("GetRepository: %v", err)
-		}
-		got := rec.find("GET", "/api/v3/repos/o/r")
-		if len(got) != 1 || got[0].Header.Get("Authorization") != "Bearer gh-secret" {
-			t.Errorf("requests = %+v, want one GET /api/v3/repos/o/r with the bearer token", rec.all())
-		}
-	})
-
-	t.Run("gitlab", func(t *testing.T) {
-		srv, rec := recordingServer(t, func(request) (int, string) { return 200, `{"path_with_namespace": "o/r"}` })
-		t.Setenv("GITHUB_API_URL", "")
-		t.Setenv("GITLAB_API_URL", srv.URL) // without /api/v4: it is added
-		t.Setenv("GITLAB_TOKEN", "gl-secret")
-		c, err := NewWithOptions(Options{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := c.GetRepository(context.Background(), repo); err != nil {
-			t.Fatalf("GetRepository: %v", err)
-		}
-		got := rec.find("GET", "/api/v4/projects/o/r")
-		if len(got) != 1 || got[0].Header.Get("PRIVATE-TOKEN") != "gl-secret" {
-			t.Errorf("requests = %+v, want one GET /api/v4/projects/o%%2Fr with PRIVATE-TOKEN", rec.all())
-		}
-	})
-}
-
 // 02-REQ-5.6, 02-REQ-6.3: ClosePullRequest and PostReviewComment send what the
 // contract says; the caller observes the requests, so a call that sends nothing
 // fails.
 func TestGitHub_PRWritesSendTheirRequests(t *testing.T) {
 	srv, rec := recordingServer(t, func(request) (int, string) { return 200, `{}` })
-	c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 7}
 
 	if err := c.ClosePullRequest(context.Background(), ref); err != nil {
@@ -265,7 +175,7 @@ func TestGitHub_GetPRStateReportsEachState(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := recordingServer(t, func(request) (int, string) { return 200, tc.json })
-			c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 			st, err := c.GetPRState(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 5})
 			if err != nil {
 				t.Fatal(err)
@@ -293,7 +203,7 @@ func TestGitHub_MergePullRequestMethodAndConflicts(t *testing.T) {
 
 	t.Run("no method enabled: merge_method is omitted", func(t *testing.T) {
 		srv, rec := recordingServer(t, mergeRepo(`{"allow_merge_commit": false, "allow_squash_merge": false, "allow_rebase_merge": false}`))
-		c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+		c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 		if _, err := c.MergePullRequest(context.Background(), ref, MergeOptions{Method: MergeMethodDefault}); err != nil {
 			t.Fatal(err)
 		}
@@ -313,7 +223,7 @@ func TestGitHub_MergePullRequestMethodAndConflicts(t *testing.T) {
 			{`{"allow_merge_commit": false, "allow_squash_merge": false, "allow_rebase_merge": true}`, "rebase"},
 		} {
 			srv, rec := recordingServer(t, mergeRepo(tc.allow))
-			c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 			if _, err := c.MergePullRequest(context.Background(), ref, MergeOptions{Method: MergeMethodDefault}); err != nil {
 				t.Fatal(err)
 			}
@@ -327,7 +237,7 @@ func TestGitHub_MergePullRequestMethodAndConflicts(t *testing.T) {
 	for _, status := range []int{http.StatusMethodNotAllowed, http.StatusConflict} {
 		t.Run(fmt.Sprintf("%d is a conflict", status), func(t *testing.T) {
 			srv, _ := recordingServer(t, func(request) (int, string) { return status, `{"message": "not mergeable"}` })
-			c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 			_, err := c.MergePullRequest(context.Background(), ref, MergeOptions{Method: MergeMethodSquash})
 			if !IsConflict(err) || !errors.Is(err, ErrConflict) {
 				t.Errorf("status %d: err = %v, want ErrConflict", status, err)
@@ -340,7 +250,7 @@ func TestGitHub_MergePullRequestMethodAndConflicts(t *testing.T) {
 // sends one PUT that names them.
 func TestGitLab_AddLabelsSendsNothingWhenThereAreNone(t *testing.T) {
 	srv, rec := recordingServer(t, func(request) (int, string) { return 200, `{"iid": 1}` })
-	c, err := NewGitLab(Options{BaseURL: srv.URL, Token: "tok"})
+	c, err := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL, Token: "tok"})
 	if err != nil {
 		t.Fatal(err)
 	}

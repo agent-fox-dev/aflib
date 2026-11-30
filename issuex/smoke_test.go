@@ -21,18 +21,15 @@ import (
 // Given: a caller instantiating a client with NoOp enabled
 // When: the caller initializes NoOpClient and executes an issue creation workflow
 // Then:
-// - NewWithOptions returns an active NoOpClient
+// - NewNoOp returns an active NoOpClient
 // - Authenticated() returns false
 // - CreateIssue executes silently returning a zero Issue and nil error
 func TestSmoke_NoOpClientSilentIssueCreation_TS_01_30(t *testing.T) {
-	// Step 1: caller invokes NewWithOptions with Options{NoOp: true}
-	// Step 2: client factory instantiates and returns a NoOpClient instance
-	client, err := issuex.NewWithOptions(issuex.Options{NoOp: true})
-	if err != nil {
-		t.Fatalf("expected NewWithOptions(NoOp: true) to succeed, got error: %v", err)
-	}
+	// Step 1: caller invokes NewNoOp, the one way to a no-op client
+	// Step 2: NewNoOp returns a NoOpClient instance
+	var client issuex.Client = issuex.NewNoOp()
 	if client == nil {
-		t.Fatal("expected non-nil Client from NewWithOptions")
+		t.Fatal("expected non-nil Client from NewNoOp")
 	}
 
 	// Verify the concrete type is *NoOpClient
@@ -378,12 +375,13 @@ func TestSmoke_GitHubIssueLifecycle_TS_02_25(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. Construct authenticated client targeting mock server
-	c, err := issuex.NewGitHub(issuex.Options{
-		BaseURL: srv.URL,
-		Token:   "ghp_mocktoken",
+	c, err := issuex.New(issuex.Config{
+		Forge:  issuex.ForgeTypeGitHub,
+		APIURL: srv.URL,
+		Token:  "ghp_mocktoken",
 	})
 	if err != nil {
-		t.Fatalf("NewGitHub failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	if !c.Authenticated() {
 		t.Fatal("expected authenticated client")
@@ -458,7 +456,7 @@ func TestSmoke_GitHubIssueLifecycle_TS_02_25(t *testing.T) {
 // TestSmoke_PullRequestWorkflowAndDefaultMerge_TS_02_26 verifies TS-02-26:
 // Pull request check runs inspection, review commenting, and repository-policy merge end-to-end flow.
 // Verifies: 02-PATH-2
-// Given: an authenticated GitHub client configured via NewWithOptions targeting a repository with merge commit policy
+// Given: an authenticated GitHub client configured via New targeting a repository with merge commit policy
 // When: reading a pull request, inspecting CI check runs, submitting a review comment, and executing repository default merge
 // Then:
 // - PR metadata and head SHA are resolved
@@ -580,18 +578,18 @@ func TestSmoke_PullRequestWorkflowAndDefaultMerge_TS_02_26(t *testing.T) {
 
 	ctx := context.Background()
 
-	// 1. Invoke NewWithOptions targeting GitHub repository
-	c, err := issuex.NewWithOptions(issuex.Options{
+	// 1. Invoke New targeting GitHub repository
+	c, err := issuex.New(issuex.Config{
 		Repo:      issuex.Repo{Owner: "agentfox", Name: "agent-fox"},
 		RemoteURL: "https://github.com/agentfox/agent-fox.git",
 		Token:     "ghp_mocktoken",
-		BaseURL:   srv.URL,
+		APIURL:    srv.URL,
 	})
 	if err != nil {
-		t.Fatalf("NewWithOptions failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	if c == nil {
-		t.Fatal("expected non-nil Client from NewWithOptions")
+		t.Fatal("expected non-nil Client from New")
 	}
 
 	ref := issuex.IssueRef{Repo: issuex.Repo{Owner: "agentfox", Name: "agent-fox"}, Number: 10}

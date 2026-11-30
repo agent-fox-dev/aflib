@@ -30,11 +30,9 @@ func withAdapter(t *testing.T, forge ForgeType, factory func(Config) (Client, er
 	})
 }
 
-// NewWithOptions builds the client through the adapter registered for the
-// forge it resolves, so the registry is what decides, not a branch in the
-// factory.
-func TestNewWithOptions_BuildsThroughTheRegisteredAdapter(t *testing.T) {
-	ClearForgeEnv(t)
+// New builds the client through the adapter registered for the forge it
+// resolves, so the registry is what decides, not a branch in New.
+func TestNew_BuildsThroughTheRegisteredAdapter(t *testing.T) {
 	spy := NewNoOp()
 	var got Config
 	withAdapter(t, ForgeTypeGitHub, func(cfg Config) (Client, error) {
@@ -42,15 +40,15 @@ func TestNewWithOptions_BuildsThroughTheRegisteredAdapter(t *testing.T) {
 		return spy, nil
 	})
 
-	client, err := NewWithOptions(Options{BaseURL: "https://api.github.com", Token: "t"})
+	client, err := New(Config{APIURL: "https://api.github.com", Token: "t"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if client != spy {
-		t.Errorf("NewWithOptions returned %T, want the registered adapter's client", client)
+		t.Errorf("New returned %T, want the registered adapter's client", client)
 	}
 	if got.APIURL != "https://api.github.com" || got.Token != "t" {
-		t.Errorf("the adapter received %+v, want the resolved options", got)
+		t.Errorf("the adapter received %+v, want the resolved Config", got)
 	}
 }
 

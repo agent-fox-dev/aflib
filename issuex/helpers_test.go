@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -117,4 +118,41 @@ func (s *RecordingServer) Requests() []*http.Request {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]*http.Request(nil), s.requests...)
+}
+
+// GitRepo makes a git working tree whose origin remote is origin, and skips
+// the test when git is not installed.
+func GitRepo(t *testing.T, origin string) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	dir := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", origin}} {
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	return dir
+}
+
+// newTestGitHubClient is the GitHub adapter New builds from cfg.
+func newTestGitHubClient(cfg Config) *githubClient {
+	cfg.Forge = ForgeTypeGitHub
+	c, err := New(cfg)
+	if err != nil {
+		panic(err)
+	}
+	return c.(*githubClient)
+}
+
+// newTestGitLabClient is the GitLab adapter New builds from cfg.
+func newTestGitLabClient(cfg Config) *gitlabClient {
+	cfg.Forge = ForgeTypeGitLab
+	c, err := New(cfg)
+	if err != nil {
+		panic(err)
+	}
+	return c.(*gitlabClient)
 }

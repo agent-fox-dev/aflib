@@ -6,28 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 )
-
-// Options configures client creation for Git forge operations.
-type Options struct {
-	BaseURL    string
-	Token      string
-	HTTPClient *http.Client
-	UserAgent  string
-	NoOp       bool
-	Repo       Repo
-	RemoteURL  string
-	// Dir is the working tree whose origin remote decides the forge when
-	// nothing else does. Empty means the process's working directory.
-	Dir string
-	// withholdEnvToken is set by forge detection when the API base it chose
-	// is not the host the environment's token is configured for: the client
-	// then sends no token rather than another host's.
-	withholdEnvToken bool
-}
 
 // Config is everything a client is built from. Nothing is read from the
 // process environment: an empty field means its default, never a value
@@ -63,11 +44,6 @@ type Config struct {
 	// RemoteURL is the repository's git remote, whose host tells the forge
 	// and the default API URL when nothing else does.
 	RemoteURL string
-
-	// httpClient is the client an Options constructor hands an adapter when
-	// the caller supplies one: it is used as is and bounds each request
-	// itself, so no deadline is added to it. New never sets it.
-	httpClient *http.Client
 }
 
 // defaultTimeout is the deadline of one request when the Config names none.
@@ -102,12 +78,8 @@ func (cfg Config) withDefaults() Config {
 // connection is the client an adapter sends with and the deadline it puts on
 // each request: one client per issuex client, around the configured
 // transport, following redirects on the request's own origin only, the same
-// for every forge. A client supplied through Options bounds its requests
-// itself, as it always has.
+// for every forge.
 func (cfg Config) connection() (*http.Client, time.Duration) {
-	if cfg.httpClient != nil {
-		return cfg.httpClient, 0
-	}
 	return &http.Client{Transport: cfg.Transport, CheckRedirect: sameOriginRedirects}, cfg.Timeout
 }
 
@@ -170,34 +142,4 @@ func withoutUserinfo(raw string) string {
 		return scheme + "://" + rest
 	}
 	return rest
-}
-
-// optionsConfig is the Config the Options constructors build a forge's
-// adapter from, as they always have: an empty BaseURL is the forge's API URL
-// variable, else its public API, and an empty Token is the environment's,
-// unless forge detection withheld it.
-func optionsConfig(ft ForgeType, o Options) Config {
-	envVar, publicAPI := "GITHUB_API_URL", githubPublicAPI
-	if ft == ForgeTypeGitLab {
-		envVar, publicAPI = "GITLAB_API_URL", gitlabPublicAPI
-	}
-	apiURL := strings.TrimRight(strings.TrimSpace(o.BaseURL), "/")
-	if apiURL == "" {
-		apiURL = strings.TrimRight(strings.TrimSpace(cmp.Or(os.Getenv(envVar), publicAPI)), "/")
-	}
-	token := strings.TrimSpace(o.Token)
-	if token == "" && !o.withholdEnvToken {
-		token = envToken(ft)
-	}
-	// A supplied client is used as is: its timeout, or the lack of one, is
-	// the caller's choice. Without one, the client is New's.
-	return Config{
-		Forge:      ft,
-		APIURL:     apiURL,
-		Token:      token,
-		UserAgent:  o.UserAgent,
-		Repo:       o.Repo,
-		RemoteURL:  o.RemoteURL,
-		httpClient: o.HTTPClient,
-	}.withDefaults()
 }

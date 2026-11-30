@@ -46,9 +46,9 @@ func TestGitLab_CreateIssue_TS_03_9(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := NewGitLab(Options{BaseURL: srv.URL, Token: "glpat-tok"})
+	c, err := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL, Token: "glpat-tok"})
 	if err != nil {
-		t.Fatalf("NewGitLab failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	iss, err := c.CreateIssue(context.Background(), Repo{Owner: "org", Name: "repo"}, CreateIssueRequest{
 		Title:  "Bug title",
@@ -74,9 +74,9 @@ func TestGitLab_CreateIssue_TS_03_9(t *testing.T) {
 
 // TS-03-10: Issue lifecycle and label mutations without token are rejected with ErrNoToken
 func TestGitLab_UnauthenticatedMutations_TS_03_10(t *testing.T) {
-	c, err := NewGitLab(Options{BaseURL: "https://gitlab.example.com"})
+	c, err := New(Config{Forge: ForgeTypeGitLab, APIURL: "https://gitlab.example.com"})
 	if err != nil {
-		t.Fatalf("NewGitLab failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 1}
 
@@ -137,9 +137,9 @@ func TestGitLab_ReadIssue_TS_03_11(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := NewGitLab(Options{BaseURL: srv.URL, Token: "tok"})
+	c, err := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL, Token: "tok"})
 	if err != nil {
-		t.Fatalf("NewGitLab failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	thread, err := c.ReadIssue(context.Background(), IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 5})
 	if err != nil {
@@ -183,9 +183,9 @@ func TestGitLab_ReadIssue_CommentsErrAndUnauth404_TS_03_12(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cAuth, err := NewGitLab(Options{BaseURL: srv.URL, Token: "tok"})
+	cAuth, err := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL, Token: "tok"})
 	if err != nil {
-		t.Fatalf("NewGitLab failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	thread, err := cAuth.ReadIssue(context.Background(), IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 7})
 	if err != nil {
@@ -198,9 +198,9 @@ func TestGitLab_ReadIssue_CommentsErrAndUnauth404_TS_03_12(t *testing.T) {
 		t.Errorf("expected non-nil CommentsErr, got nil")
 	}
 
-	cUnauth, err := NewGitLab(Options{BaseURL: srv.URL})
+	cUnauth, err := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL})
 	if err != nil {
-		t.Fatalf("NewGitLab failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	_, errNotFound := cUnauth.ReadIssue(context.Background(), IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 99})
 	if !IsNotFound(errNotFound) {
@@ -244,9 +244,9 @@ func TestGitLab_UpdateAndCloseIssue_TS_03_13(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := NewGitLab(Options{BaseURL: srv.URL, Token: "tok"})
+	c, err := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL, Token: "tok"})
 	if err != nil {
-		t.Fatalf("NewGitLab failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 12}
 	newBody := "new body"
@@ -299,9 +299,9 @@ func TestGitLab_ListIssues_TS_03_14(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := NewGitLab(Options{BaseURL: srv.URL, Token: "tok"})
+	c, err := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL, Token: "tok"})
 	if err != nil {
-		t.Fatalf("NewGitLab failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	list, err := c.ListIssues(context.Background(), Repo{Owner: "org", Name: "repo"}, IssueFilter{
 		State:     "open",
@@ -344,9 +344,9 @@ func TestGitLab_Comments_TS_03_15(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := NewGitLab(Options{BaseURL: srv.URL, Token: "tok"})
+	c, err := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL, Token: "tok"})
 	if err != nil {
-		t.Fatalf("NewGitLab failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 1}
 	url, err := c.AddComment(context.Background(), ref, "a note")
@@ -401,9 +401,9 @@ func TestGitLab_NoteURLFallback(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			c, err := NewGitLab(Options{BaseURL: srv.URL + tc.prefix + "/api/v4", Token: "tok"})
+			c, err := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL + tc.prefix + "/api/v4", Token: "tok"})
 			if err != nil {
-				t.Fatalf("NewGitLab failed: %v", err)
+				t.Fatalf("New failed: %v", err)
 			}
 			ref := IssueRef{Repo: tc.repo, Number: 1}
 			want := srv.URL + tc.prefix + "/" + tc.path + "/-/issues/1#note_77"
@@ -448,9 +448,9 @@ func TestGitLab_AddAndRemoveLabels_TS_03_16(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := NewGitLab(Options{BaseURL: srv.URL, Token: "tok"})
+	c, err := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL, Token: "tok"})
 	if err != nil {
-		t.Fatalf("NewGitLab failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 1}
 
@@ -501,9 +501,9 @@ func TestGitLab_CreateLabel_TS_03_17(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := NewGitLab(Options{BaseURL: srv.URL, Token: "tok"})
+	c, err := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL, Token: "tok"})
 	if err != nil {
-		t.Fatalf("NewGitLab failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	repo := Repo{Owner: "org", Name: "repo"}
 

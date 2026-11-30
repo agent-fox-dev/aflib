@@ -5,11 +5,11 @@ import "testing"
 // Each forge reports the largest body it accepts, and a client that reports
 // none gets the smallest known limit, GitHub's.
 func TestMaxBodyLengthPerForge(t *testing.T) {
-	gh, err := NewGitHub(Options{Token: "t"})
+	gh, err := New(Config{Forge: ForgeTypeGitHub, Token: "t"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	gl, err := NewGitLab(Options{Token: "t"})
+	gl, err := New(Config{Forge: ForgeTypeGitLab, Token: "t"})
 	if err != nil {
 		t.Fatal(err)
 	}

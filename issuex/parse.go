@@ -2,8 +2,6 @@ package issuex
 
 import (
 	"net/url"
-	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 )
@@ -30,14 +28,13 @@ func ParseRepo(s string) (Repo, bool) {
 	return Repo{Owner: owner, Name: name}, true
 }
 
-// isSupportedHost reports whether host belongs to a recognized GitHub or GitLab forge.
-func isSupportedHost(host string) bool {
+// namesAForge reports whether a host's name holds github or gitlab, which is
+// how ParseRemote and ParseIssueURL recognise a forge's host: they read no
+// environment variable, so a self-hosted host named only by an API URL
+// variable is Env's to recognise.
+func namesAForge(host string) bool {
 	h := normHost(host)
-	if h == "" {
-		return false
-	}
-	return strings.Contains(h, "github") || strings.Contains(h, "gitlab") ||
-		apiURLNames(os.Getenv("GITHUB_API_URL"), h) || apiURLNames(os.Getenv("GITLAB_API_URL"), h)
+	return strings.Contains(h, "github") || strings.Contains(h, "gitlab")
 }
 
 // splitRemote splits a remote URL into its lower-cased scheme, its host and
@@ -61,10 +58,16 @@ func splitRemote(remote string) (scheme, host, path string, ok bool) {
 	return "", "", "", false
 }
 
-// ParseRemote parses git remote URLs across HTTPS, SSH, and SCP-style syntax matching a supported forge host into a Repo.
+// ParseRemote parses git remote URLs across HTTPS, SSH, and SCP-style syntax into a Repo, on a host
+// whose name holds github or gitlab; Env.ParseRemote also accepts a host an API URL variable names.
 // It supports multi-segment owner paths (e.g. for GitLab) and strips the .git suffix.
 // Returns (Repo{}, false) for invalid remote URLs, missing hosts, or unsupported formats.
 func ParseRemote(remote string) (Repo, bool) {
+	return parseRemote(remote, namesAForge)
+}
+
+// parseRemote is ParseRemote on the hosts supported accepts.
+func parseRemote(remote string, supported func(host string) bool) (Repo, bool) {
 	scheme, host, path, ok := splitRemote(remote)
 	if !ok {
 		return Repo{}, false
@@ -76,7 +79,7 @@ func ParseRemote(remote string) (Repo, bool) {
 	}
 
 	host = normHost(host)
-	if host == "" || !isSupportedHost(host) {
+	if host == "" || !supported(host) {
 		return Repo{}, false
 	}
 
@@ -106,19 +109,6 @@ func ParseRemote(remote string) (Repo, bool) {
 	}, true
 }
 
-// DetectRepo executes "git -C <dir> remote get-url origin" and parses the output with ParseRemote.
-// If the directory is not a git repository or origin remote is not configured, it returns (Repo{}, false) without error.
-func DetectRepo(dir string) (Repo, bool) {
-	if dir == "" {
-		dir = "."
-	}
-	out, err := exec.Command("git", "-C", dir, "remote", "get-url", "origin").Output()
-	if err != nil {
-		return Repo{}, false
-	}
-	return ParseRemote(strings.TrimSpace(string(out)))
-}
-
 const (
 	threadIssue = 1
 	threadPR    = 2
@@ -140,9 +130,16 @@ func isNumber(s string) bool {
 	return err == nil && n > 0
 }
 
-// ParseIssueURL parses GitHub web issue/PR URLs and GitLab web issue/MR URLs into an IssueRef.
+// ParseIssueURL parses GitHub web issue/PR URLs and GitLab web issue/MR URLs into an IssueRef, on a
+// host whose name holds github or gitlab; Env.ParseIssueURL also accepts a host an API URL variable names.
 // Returns (IssueRef{}, false) if the input is malformed, non-numeric, or a non-issue path.
 func ParseIssueURL(s string) (IssueRef, bool) {
+	return parseIssueURL(s, namesAForge, forgeNamedIn)
+}
+
+// parseIssueURL is ParseIssueURL on the hosts supported accepts, classify
+// telling which of them are GitHub's.
+func parseIssueURL(s string, supported func(host string) bool, classify func(host string) ForgeType) (IssueRef, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return IssueRef{}, false
@@ -154,7 +151,7 @@ func ParseIssueURL(s string) (IssueRef, bool) {
 	}
 
 	host := strings.ToLower(strings.TrimPrefix(u.Hostname(), "www."))
-	if host == "" || !isSupportedHost(host) {
+	if host == "" || !supported(host) {
 		return IssueRef{}, false
 	}
 
@@ -196,7 +193,7 @@ func ParseIssueURL(s string) (IssueRef, bool) {
 		return IssueRef{}, false
 	}
 	// A GitHub repository is owner/name, and GitHub has no merge requests.
-	if classifyHost(host) == ForgeTypeGitHub && (len(repoSegs) != 2 || strings.HasPrefix(action[0], "merge_request")) {
+	if classify(host) == ForgeTypeGitHub && (len(repoSegs) != 2 || strings.HasPrefix(action[0], "merge_request")) {
 		return IssueRef{}, false
 	}
 	num, err := strconv.Atoi(action[1])

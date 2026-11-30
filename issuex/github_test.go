@@ -15,21 +15,13 @@ import (
 	"time"
 )
 
-func newTestGitHubClient(o Options) *githubClient {
-	c, err := NewGitHub(o)
-	if err != nil {
-		panic(err)
-	}
-	return c.(*githubClient)
-}
-
 // TestGitHub_Client_TS_02_1 verifies TS-02-1:
 // GitHub client adapter implements Client interface, handles authentication state, and closes idle transport connections.
 // Verifies: 02-REQ-1.1, 02-REQ-1.4
 func TestGitHub_Client_TS_02_1(t *testing.T) {
 	var _ Client = (*githubClient)(nil)
 
-	c := newTestGitHubClient(Options{Token: "ghp_secret"})
+	c := newTestGitHubClient(Config{Token: "ghp_secret"})
 	if !c.Authenticated() {
 		t.Errorf("expected Authenticated() == true, got false")
 	}
@@ -37,19 +29,18 @@ func TestGitHub_Client_TS_02_1(t *testing.T) {
 		t.Errorf("expected Close() == nil, got %v", err)
 	}
 
-	t.Setenv("GITHUB_TOKEN", "")
-	t.Setenv("GH_TOKEN", "")
-	unauth := newTestGitHubClient(Options{})
+	unauth := newTestGitHubClient(Config{})
 	if unauth.Authenticated() {
 		t.Errorf("expected Authenticated() == false, got true")
 	}
 }
 
 // TestGitHub_Constructor_TS_02_2 verifies TS-02-2:
-// NewGitHub constructor resolves base URL, token, HTTP client, and user agent from options and environment variables.
+// New builds the GitHub adapter with the API URL, token and user agent of the
+// Config, and their defaults where it names none.
 // Verifies: 02-REQ-1.2
 func TestGitHub_Constructor_TS_02_2(t *testing.T) {
-	c1, err := NewGitHub(Options{BaseURL: "https://ghe.example.com/api/v3/", Token: "tok1", UserAgent: "custom-ua"})
+	c1, err := New(Config{Forge: ForgeTypeGitHub, APIURL: "https://ghe.example.com/api/v3/", Token: "tok1", UserAgent: "custom-ua"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -67,21 +58,16 @@ func TestGitHub_Constructor_TS_02_2(t *testing.T) {
 		t.Errorf("expected userAgent custom-ua, got %s", gh1.userAgent)
 	}
 
-	t.Setenv("GITHUB_API_URL", "https://api.github.corp/")
-	t.Setenv("GITHUB_TOKEN", "tok2")
-	c2, err := NewGitHub(Options{})
+	c2, err := New(Config{Forge: ForgeTypeGitHub})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	gh2, ok := c2.(*githubClient)
-	if !ok {
-		t.Fatalf("expected *githubClient, got %T", c2)
+	gh2 := c2.(*githubClient)
+	if gh2.baseURL != "https://api.github.com" {
+		t.Errorf("expected baseURL https://api.github.com, got %s", gh2.baseURL)
 	}
-	if gh2.baseURL != "https://api.github.corp" {
-		t.Errorf("expected baseURL https://api.github.corp, got %s", gh2.baseURL)
-	}
-	if gh2.token != "tok2" {
-		t.Errorf("expected token tok2, got %s", gh2.token)
+	if gh2.token != "" {
+		t.Errorf("expected no token, got %s", gh2.token)
 	}
 	if gh2.userAgent != "agent-fox" {
 		t.Errorf("expected userAgent agent-fox, got %s", gh2.userAgent)
@@ -89,40 +75,13 @@ func TestGitHub_Constructor_TS_02_2(t *testing.T) {
 	if gh2.timeout != 30*time.Second {
 		t.Errorf("expected a 30s request deadline, got %v", gh2.timeout)
 	}
-
-	// GH_TOKEN is the token fallback and api.github.com the base URL fallback.
-	t.Setenv("GITHUB_API_URL", "")
-	t.Setenv("GITHUB_TOKEN", "")
-	t.Setenv("GH_TOKEN", "tok3")
-	c3, err := NewGitHub(Options{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	gh3 := c3.(*githubClient)
-	if gh3.baseURL != "https://api.github.com" {
-		t.Errorf("expected baseURL https://api.github.com, got %s", gh3.baseURL)
-	}
-	if gh3.token != "tok3" {
-		t.Errorf("expected token tok3 from GH_TOKEN, got %s", gh3.token)
-	}
-
-	// A supplied client is used as is, with or without a timeout of its own.
-	for _, supplied := range []*http.Client{{}, {Timeout: time.Minute}} {
-		c4, err := NewGitHub(Options{HTTPClient: supplied})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if got := c4.(*githubClient).httpClient; got != supplied {
-			t.Errorf("expected the supplied *http.Client (timeout %v), got a different one (timeout %v)", supplied.Timeout, got.Timeout)
-		}
-	}
 }
 
 // TestGitHub_Factory_TS_02_3 verifies TS-02-3:
-// NewWithOptions factory constructs and returns GitHub client when forge type resolves to GitHub.
+// New constructs and returns the GitHub client when the remote URL names GitHub.
 // Verifies: 02-REQ-1.3
 func TestGitHub_Factory_TS_02_3(t *testing.T) {
-	client, err := NewWithOptions(Options{
+	client, err := New(Config{
 		Repo:      Repo{Owner: "agentfox", Name: "agent-fox"},
 		RemoteURL: "https://github.com/agentfox/agent-fox.git",
 		Token:     "dummy-token",
@@ -161,9 +120,6 @@ func TestGitHub_Headers_TS_02_4(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	t.Setenv("GITHUB_TOKEN", "")
-	t.Setenv("GH_TOKEN", "")
-
 	methods := []string{"GET", "POST", "PUT", "PATCH", "DELETE"}
 	f := func(methodIdx uint8, pathSeed uint16, rawToken string, body []byte) bool {
 		method := methods[int(methodIdx)%len(methods)]
@@ -178,7 +134,7 @@ func TestGitHub_Headers_TS_02_4(t *testing.T) {
 		}
 		token := tokenBuilder.String()
 
-		c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: token})
+		c := newTestGitHubClient(Config{APIURL: srv.URL, Token: token})
 		_ = c.do(context.Background(), method, path, body, nil)
 
 		mu.Lock()
@@ -232,7 +188,7 @@ func TestGitHub_Transport_RateLimit_TS_02_22(t *testing.T) {
 	}))
 	defer srv1.Close()
 
-	c1 := newTestGitHubClient(Options{BaseURL: srv1.URL, Token: "tok"})
+	c1 := newTestGitHubClient(Config{APIURL: srv1.URL, Token: "tok"})
 	c1.wait = waitFn
 	_, err1 := c1.GetRepository(context.Background(), Repo{Owner: "o", Name: "r"})
 	if err1 != nil {
@@ -253,7 +209,7 @@ func TestGitHub_Transport_RateLimit_TS_02_22(t *testing.T) {
 	}))
 	defer srv2.Close()
 
-	c2 := newTestGitHubClient(Options{BaseURL: srv2.URL, Token: "tok"})
+	c2 := newTestGitHubClient(Config{APIURL: srv2.URL, Token: "tok"})
 	c2.wait = waitFn
 	_, err2 := c2.GetRepository(context.Background(), Repo{Owner: "o", Name: "r"})
 	if !IsRateLimited(err2) {
@@ -336,7 +292,7 @@ func TestGitHub_Transport_SentinelErrors_TS_02_24(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 
 	err404 := c.do(context.Background(), "GET", "/404", nil, nil)
 	if !IsNotFound(err404) {
@@ -388,7 +344,7 @@ func TestGitHub_GetRepository_TS_02_5(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 	repo, err := c.GetRepository(context.Background(), Repo{Owner: "owner", Name: "test-repo"})
 	if err != nil {
 		t.Fatalf("expected nil error, got %v", err)
@@ -424,9 +380,7 @@ func TestGitHub_GetRepository_TS_02_6(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	t.Setenv("GITHUB_TOKEN", "")
-	t.Setenv("GH_TOKEN", "")
-	unauth := newTestGitHubClient(Options{BaseURL: srv.URL})
+	unauth := newTestGitHubClient(Config{APIURL: srv.URL})
 	_, errUnauth := unauth.GetRepository(context.Background(), Repo{Owner: "owner", Name: "priv-repo"})
 	if !IsNotFound(errUnauth) {
 		t.Errorf("expected IsNotFound(errUnauth) == true, got %v", errUnauth)
@@ -435,7 +389,7 @@ func TestGitHub_GetRepository_TS_02_6(t *testing.T) {
 		t.Errorf("expected error message to contain 'private', got %s", errUnauth.Error())
 	}
 
-	auth := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+	auth := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 	_, errAuth := auth.GetRepository(context.Background(), Repo{Owner: "owner", Name: "priv-repo"})
 	if !IsNotFound(errAuth) {
 		t.Errorf("expected IsNotFound(errAuth) == true, got %v", errAuth)

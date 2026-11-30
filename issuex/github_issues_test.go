@@ -52,7 +52,7 @@ func TestGitHub_Issue_Create_TS_02_7(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 	issue, err := c.CreateIssue(context.Background(), Repo{Owner: "owner", Name: "repo"}, CreateIssueRequest{
 		Title: "Bug title", Body: "Bug body", Labels: []string{"bug"},
 	})
@@ -85,9 +85,7 @@ func TestGitHub_Issue_Unauthenticated_ErrNoToken_TS_02_8(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	t.Setenv("GITHUB_TOKEN", "")
-	t.Setenv("GH_TOKEN", "")
-	c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: ""})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: ""})
 	ctx := context.Background()
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 1}
 	repo := Repo{Owner: "o", Name: "r"}
@@ -180,7 +178,7 @@ func TestGitHub_Issue_Read_TS_02_9(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 	thread, err := c.ReadIssue(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 42})
 	if err != nil {
 		t.Fatalf("unexpected error on ReadIssue: %v", err)
@@ -196,12 +194,10 @@ func TestGitHub_Issue_Read_TS_02_9(t *testing.T) {
 	}
 
 	// Test partial comment failure resilience
-	cFail := newTestGitHubClient(Options{
-		BaseURL: srv.URL,
-		Token:   "tok",
-		HTTPClient: &http.Client{
-			Transport: &testHeaderRoundTripper{rt: http.DefaultTransport, name: "X-Fail-Comments", val: "1"},
-		},
+	cFail := newTestGitHubClient(Config{
+		APIURL:    srv.URL,
+		Token:     "tok",
+		Transport: &testHeaderRoundTripper{rt: http.DefaultTransport, name: "X-Fail-Comments", val: "1"},
 	})
 	threadFail, errFail := cFail.ReadIssue(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 42})
 	if errFail != nil {
@@ -225,9 +221,7 @@ func TestGitHub_Issue_ReadUnauthenticatedNotFound_TS_02_10(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	t.Setenv("GITHUB_TOKEN", "")
-	t.Setenv("GH_TOKEN", "")
-	unauth := newTestGitHubClient(Options{BaseURL: srv.URL})
+	unauth := newTestGitHubClient(Config{APIURL: srv.URL})
 	_, err := unauth.ReadIssue(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 999})
 	if !IsNotFound(err) {
 		t.Errorf("expected IsNotFound(err) == true, got %v", err)
@@ -263,7 +257,7 @@ func TestGitHub_Issue_UpdateAndClose_TS_02_11(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 	ctx := context.Background()
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 5}
 
@@ -322,7 +316,7 @@ func TestGitHub_Issue_List_TS_02_12(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 	list, err := c.ListIssues(context.Background(), Repo{Owner: "o", Name: "r"}, IssueFilter{
 		State: "open", Labels: []string{"bug", "p1"}, Assignee: "alice", Sort: "updated", Direction: "desc", Limit: 2,
 	})
@@ -379,7 +373,7 @@ func TestGitHub_Comment_Operations_TS_02_13(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 1}
 
 	url, err := c.AddComment(context.Background(), ref, "test comment")
@@ -426,7 +420,7 @@ func TestGitHub_Label_Add_TS_02_14(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 10}
 
 	// Empty labels: should not touch server
@@ -471,7 +465,7 @@ func TestGitHub_Label_Idempotent_TS_02_15(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 10}
 
 	errRem := c.RemoveLabel(context.Background(), ref, "special label")

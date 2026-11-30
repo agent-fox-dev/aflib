@@ -81,13 +81,7 @@ type Client interface {
 
 func New(cfg Config) (Client, error)
 
-func NewGitHub(o Options) (Client, error)
-
-func NewGitLab(o Options) (Client, error)
-
 func NewNoOp() Client
-
-func NewWithOptions(o Options) (Client, error)
 
 type Comment struct {
 	ID        int64     `json:"id,omitempty"`
@@ -133,6 +127,26 @@ type CreatePullRequestRequest struct {
 	Draft bool   `json:"draft,omitempty"`
 }
 
+type Env struct{}
+
+func ReadEnv() Env
+
+func (e Env) Config(req EnvRequest) (Config, error)
+
+func (e Env) DetectRepo(dir string) (Repo, bool)
+
+func (e Env) ParseIssueURL(s string) (IssueRef, bool)
+
+func (e Env) ParseRemote(remote string) (Repo, bool)
+
+type EnvRequest struct {
+	Repo      Repo
+	Forge     ForgeType
+	RemoteURL string
+	Dir       string
+	UserAgent string
+}
+
 type Error struct {
 	Kind       Kind
 	Method     string
@@ -158,8 +172,6 @@ const (
 	ForgeTypeGitHub  ForgeType = "github"
 	ForgeTypeGitLab  ForgeType = "gitlab"
 )
-
-func DetectForge(o Options) (ForgeType, error)
 
 type Issue struct {
 	Number    int        `json:"number"`
@@ -294,17 +306,6 @@ func (c *NoOpClient) RemoveLabel(ctx context.Context, ref IssueRef, label string
 
 func (c *NoOpClient) UpdateIssue(ctx context.Context, ref IssueRef, req UpdateIssueRequest) (Issue, error)
 
-type Options struct {
-	BaseURL    string
-	Token      string
-	HTTPClient *http.Client
-	UserAgent  string
-	NoOp       bool
-	Repo       Repo
-	RemoteURL  string
-	Dir        string
-}
-
 type PRState struct {
 	Number  int    `json:"number"`
 	State   string `json:"state"`
@@ -336,8 +337,6 @@ type Repo struct {
 	Name  string `json:"name"`
 	Host  string `json:"host,omitempty"`
 }
-
-func DetectRepo(dir string) (Repo, bool)
 
 func ParseRemote(remote string) (Repo, bool)
 

@@ -18,17 +18,12 @@ type githubClient struct {
 	userAgent  string
 	httpClient *http.Client
 	repo       Repo
-	// timeout is the deadline of one request; zero leaves it to httpClient.
+	// timeout is the deadline of one request.
 	timeout time.Duration
 	// maxBody is the body limit of one answer.
 	maxBody int64
 	now     func() time.Time
 	wait    func(context.Context, time.Duration) error
-}
-
-// NewGitHub constructs a GitHub client adapter directly from Options.
-func NewGitHub(o Options) (Client, error) {
-	return newGitHubClient(optionsConfig(ForgeTypeGitHub, o))
 }
 
 // newGitHubClient is the GitHub adapter of a resolved Config, which it takes

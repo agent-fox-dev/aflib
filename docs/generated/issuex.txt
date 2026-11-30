@@ -158,17 +158,8 @@ func New(cfg Config) (Client, error)
     a Config that names no forge and whose API URL and remote URL do not tell
     one is ErrAmbiguousForge. A refused Config sends nothing.
 
-func NewGitHub(o Options) (Client, error)
-    NewGitHub constructs a GitHub client adapter directly from Options.
-
-func NewGitLab(o Options) (Client, error)
-    NewGitLab constructs a GitLab client adapter directly from Options.
-
 func NewNoOp() Client
     NewNoOp creates a new NoOpClient satisfying the Client interface.
-
-func NewWithOptions(o Options) (Client, error)
-    NewWithOptions instantiates a Client based on the provided Options.
 
 type Comment struct {
 	ID        int64     `json:"id,omitempty"`
@@ -218,8 +209,6 @@ type Config struct {
 	// RemoteURL is the repository's git remote, whose host tells the forge
 	// and the default API URL when nothing else does.
 	RemoteURL string
-
-	// Has unexported fields.
 }
     Config is everything a client is built from. Nothing is read from the
     process environment: an empty field means its default, never a value found
@@ -241,6 +230,70 @@ type CreatePullRequestRequest struct {
 	Draft bool   `json:"draft,omitempty"`
 }
     CreatePullRequestRequest specifies parameters for creating a pull request.
+
+type Env struct {
+	// Has unexported fields.
+}
+    Env is the forge configuration of the process environment: the five
+    variables a command line configures its forges with, read once by ReadEnv.
+    It is the one part of issuex that reads the environment or runs git;
+    a Config it returns is explicit, and New reads nothing else.
+
+func ReadEnv() Env
+    ReadEnv reads GITHUB_API_URL, GITHUB_TOKEN, GH_TOKEN, GITLAB_API_URL and
+    GITLAB_TOKEN, once.
+
+func (e Env) Config(req EnvRequest) (Config, error)
+    Config is the Config of the client req describes. The forge is, in order:
+
+      - the host of req.RemoteURL, else of req.Repo, when GITHUB_API_URL or
+        GITLAB_API_URL names it, else by its own name (github or gitlab in it);
+        a forge req names must be that host's;
+      - for a repository without a host, the forge req names, else the
+        environment's when it configures one forge only (GITHUB_API_URL,
+        GITHUB_TOKEN or GH_TOKEN for GitHub; GITLAB_API_URL or GITLAB_TOKEN for
+        GitLab), else the host of the origin remote of req.Dir, read with git -C
+        <dir> remote get-url origin.
+
+    The API URL is the forge's variable when it names the host, else the host's
+    own API URL. The token is the environment's (GITHUB_TOKEN before GH_TOKEN)
+    only for the host it is configured for: the host the variable names,
+    or the public forge while the variable is unset; any other host gets no
+    token. When nothing decides the forge, Config returns the zero Config and
+    ErrAmbiguousForge, naming the host where there is one.
+
+func (e Env) DetectRepo(dir string) (Repo, bool)
+    DetectRepo runs git -C <dir> remote get-url origin and parses the origin
+    remote with Env.ParseRemote. A directory that is not a git working tree,
+    has no origin, or an origin on no forge, and a git that cannot be run,
+    are (Repo{}, false). An empty dir is the process's working directory.
+
+func (e Env) ParseIssueURL(s string) (IssueRef, bool)
+    ParseIssueURL is ParseIssueURL that also accepts a self-hosted host
+    GITHUB_API_URL or GITLAB_API_URL names; a host GITHUB_API_URL names takes
+    GitHub's shape (owner/name, no merge requests).
+
+func (e Env) ParseRemote(remote string) (Repo, bool)
+    ParseRemote is ParseRemote that also accepts a self-hosted host
+    GITHUB_API_URL or GITLAB_API_URL names.
+
+type EnvRequest struct {
+	// Repo is the repository the client works on. Its host, when it has
+	// one, decides the forge.
+	Repo Repo
+	// Forge names the forge, github or gitlab. It decides for a repository
+	// without a host; with a host it must be the host's forge.
+	Forge ForgeType
+	// RemoteURL is the repository's git remote; its host decides the forge
+	// before Repo's.
+	RemoteURL string
+	// Dir is the working tree whose origin remote decides the forge when
+	// nothing else does. Empty means the process's working directory.
+	Dir string
+	// UserAgent is the User-Agent of the client's requests.
+	UserAgent string
+}
+    EnvRequest is what Env.Config configures a client for.
 
 type Error struct {
 	// Kind is the way the request failed.
@@ -293,10 +346,6 @@ const (
 	// ForgeTypeGitLab represents the GitLab platform.
 	ForgeTypeGitLab ForgeType = "gitlab"
 )
-func DetectForge(o Options) (ForgeType, error)
-    DetectForge resolves the ForgeType from explicit configuration, environment
-    variables, or the local git origin remote.
-
 type Issue struct {
 	Number    int        `json:"number"`
 	Title     string     `json:"title"`
@@ -337,9 +386,11 @@ type IssueRef struct {
     IssueRef identifies an issue or pull request in a repository by number.
 
 func ParseIssueURL(s string) (IssueRef, bool)
-    ParseIssueURL parses GitHub web issue/PR URLs and GitLab web issue/MR URLs
-    into an IssueRef. Returns (IssueRef{}, false) if the input is malformed,
-    non-numeric, or a non-issue path.
+    ParseIssueURL parses GitHub web issue/PR URLs and GitLab web issue/MR
+    URLs into an IssueRef, on a host whose name holds github or gitlab;
+    Env.ParseIssueURL also accepts a host an API URL variable names. Returns
+    (IssueRef{}, false) if the input is malformed, non-numeric, or a non-issue
+    path.
 
 func (r IssueRef) String() string
     String returns "owner/repo#number".
@@ -481,22 +532,6 @@ func (c *NoOpClient) UpdateIssue(ctx context.Context, ref IssueRef, req UpdateIs
     UpdateIssue performs no remote operation and returns a zero-value Issue and
     nil.
 
-type Options struct {
-	BaseURL    string
-	Token      string
-	HTTPClient *http.Client
-	UserAgent  string
-	NoOp       bool
-	Repo       Repo
-	RemoteURL  string
-	// Dir is the working tree whose origin remote decides the forge when
-	// nothing else does. Empty means the process's working directory.
-	Dir string
-
-	// Has unexported fields.
-}
-    Options configures client creation for Git forge operations.
-
 type PRState struct {
 	Number  int    `json:"number"`
 	State   string `json:"state"`
@@ -533,14 +568,10 @@ type Repo struct {
     Repo names a Git repository across GitHub or GitLab. For GitLab, Owner may
     contain nested group segments (e.g. "group/subgroup").
 
-func DetectRepo(dir string) (Repo, bool)
-    DetectRepo executes "git -C <dir> remote get-url origin" and parses the
-    output with ParseRemote. If the directory is not a git repository or origin
-    remote is not configured, it returns (Repo{}, false) without error.
-
 func ParseRemote(remote string) (Repo, bool)
     ParseRemote parses git remote URLs across HTTPS, SSH, and SCP-style syntax
-    matching a supported forge host into a Repo. It supports multi-segment
+    into a Repo, on a host whose name holds github or gitlab; Env.ParseRemote
+    also accepts a host an API URL variable names. It supports multi-segment
     owner paths (e.g. for GitLab) and strips the .git suffix. Returns (Repo{},
     false) for invalid remote URLs, missing hosts, or unsupported formats.
 

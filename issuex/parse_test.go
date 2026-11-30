@@ -1,7 +1,6 @@
 package issuex_test
 
 import (
-	"os/exec"
 	"testing"
 
 	"github.com/agent-fox-dev/aflib/issuex"
@@ -53,9 +52,9 @@ func TestParseRepoRejections_TS_01_8(t *testing.T) {
 	}
 }
 
-// TestParseRemote_TS_01_9 verifies TS-01-9: ParseRemote successfully parses HTTPS, SSH, and SCP-style git remote URLs.
+// TestParseRemote verifies TS-01-9: ParseRemote successfully parses HTTPS, SSH, and SCP-style git remote URLs.
 // Verifies: 01-REQ-3.3
-func TestParseRemote_TS_01_9(t *testing.T) {
+func TestParseRemote(t *testing.T) {
 	r1, ok1 := issuex.ParseRemote("https://github.com/octocat/Hello-World.git")
 	if !ok1 {
 		t.Fatalf("ParseRemote(\"https://github.com/octocat/Hello-World.git\") returned ok = false, want true")
@@ -89,6 +88,28 @@ func TestParseRemote_TS_01_9(t *testing.T) {
 	if !ok5 || r5.Host != "github.com" || r5.Owner != "octocat" || r5.Name != "Hello-World" {
 		t.Errorf("ParseRemote without .git mismatch = %+v, ok = %v", r5, ok5)
 	}
+
+	// A self-hosted host an API URL variable names is recognised by the
+	// environment step only; ParseRemote reads no variable.
+	issuex.ClearForgeEnv(t)
+	t.Setenv("GITLAB_API_URL", "https://code.example.com/api/v4")
+	const selfHosted = "git@code.example.com:g/sub/p.git"
+	e := issuex.ReadEnv()
+	if r, ok := e.ParseRemote(selfHosted); !ok || r != (issuex.Repo{Owner: "g/sub", Name: "p", Host: "code.example.com"}) {
+		t.Errorf("Env.ParseRemote(%q) = %+v, %v; want g/sub/p on code.example.com", selfHosted, r, ok)
+	}
+	if r, ok := issuex.ParseRemote(selfHosted); ok {
+		t.Errorf("ParseRemote(%q) = %+v, true; want false", selfHosted, r)
+	}
+	if r, ok := issuex.ParseRemote("git@gitlab.com:g/p.git"); !ok || r != (issuex.Repo{Owner: "g", Name: "p", Host: "gitlab.com"}) {
+		t.Errorf("ParseRemote(git@gitlab.com:g/p.git) = %+v, %v; want g/p on gitlab.com", r, ok)
+	}
+	if r, ok := e.ParseRemote("git@gitlab.com:g/p.git"); !ok || r != (issuex.Repo{Owner: "g", Name: "p", Host: "gitlab.com"}) {
+		t.Errorf("Env.ParseRemote(git@gitlab.com:g/p.git) = %+v, %v; want g/p on gitlab.com", r, ok)
+	}
+	if r, ok := e.ParseRemote("https://bitbucket.org/owner/repo.git"); ok {
+		t.Errorf("Env.ParseRemote(bitbucket.org) = %+v, true; want false", r)
+	}
 }
 
 // TestParseRemoteRejections_TS_01_10 verifies TS-01-10: ParseRemote rejects invalid remote URLs and unsupported formats.
@@ -115,26 +136,14 @@ func TestParseRemoteRejections_TS_01_10(t *testing.T) {
 	}
 }
 
-// setupTempGitRepoWithOrigin creates a temporary directory initialized as a git repository with an origin remote.
-func setupTempGitRepoWithOrigin(t *testing.T, originURL string) string {
-	t.Helper()
-	dir := t.TempDir()
-	initCmd := exec.Command("git", "init", "-b", "main", dir)
-	if err := initCmd.Run(); err != nil {
-		t.Fatalf("git init %s failed: %v", dir, err)
-	}
-	remoteCmd := exec.Command("git", "-C", dir, "remote", "add", "origin", originURL)
-	if err := remoteCmd.Run(); err != nil {
-		t.Fatalf("git remote add origin %s failed: %v", originURL, err)
-	}
-	return dir
-}
-
-// TestDetectRepo_TS_01_11 verifies TS-01-11: DetectRepo extracts origin remote from valid git repo and returns false gracefully for non-git dirs.
+// TestEnvDetectRepo verifies TS-01-11: Env.DetectRepo extracts the origin
+// remote of a git working tree, a self-hosted one an API URL variable names
+// included, and returns false gracefully for non-git dirs.
 // Verifies: 01-REQ-3.5, 01-REQ-3.6
-func TestDetectRepo_TS_01_11(t *testing.T) {
-	gitDir := setupTempGitRepoWithOrigin(t, "git@github.com:agentfox/agent-fox.git")
-	r1, ok1 := issuex.DetectRepo(gitDir)
+func TestEnvDetectRepo(t *testing.T) {
+	issuex.ClearForgeEnv(t)
+	gitDir := issuex.GitRepo(t, "git@github.com:agentfox/agent-fox.git")
+	r1, ok1 := issuex.ReadEnv().DetectRepo(gitDir)
 	if !ok1 {
 		t.Fatalf("DetectRepo(%q) returned ok = false, want true", gitDir)
 	}
@@ -143,15 +152,24 @@ func TestDetectRepo_TS_01_11(t *testing.T) {
 	}
 
 	nonGitDir := t.TempDir()
-	r2, ok2 := issuex.DetectRepo(nonGitDir)
+	r2, ok2 := issuex.ReadEnv().DetectRepo(nonGitDir)
 	if ok2 || r2 != (issuex.Repo{}) {
 		t.Errorf("DetectRepo(%q) = (%+v, %v), want (Repo{}, false)", nonGitDir, r2, ok2)
 	}
+
+	selfHosted := issuex.GitRepo(t, "https://code.example.com/team/app.git")
+	if r, ok := issuex.ReadEnv().DetectRepo(selfHosted); ok {
+		t.Errorf("DetectRepo of an origin no variable names = %+v, true; want false", r)
+	}
+	t.Setenv("GITLAB_API_URL", "https://code.example.com")
+	if r, ok := issuex.ReadEnv().DetectRepo(selfHosted); !ok || r != (issuex.Repo{Owner: "team", Name: "app", Host: "code.example.com"}) {
+		t.Errorf("DetectRepo of an origin GITLAB_API_URL names = %+v, %v; want team/app on code.example.com", r, ok)
+	}
 }
 
-// TestParseIssueURL_TS_01_12 verifies TS-01-12: ParseIssueURL parses GitHub and GitLab web issue and PR/MR URLs into IssueRef.
+// TestParseIssueURL verifies TS-01-12: ParseIssueURL parses GitHub and GitLab web issue and PR/MR URLs into IssueRef.
 // Verifies: 01-REQ-3.7
-func TestParseIssueURL_TS_01_12(t *testing.T) {
+func TestParseIssueURL(t *testing.T) {
 	ref1, ok1 := issuex.ParseIssueURL("https://github.com/owner/repo/issues/123")
 	if !ok1 {
 		t.Fatalf("ParseIssueURL github issue returned ok = false")
@@ -194,6 +212,37 @@ func TestParseIssueURL_TS_01_12(t *testing.T) {
 	ref6, ok6 := issuex.ParseIssueURL("https://gitlab.com/group/sub/proj/-/issues/789/")
 	if !ok6 || ref6.Number != 789 || ref6.Repo.Owner != "group/sub" || ref6.Repo.Name != "proj" || ref6.IsPullRequest {
 		t.Errorf("ParseIssueURL gitlab trailing slash mismatch = %+v, ok = %v", ref6, ok6)
+	}
+
+	// A self-hosted host an API URL variable names is recognised by the
+	// environment step only; ParseIssueURL reads no variable.
+	issuex.ClearForgeEnv(t)
+	t.Setenv("GITLAB_API_URL", "https://code.example.com/api/v4")
+	const selfHosted = "https://code.example.com/g/p/-/issues/7"
+	e := issuex.ReadEnv()
+	want := issuex.IssueRef{Repo: issuex.Repo{Owner: "g", Name: "p", Host: "code.example.com"}, Number: 7}
+	if ref, ok := e.ParseIssueURL(selfHosted); !ok || ref != want {
+		t.Errorf("Env.ParseIssueURL(%q) = %+v, %v; want %+v", selfHosted, ref, ok, want)
+	}
+	if ref, ok := issuex.ParseIssueURL(selfHosted); ok {
+		t.Errorf("ParseIssueURL(%q) = %+v, true; want false", selfHosted, ref)
+	}
+	if ref, ok := e.ParseIssueURL("https://github.com/owner/repo/pull/456"); !ok || ref.Number != 456 || !ref.IsPullRequest {
+		t.Errorf("Env.ParseIssueURL github pull = %+v, %v", ref, ok)
+	}
+
+	// A host GITHUB_API_URL names takes GitHub's shape: owner/name, no merge
+	// requests.
+	t.Setenv("GITLAB_API_URL", "")
+	t.Setenv("GITHUB_API_URL", "https://code.example.com/api/v3")
+	e = issuex.ReadEnv()
+	if ref, ok := e.ParseIssueURL("https://code.example.com/o/r/pull/3"); !ok || ref.Number != 3 || !ref.IsPullRequest {
+		t.Errorf("Env.ParseIssueURL on a GitHub host GITHUB_API_URL names = %+v, %v", ref, ok)
+	}
+	for _, raw := range []string{"https://code.example.com/g/sub/p/issues/3", "https://code.example.com/o/r/merge_requests/3"} {
+		if ref, ok := e.ParseIssueURL(raw); ok {
+			t.Errorf("Env.ParseIssueURL(%q) on a GitHub host = %+v, true; want false", raw, ref)
+		}
 	}
 }
 

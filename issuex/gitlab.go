@@ -22,17 +22,12 @@ type gitlabClient struct {
 	userAgent  string
 	httpClient *http.Client
 	repo       Repo
-	// timeout is the deadline of one request; zero leaves it to httpClient.
+	// timeout is the deadline of one request.
 	timeout time.Duration
 	// maxBody is the body limit of one answer.
 	maxBody int64
 	now     func() time.Time
 	wait    func(context.Context, time.Duration) error
-}
-
-// NewGitLab constructs a GitLab client adapter directly from Options.
-func NewGitLab(o Options) (Client, error) {
-	return newGitLabClient(optionsConfig(ForgeTypeGitLab, o))
 }
 
 // newGitLabClient is the GitLab adapter of a resolved Config, which it takes

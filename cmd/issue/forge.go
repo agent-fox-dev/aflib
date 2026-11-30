@@ -14,10 +14,12 @@ import (
 )
 
 // connect resolves the repository the call works on and builds the client
-// for its forge. A target that names no repository takes the origin remote's
-// of --dir. --forge decides the adapter only where issuex cannot: for a
-// repository with no host. A host issuex cannot tell stays an error, since a
-// token must not be sent to a host it was not configured for.
+// for its forge from the environment's configuration. A target that names no
+// repository takes the origin remote's of --dir. --forge decides the adapter
+// only where the environment cannot: for a repository with no host; with a
+// host it must agree with the host's forge. A host the environment cannot
+// tell stays an error, since a token must not be sent to a host it was not
+// configured for.
 func (c *call) connect(t target) *envelope.ErrorInfo {
 	dir, err := filepath.Abs(c.opts.dir)
 	if err != nil {
@@ -26,9 +28,10 @@ func (c *call) connect(t target) *envelope.ErrorInfo {
 	if info, serr := os.Stat(dir); serr != nil || !info.IsDir() {
 		return usageInfo(fmt.Errorf("--dir %s is not a directory", dir), &envelope.FixHint{Flag: "--dir"})
 	}
+	env := issuex.ReadEnv()
 	repo := t.repo
 	if !repo.Valid() {
-		r, ok := issuex.DetectRepo(dir)
+		r, ok := env.DetectRepo(dir)
 		if !ok {
 			return usageInfo(fmt.Errorf("no repository: the input names none, and %s has no origin remote on a forge "+
 				"this command can tell (a self-hosted one is named with GITHUB_API_URL or GITLAB_API_URL); "+
@@ -38,31 +41,24 @@ func (c *call) connect(t target) *envelope.ErrorInfo {
 	}
 	c.repo = repo
 
-	opts := issuex.Options{Repo: repo, Dir: dir, UserAgent: tool + "/" + version}
 	forge := issuex.ForgeType(c.opts.forge)
-	switch {
-	case forge != "" && repo.Host == "":
-		if forge == issuex.ForgeTypeGitLab {
-			c.client, err = issuex.NewGitLab(opts)
-		} else {
-			c.client, err = issuex.NewGitHub(opts)
+	req := issuex.EnvRequest{Repo: repo, Forge: forge, Dir: dir, UserAgent: tool + "/" + version}
+	cfg, err := env.Config(req)
+	if err != nil && forge != "" && repo.Host != "" {
+		// The host's own forge, to name it in the refusal of --forge.
+		req.Forge = ""
+		if host, herr := env.Config(req); herr == nil && host.Forge != forge {
+			return usageInfo(fmt.Errorf("--forge %s, but %s is on %s", forge, repo.Host, host.Forge),
+				&envelope.FixHint{Flag: "--forge", Valid: []string{string(host.Forge)}})
 		}
-	default:
-		var detected issuex.ForgeType
-		detected, err = issuex.DetectForge(opts)
-		if err == nil && forge != "" && detected != forge {
-			return usageInfo(fmt.Errorf("--forge %s, but %s is on %s", forge, repo.Host, detected),
-				&envelope.FixHint{Flag: "--forge", Valid: []string{string(detected)}})
-		}
-		forge = detected
-		if err == nil {
-			c.client, err = issuex.NewWithOptions(opts)
-		}
+	}
+	if err == nil {
+		c.client, err = issuex.New(cfg)
 	}
 	if err != nil {
 		return c.classify("forge", fmt.Sprintf("choosing the forge of %s", repo), err)
 	}
-	c.forge = forge
+	c.forge = cfg.Forge
 	return nil
 }
 

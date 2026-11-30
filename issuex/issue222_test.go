@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,7 +37,7 @@ func TestAGitLabMergeRequestRefUsesTheMergeRequestEndpoints(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
 	ref := IssueRef{Repo: Repo{Host: "gitlab.com", Owner: "g", Name: "p"}, Number: 5, IsPullRequest: true}
 	ctx := context.Background()
 	if _, err := c.ReadIssue(ctx, ref); err != nil {
@@ -61,6 +60,8 @@ func TestAGitLabMergeRequestRefUsesTheMergeRequestEndpoints(t *testing.T) {
 }
 
 // Issue #222 (2): a credential goes only to the host its configuration names.
+// The environment step gives a host the variables do not name its own API URL
+// and no token, and a client built from that Config sends no credential.
 func TestTheTokenGoesOnlyToTheHostItIsConfiguredFor(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -71,10 +72,12 @@ func TestTheTokenGoesOnlyToTheHostItIsConfiguredFor(t *testing.T) {
 		wantToken string
 	}{
 		{"self-hosted GitLab, no API URL", map[string]string{"GITLAB_TOKEN": "gl"},
+			"gitlab.example.com", ForgeTypeGitLab, "https://gitlab.example.com/api/v4", ""},
+		{"self-hosted GitLab, the API URL naming another host", map[string]string{"GITLAB_TOKEN": "gl", "GITLAB_API_URL": "https://git.acme.com"},
 			"gitlab.acme.com", ForgeTypeGitLab, "https://gitlab.acme.com/api/v4", ""},
 		{"self-hosted GitHub, no API URL", map[string]string{"GITHUB_TOKEN": "gh"},
 			"github.acme.com", ForgeTypeGitHub, "https://github.acme.com/api/v3", ""},
-		{"github.com with a GHES API URL", map[string]string{"GITHUB_TOKEN": "gh", "GITHUB_API_URL": "https://ghe.acme.com/api/v3"},
+		{"github.com with a GHES API URL", map[string]string{"GITHUB_TOKEN": "gh", "GITHUB_API_URL": "https://ghe.example.com/api/v3"},
 			"github.com", ForgeTypeGitHub, "https://api.github.com", ""},
 		{"github.com with its own API URL", map[string]string{"GITHUB_TOKEN": "gh", "GITHUB_API_URL": "https://api.github.com"},
 			"github.com", ForgeTypeGitHub, "https://api.github.com", "gh"},
@@ -89,58 +92,43 @@ func TestTheTokenGoesOnlyToTheHostItIsConfiguredFor(t *testing.T) {
 			for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "GITHUB_API_URL", "GITLAB_TOKEN", "GITLAB_API_URL"} {
 				t.Setenv(k, tc.env[k])
 			}
-			ft, opts, err := detectForge(Options{Repo: Repo{Host: tc.host, Owner: "g", Name: "p"}})
+			repo := Repo{Host: tc.host, Owner: "g", Name: "p"}
+			cfg, err := ReadEnv().Config(EnvRequest{Repo: repo})
 			if err != nil {
-				t.Fatalf("detectForge: %v", err)
+				t.Fatalf("ReadEnv().Config: %v", err)
 			}
-			if ft != tc.wantType || opts.BaseURL != tc.wantBase {
-				t.Errorf("forge %q at %q, want %q at %q", ft, opts.BaseURL, tc.wantType, tc.wantBase)
+			if cfg.Forge != tc.wantType || cfg.APIURL != tc.wantBase || cfg.Token != tc.wantToken {
+				t.Errorf("forge %q at %q with token %q, want %q at %q with token %q",
+					cfg.Forge, cfg.APIURL, cfg.Token, tc.wantType, tc.wantBase, tc.wantToken)
 			}
-			c, err := NewWithOptions(Options{Repo: Repo{Host: tc.host, Owner: "g", Name: "p"}})
+
+			rec := &RecordingTransport{}
+			cfg.Transport = rec
+			c, err := New(cfg)
 			if err != nil {
-				t.Fatalf("NewWithOptions: %v", err)
+				t.Fatalf("New: %v", err)
 			}
 			if got := c.Authenticated(); got != (tc.wantToken != "") {
 				t.Errorf("Authenticated() = %v, want a token only when it belongs to this host (%q)", got, tc.wantToken)
 			}
+			if _, err := c.GetRepository(context.Background(), repo); err != nil {
+				t.Fatalf("GetRepository: %v", err)
+			}
+			req := rec.Last()
+			if req == nil {
+				t.Fatal("the transport received no request")
+			}
+			if !strings.HasPrefix(req.URL.String(), tc.wantBase+"/") {
+				t.Errorf("request URL %q, want one under %q", req.URL, tc.wantBase)
+			}
+			auth, private := req.Header.Get("Authorization"), req.Header.Get("PRIVATE-TOKEN")
+			if tc.wantToken == "" && (auth != "" || private != "") {
+				t.Errorf("the request carried Authorization %q, PRIVATE-TOKEN %q; want no credential", auth, private)
+			}
+			if tc.wantToken != "" && !strings.Contains(auth+private, tc.wantToken) {
+				t.Errorf("the request carried Authorization %q, PRIVATE-TOKEN %q; want the token %q", auth, private, tc.wantToken)
+			}
 		})
-	}
-}
-
-// Issue #222 (3): forge detection reads the origin of --dir, not of the
-// process's working directory, and a host named by an API URL is that forge.
-func TestDetectionReadsTheOriginOfTheGivenDirectory(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is not installed")
-	}
-	dir := t.TempDir()
-	for _, argv := range [][]string{
-		{"git", "init", "-q", "-b", "main"},
-		{"git", "remote", "add", "origin", "https://gitlab.com/team/app.git"},
-	} {
-		cmd := exec.Command(argv[0], argv[1:]...)
-		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%v: %v %s", argv, err, out)
-		}
-	}
-	// Both forges configured: the origin decides. This test runs in a
-	// checkout whose own origin is on GitHub.
-	t.Setenv("GITHUB_TOKEN", "gh")
-	t.Setenv("GITLAB_TOKEN", "gl")
-	t.Setenv("GITHUB_API_URL", "")
-	t.Setenv("GITLAB_API_URL", "")
-	ft, _, err := detectForge(Options{Dir: dir})
-	if err != nil || ft != ForgeTypeGitLab {
-		t.Errorf("forge = %q (%v), want gitlab from %s's origin", ft, err, dir)
-	}
-
-	// A self-hosted host is matched against the configured API URLs before
-	// anything else, whatever the checkout's origin.
-	t.Setenv("GITLAB_API_URL", "https://git.example.com")
-	ft, opts, err := detectForge(Options{Dir: dir, Repo: Repo{Host: "git.example.com", Owner: "team", Name: "app"}})
-	if err != nil || ft != ForgeTypeGitLab || !strings.HasPrefix(opts.BaseURL, "https://git.example.com") {
-		t.Errorf("forge = %q at %q (%v), want gitlab at git.example.com", ft, opts.BaseURL, err)
 	}
 }
 
@@ -305,7 +293,7 @@ func TestPullRequestListsArePaginated(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(body)
 	}))
 	defer srv.Close()
-	c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 1, IsPullRequest: true}
 	ctx := context.Background()
 	if files, err := c.ReadChangedFiles(ctx, ref); err != nil || len(files) != 107 {
@@ -339,7 +327,7 @@ func TestPullRequestListsArePaginated(t *testing.T) {
 		}
 	}))
 	defer gl.Close()
-	g := newTestGitLabClient(Options{BaseURL: gl.URL, Token: "tok"})
+	g := newTestGitLabClient(Config{APIURL: gl.URL, Token: "tok"})
 	reviews, err := g.GetPRReviews(ctx, IssueRef{Repo: Repo{Owner: "g", Name: "p"}, Number: 2, IsPullRequest: true})
 	if err != nil || len(reviews) != 103 {
 		t.Errorf("GitLab GetPRReviews = %d (%v), want 103 notes", len(reviews), err)
