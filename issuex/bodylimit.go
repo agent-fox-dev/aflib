@@ -20,8 +20,9 @@ type BodyLimiter interface {
 	MaxBodyLength() int
 }
 
-// MaxBodyLength is the body limit of the forge c talks to. A client that does
-// not report one gets the smallest known limit, GitHub's, so a body measured
+// MaxBodyLength is the body limit of the forge c talks to: for a client New
+// returns, the limit of the forge's registration. A client that does not
+// report one gets the smallest known limit, GitHub's, so a body measured
 // against it fits every forge.
 //
 // The limits are in code points; a caller measuring in bytes (len) is safe,
@@ -34,12 +35,6 @@ func MaxBodyLength(c Client) int {
 	}
 	return GitHubMaxBodyLength
 }
-
-// MaxBodyLength is GitHub's limit on an issue, pull request or comment body.
-func (c *githubClient) MaxBodyLength() int { return GitHubMaxBodyLength }
-
-// MaxBodyLength is GitLab's limit on a description or note.
-func (c *gitlabClient) MaxBodyLength() int { return GitLabMaxBodyLength }
 
 // BodyLimitError is a write the client refused, before sending anything,
 // because a text in it is longer than the forge takes. It is

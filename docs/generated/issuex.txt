@@ -73,8 +73,9 @@ func LimitResponseBody(r io.Reader) io.Reader
     MaxResponseBodyBytes (8 MB).
 
 func MaxBodyLength(c Client) int
-    MaxBodyLength is the body limit of the forge c talks to. A client that does
-    not report one gets the smallest known limit, GitHub's, so a body measured
+    MaxBodyLength is the body limit of the forge c talks to: for a client New
+    returns, the limit of the forge's registration. A client that does not
+    report one gets the smallest known limit, GitHub's, so a body measured
     against it fits every forge.
 
     The limits are in code points; a caller measuring in bytes (len) is safe,
@@ -87,12 +88,15 @@ func ReadResponse(resp *http.Response) ([]byte, error)
 func ReadResponseBody(r io.Reader) ([]byte, error)
     ReadResponseBody reads from r bounded to MaxResponseBodyBytes (8 MB).
 
-func RegisterAdapter(forge ForgeType, factory func(Config) (Client, error))
-    RegisterAdapter registers a client factory function for a specific
-    ForgeType. This allows provider packages (such as issuex_github or
-    issuex_gitlab) to register their implementations. The factory receives the
-    resolved Config: its forge decided and every empty setting filled with its
-    default.
+func Register(f Forge)
+    Register adds a forge to the registry, after every forge registered before
+    it; an adapter package calls it from init. The registration lasts for the
+    process: it can be neither removed nor replaced.
+
+    Register panics, naming the forge and leaving the registry as it was,
+    when the name is empty, holds a character other than a to z, 0 to 9 and the
+    hyphen, or is already registered, and when the registration has no New:
+    each is a programming error of the adapter package, found at start-up.
 
 
 TYPES
@@ -185,9 +189,14 @@ func New(cfg Config) (Client, error)
     variable and starts no subprocess, and an empty setting is its default,
     never a value found elsewhere. An API URL that is not an absolute https
     or http URL with a host, or that carries userinfo, a query or a fragment,
-    is ErrInvalidConfig; a forge with no adapter is ErrUnsupportedForge;
+    is ErrInvalidConfig; a forge that is not registered is ErrUnsupportedForge;
     a Config that names no forge and whose API URL and remote URL do not tell
     one is ErrAmbiguousForge. A refused Config sends nothing.
+
+    The client holds every call to the rules of the forge's registration: an
+    operation it does not list is ErrUnsupportedForge, a body or comment longer
+    than its MaxBodyLength is a *BodyLimitError, and a forge that does not take
+    assignees by name gets none, all before anything is sent.
 
 func NewNoOp() Client
     NewNoOp creates a new NoOpClient satisfying the Client interface.
@@ -208,8 +217,9 @@ func ReadAllComments(ctx context.Context, c Client, ref IssueRef, max int) ([]Co
     oldest first, through ListComments, as ReadAllIssues reads issues.
 
 type Config struct {
-	// Forge names the forge, github or gitlab. Empty means the forge is told
-	// from APIURL, then from the host of RemoteURL.
+	// Forge names the forge: a registered forge's name, such as github or
+	// gitlab. Empty means the forge is told from APIURL, then from the host
+	// of RemoteURL, by the registered forges' rules.
 	Forge ForgeType
 	// APIURL is the forge's API address: an absolute https or http URL with
 	// a host and no userinfo, query or fragment. Empty means the forge's
@@ -276,8 +286,9 @@ func (e Env) Config(req EnvRequest) (Config, error)
     Config is the Config of the client req describes. The forge is, in order:
 
       - the host of req.RemoteURL, else of req.Repo, when GITHUB_API_URL or
-        GITLAB_API_URL names it, else by its own name (github or gitlab in it);
-        a forge req names must be that host's;
+        GITLAB_API_URL names it, else the one registered forge that recognises
+        it (GitHub and GitLab by github or gitlab in its name); a forge req
+        names must be that host's;
       - for a repository without a host, the forge req names, else the
         environment's when it configures one forge only (GITHUB_API_URL,
         GITHUB_TOKEN or GH_TOKEN for GitHub; GITLAB_API_URL or GITLAB_TOKEN for
@@ -299,8 +310,9 @@ func (e Env) DetectRepo(dir string) (Repo, bool)
 
 func (e Env) ParseIssueURL(s string) (IssueRef, bool)
     ParseIssueURL is ParseIssueURL that also accepts a self-hosted host
-    GITHUB_API_URL or GITLAB_API_URL names; a host GITHUB_API_URL names takes
-    GitHub's shape (owner/name, no merge requests).
+    GITHUB_API_URL or GITLAB_API_URL names, in the shape of the forge the
+    variable is: a host GITHUB_API_URL names takes GitHub's shape (owner/name,
+    no merge requests).
 
 func (e Env) ParseRemote(remote string) (Repo, bool)
     ParseRemote is ParseRemote that also accepts a self-hosted host
@@ -310,8 +322,8 @@ type EnvRequest struct {
 	// Repo is the repository the client works on. Its host, when it has
 	// one, decides the forge.
 	Repo Repo
-	// Forge names the forge, github or gitlab. It decides for a repository
-	// without a host; with a host it must be the host's forge.
+	// Forge names the forge, a registered forge's name. It decides for a
+	// repository without a host; with a host it must be the host's forge.
 	Forge ForgeType
 	// RemoteURL is the repository's git remote; its host decides the forge
 	// before Repo's.
@@ -360,6 +372,62 @@ func (e *Error) Is(target error) bool
 
 func (e *Error) Unwrap() error
     Unwrap returns the cause of the failure.
+
+type Forge struct {
+	// Name is the forge's name, as Config.Forge names it: lower-case letters
+	// a to z, digits and hyphens.
+	Name ForgeType
+	// RecognisesHost reports whether a web host, normalised (lower-case,
+	// without port and "www."), is one of the forge's. A host that no
+	// registered forge, or more than one, recognises is no forge's: the order
+	// of registration never decides. Nil recognises no host.
+	RecognisesHost func(host string) bool
+	// RecognisesAPIURL reports whether an API URL, the whole of it, is the
+	// forge's. Like a host, an API URL more than one forge recognises is
+	// ambiguous. Nil recognises no API URL.
+	RecognisesAPIURL func(apiURL string) bool
+	// DefaultAPIURL is the API URL of a normalised web host of the forge; an
+	// empty host is the forge's public host. New sends to it when the Config
+	// gives no API URL.
+	DefaultAPIURL func(host string) string
+	// MaxBodyLength is the longest text, in code points, the forge takes as
+	// the body of an issue or pull request, or as a comment. The client New
+	// returns refuses a longer one with a *BodyLimitError before the adapter
+	// sees it, and MaxBodyLength(c) reports it; zero or less is GitHub's
+	// limit, the smallest known.
+	MaxBodyLength int
+	// AssigneesByName reports whether the forge takes the assignees of an
+	// issue by their names. When it does not, the client New returns leaves
+	// them out of a new issue and an update, and refuses an update that sets
+	// nothing else with ErrUnsupportedForge.
+	AssigneesByName bool
+	// Operations are the operations of Client the forge supports. The client
+	// New returns refuses any other with ErrUnsupportedForge, sending nothing.
+	Operations []Operation
+	// IssueURL is the https web URL of an issue or pull request of the
+	// forge, as IssueRef.URL returns it; its Repo.Host is set, without a
+	// scheme. IssueRef.URL puts http in place of https for a host given with
+	// http://.
+	IssueURL func(ref IssueRef) string
+	// ParseIssueURL reads the web URL of an issue or pull request of the
+	// forge, whose host the forge already recognises, as ParseIssueURL
+	// returns it; ParseIssueURL sets the reference's Repo.Host to the URL's
+	// normalised host. False when the URL is not of the forge's shape.
+	ParseIssueURL func(u *url.URL) (IssueRef, bool)
+	// New builds the forge's client from a resolved Config: its forge
+	// decided and every empty setting filled with its default.
+	New func(cfg Config) (Client, error)
+	// Webhook is how the forge's webhook deliveries are recognised and read;
+	// nil when the forge has none.
+	Webhook *WebhookScheme
+}
+    Forge is the registration of one forge: every rule that differs between
+    forges, given once by the forge's own package through Register.
+
+func Forges() []Forge
+    Forges returns the registered forges in registration order: github and
+    gitlab first, then the forges other packages registered. Each is a copy:
+    changing one changes no registration.
 
 type ForgeClient = Client
     ForgeClient is an alias for Client.
@@ -416,17 +484,24 @@ type IssueRef struct {
     IssueRef identifies an issue or pull request in a repository by number.
 
 func ParseIssueURL(s string) (IssueRef, bool)
-    ParseIssueURL parses GitHub web issue/PR URLs and GitLab web issue/MR
-    URLs into an IssueRef, on a host whose name holds github or gitlab;
-    Env.ParseIssueURL also accepts a host an API URL variable names. Returns
-    (IssueRef{}, false) if the input is malformed, non-numeric, or a non-issue
-    path.
+    ParseIssueURL parses the web URL of an issue or pull request into an
+    IssueRef, in the URL shape of the one registered forge that recognises
+    its host: GitHub's /owner/repo/issues/N and /pull/N, GitLab's
+    /group/sub/proj/-/issues/N and /-/merge_requests/N, or another forge's own.
+    It reads no environment variable; Env.ParseIssueURL also accepts a host
+    an API URL variable names. Returns (IssueRef{}, false) if the input is
+    malformed, non-numeric, a non-issue path, or on a host no forge or more than
+    one recognises.
 
 func (r IssueRef) String() string
     String returns "owner/repo#number".
 
 func (r IssueRef) URL() string
-    URL returns the canonical web URL for the issue or pull request.
+    URL returns the canonical web URL for the issue or pull request,
+    in the URL shape of the one registered forge that recognises its host.
+    A reference without a host is github.com's, and a host no forge or more
+    than one recognises takes GitHub's shape. The host may start with http:// or
+    https://.
 
 type IssueThread struct {
 	Issue        Issue     `json:"issue"`
@@ -574,6 +649,35 @@ func (c *NoOpClient) UpdateIssue(ctx context.Context, ref IssueRef, req UpdateIs
     UpdateIssue performs no remote operation and returns a zero-value Issue and
     nil.
 
+type Operation string
+    Operation is one operation of Client that sends a request to the forge,
+    named as the Client method is. Authenticated and Close send nothing and are
+    not operations: every client has them.
+
+const (
+	OperationGetRepository     Operation = "GetRepository"
+	OperationCreateIssue       Operation = "CreateIssue"
+	OperationReadIssue         Operation = "ReadIssue"
+	OperationUpdateIssue       Operation = "UpdateIssue"
+	OperationCloseIssue        Operation = "CloseIssue"
+	OperationListIssues        Operation = "ListIssues"
+	OperationAddComment        Operation = "AddComment"
+	OperationListComments      Operation = "ListComments"
+	OperationAddLabels         Operation = "AddLabels"
+	OperationRemoveLabel       Operation = "RemoveLabel"
+	OperationEnsureLabel       Operation = "EnsureLabel"
+	OperationCreatePullRequest Operation = "CreatePullRequest"
+	OperationReadPullRequest   Operation = "ReadPullRequest"
+	OperationListChangedFiles  Operation = "ListChangedFiles"
+	OperationGetPRState        Operation = "GetPRState"
+	OperationListCheckRuns     Operation = "ListCheckRuns"
+	OperationListReviews       Operation = "ListReviews"
+	OperationPostReviewComment Operation = "PostReviewComment"
+	OperationMergePullRequest  Operation = "MergePullRequest"
+	OperationClosePullRequest  Operation = "ClosePullRequest"
+)
+    The operations of Client.
+
 type PRState struct {
 	Number  int    `json:"number"`
 	State   string `json:"state"`
@@ -620,11 +724,13 @@ type Repo struct {
     contain nested group segments (e.g. "group/subgroup").
 
 func ParseRemote(remote string) (Repo, bool)
-    ParseRemote parses git remote URLs across HTTPS, SSH, and SCP-style syntax
-    into a Repo, on a host whose name holds github or gitlab; Env.ParseRemote
-    also accepts a host an API URL variable names. It supports multi-segment
-    owner paths (e.g. for GitLab) and strips the .git suffix. Returns (Repo{},
-    false) for invalid remote URLs, missing hosts, or unsupported formats.
+    ParseRemote parses git remote URLs across HTTPS, SSH, and SCP-style
+    syntax into a Repo, on a host exactly one registered forge recognises;
+    Env.ParseRemote also accepts a host an API URL variable names. It reads
+    no environment variable. It supports multi-segment owner paths (e.g.
+    for GitLab) and strips the .git suffix. Returns (Repo{}, false) for invalid
+    remote URLs, missing hosts, a host no forge or more than one recognises,
+    or unsupported formats.
 
 func ParseRepo(s string) (Repo, bool)
     ParseRepo parses a slash-delimited repository path (e.g. "owner/repo" or
@@ -686,4 +792,7 @@ type User struct {
 	Login string `json:"login"`
 }
     User represents an account on the forge.
+
+type WebhookScheme struct{}
+    WebhookScheme is how a forge's webhook deliveries are recognised and read.
 

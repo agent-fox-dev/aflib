@@ -3,23 +3,464 @@
   "spec_id": "04",
   "spec_name": "issuex_forge_registry",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-11-30T20:53:26Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./issuex:TestForges_ListsInRegistrationOrder",
+              "failed": {
+                "at": "2026-11-30T20:36:53Z",
+                "tree": "6a32518beb1d6d354864f657333b6b9fb9b792d4"
+              },
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestForges_ReturnsCopies",
+              "failed": {
+                "at": "2026-11-30T20:36:53Z",
+                "tree": "6a32518beb1d6d354864f657333b6b9fb9b792d4"
+              },
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./issuex:TestRegister_PanicsAndLeavesTheRegistryAsItWas/a_name_already_registered",
+              "failed": {
+                "at": "2026-11-30T20:36:53Z",
+                "tree": "6a32518beb1d6d354864f657333b6b9fb9b792d4"
+              },
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./issuex:TestRegister_PanicsAndLeavesTheRegistryAsItWas/an_empty_name",
+              "failed": {
+                "at": "2026-11-30T20:36:53Z",
+                "tree": "6a32518beb1d6d354864f657333b6b9fb9b792d4"
+              },
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestRegister_PanicsAndLeavesTheRegistryAsItWas/an_upper-case_name",
+              "failed": {
+                "at": "2026-11-30T20:36:53Z",
+                "tree": "6a32518beb1d6d354864f657333b6b9fb9b792d4"
+              },
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestRegister_PanicsAndLeavesTheRegistryAsItWas/a_name_with_a_space",
+              "failed": {
+                "at": "2026-11-30T20:36:53Z",
+                "tree": "6a32518beb1d6d354864f657333b6b9fb9b792d4"
+              },
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestRegister_PanicsAndLeavesTheRegistryAsItWas/a_name_with_a_slash",
+              "failed": {
+                "at": "2026-11-30T20:36:53Z",
+                "tree": "6a32518beb1d6d354864f657333b6b9fb9b792d4"
+              },
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_BuildsTheClientOfARegisteredForge",
+              "failed": {
+                "at": "2026-11-30T20:36:53Z",
+                "tree": "6a32518beb1d6d354864f657333b6b9fb9b792d4"
+              },
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestNew_BuildsThroughTheRegisteredAdapter",
+              "failed": {
+                "at": "2026-11-30T20:36:53Z",
+                "tree": "6a32518beb1d6d354864f657333b6b9fb9b792d4"
+              },
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "no_red": "existing behaviour of the GitHub and GitLab clients, which registering them through issuex.Register must not change: the existing end-to-end tests pass before the change and must still pass, their assertions unchanged",
+          "tests": [
+            {
+              "test": "./issuex:TestSmoke_GitHubIssueLifecycle_TS_02_25",
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestSmoke_PullRequestWorkflowAndDefaultMerge_TS_02_26",
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestSmoke_GitLabIssueLifecycle_TS_03_29",
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestSmoke_GitLabMergeRequestLifecycle_TS_03_30",
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestSmoke_GitLabRateLimitBackoffAndRetry_TS_03_31",
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestSmoke_GitLabSelfHostedViaAPIURL_TS_03_32",
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestAdaptersShareOneTransportContract",
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_TellsAnUnnamedForgeFromTheRegistry/an_API_URL_the_test_forge_recognises",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            },
+            {
+              "test": "./issuex:TestNew_TellsAnUnnamedForgeFromTheRegistry/a_remote_the_test_forge_recognises_behind_an_API_URL_no_forge_recognises",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            },
+            {
+              "test": "./issuex:TestNew_TellsAnUnnamedForgeFromTheRegistry/the_API_URL_before_a_remote_github_recognises",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_RefusesWhatNoForgeOrTwoForgesRecognise/an_API_URL_github_and_the_test_forge_recognise",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            },
+            {
+              "test": "./issuex:TestNew_RefusesWhatNoForgeOrTwoForgesRecognise/a_remote_gitlab_and_the_test_forge_recognise",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_SendsToTheDefaultAPIURLOfTheRegistration/the_test_forge_named_on_a_host_of_its_own",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            },
+            {
+              "test": "./issuex:TestNew_SendsToTheDefaultAPIURLOfTheRegistration/a_remote_on_a_host_of_the_test_forge_and_no_forge_named",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./issuex:TestIssueURLs_RoundTripOnEveryRegisteredForge/testforge_on_testforge.example.com",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            },
+            {
+              "test": "./issuex:TestIssueRefURL",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            },
+            {
+              "test": "./issuex:TestParseIssueURL",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./issuex:TestClient_HoldsEveryWriteToTheRegisteredBodyLimit/AddComment",
+              "failed": {
+                "at": "2026-11-30T20:48:56Z",
+                "tree": "8230b5482b0fb6ee5a65c64da6fada693687cbfa"
+              },
+              "passed": {
+                "at": "2026-11-30T20:52:08Z",
+                "tree": "00503cae957ebed9585e8aa744db9fdcd1f7a11f"
+              }
+            },
+            {
+              "test": "./issuex:TestClient_HoldsEveryWriteToTheRegisteredBodyLimit/CreateIssue",
+              "failed": {
+                "at": "2026-11-30T20:48:56Z",
+                "tree": "8230b5482b0fb6ee5a65c64da6fada693687cbfa"
+              },
+              "passed": {
+                "at": "2026-11-30T20:52:08Z",
+                "tree": "00503cae957ebed9585e8aa744db9fdcd1f7a11f"
+              }
+            },
+            {
+              "test": "./issuex:TestClient_HoldsEveryWriteToTheRegisteredBodyLimit/UpdateIssue",
+              "failed": {
+                "at": "2026-11-30T20:48:56Z",
+                "tree": "8230b5482b0fb6ee5a65c64da6fada693687cbfa"
+              },
+              "passed": {
+                "at": "2026-11-30T20:52:08Z",
+                "tree": "00503cae957ebed9585e8aa744db9fdcd1f7a11f"
+              }
+            },
+            {
+              "test": "./issuex:TestClient_HoldsEveryWriteToTheRegisteredBodyLimit/CloseIssue",
+              "failed": {
+                "at": "2026-11-30T20:48:56Z",
+                "tree": "8230b5482b0fb6ee5a65c64da6fada693687cbfa"
+              },
+              "passed": {
+                "at": "2026-11-30T20:52:08Z",
+                "tree": "00503cae957ebed9585e8aa744db9fdcd1f7a11f"
+              }
+            },
+            {
+              "test": "./issuex:TestClient_HoldsEveryWriteToTheRegisteredBodyLimit/CreatePullRequest",
+              "failed": {
+                "at": "2026-11-30T20:48:56Z",
+                "tree": "8230b5482b0fb6ee5a65c64da6fada693687cbfa"
+              },
+              "passed": {
+                "at": "2026-11-30T20:52:08Z",
+                "tree": "00503cae957ebed9585e8aa744db9fdcd1f7a11f"
+              }
+            },
+            {
+              "test": "./issuex:TestClient_HoldsEveryWriteToTheRegisteredBodyLimit/PostReviewComment",
+              "failed": {
+                "at": "2026-11-30T20:48:56Z",
+                "tree": "8230b5482b0fb6ee5a65c64da6fada693687cbfa"
+              },
+              "passed": {
+                "at": "2026-11-30T20:52:08Z",
+                "tree": "00503cae957ebed9585e8aa744db9fdcd1f7a11f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./issuex:TestClient_LeavesOutAssigneesAForgeDoesNotTakeByName",
+              "failed": {
+                "at": "2026-11-30T20:48:56Z",
+                "tree": "8230b5482b0fb6ee5a65c64da6fada693687cbfa"
+              },
+              "passed": {
+                "at": "2026-11-30T20:52:08Z",
+                "tree": "00503cae957ebed9585e8aa744db9fdcd1f7a11f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "no_red": "the test forge's adapter already sends every operation its registration lists to its server and returns the answer (internal/testforge, task 1); the shared layer must keep passing them on, so the test passes before and after the change",
+          "tests": [
+            {
+              "test": "./issuex:TestClient_PassesEveryListedOperationToTheAdapter",
+              "passed": {
+                "at": "2026-11-30T20:52:08Z",
+                "tree": "00503cae957ebed9585e8aa744db9fdcd1f7a11f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "tests": [
+            {
+              "test": "./issuex:TestClient_RefusesAnOperationTheRegistrationDoesNotList",
+              "failed": {
+                "at": "2026-11-30T20:48:56Z",
+                "tree": "8230b5482b0fb6ee5a65c64da6fada693687cbfa"
+              },
+              "passed": {
+                "at": "2026-11-30T20:52:08Z",
+                "tree": "00503cae957ebed9585e8aa744db9fdcd1f7a11f"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "the smoke check of the path runs the finished components of tasks 1 to 3 end to end; it is written after them, so it cannot fail first",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_ServesAForgeRegisteredOutsideIssuexWithoutNamingIt",
+              "passed": {
+                "at": "2026-11-30T20:53:26Z",
+                "tree": "19f5b0cc9e9d18812c84c1410be88df0e30e6f74"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

@@ -171,9 +171,6 @@ func (c *gitlabClient) CreatePullRequest(ctx context.Context, repo Repo, req Cre
 	if !c.Authenticated() {
 		return PullRequest{}, ErrNoToken
 	}
-	if err := checkBodyLength("body", req.Body, c.MaxBodyLength()); err != nil {
-		return PullRequest{}, err
-	}
 	repo = repo.or(c.repo)
 
 	title := req.Title
@@ -378,9 +375,6 @@ func (c *gitlabClient) approvals(ctx context.Context, ref IssueRef) ([]Review, e
 func (c *gitlabClient) PostReviewComment(ctx context.Context, ref IssueRef, body string) error {
 	if !c.Authenticated() {
 		return ErrNoToken
-	}
-	if err := checkBodyLength("comment", body, c.MaxBodyLength()); err != nil {
-		return err
 	}
 	ref.Repo = ref.Repo.or(c.repo)
 

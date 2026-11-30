@@ -5,6 +5,8 @@ import (
 	"testing"
 	"testing/quick"
 
+	// The test forge registers itself: its hosts and URL shapes are cases here.
+	_ "github.com/agent-fox-dev/aflib/internal/testforge"
 	"github.com/agent-fox-dev/aflib/issuex"
 )
 
@@ -74,6 +76,19 @@ func TestIssueRefURL(t *testing.T) {
 		{
 			ref:  issuex.IssueRef{Repo: issuex.Repo{Host: "gitlab.com", Owner: "group/sub", Name: "proj"}, Number: 10, IsPullRequest: true},
 			want: "https://gitlab.com/group/sub/proj/-/merge_requests/10",
+		},
+		{
+			ref:  issuex.IssueRef{Repo: issuex.Repo{Owner: "o", Name: "r"}, Number: 7},
+			want: "https://github.com/o/r/issues/7",
+		},
+		// A forge registered outside issuex builds its own shape.
+		{
+			ref:  issuex.IssueRef{Repo: issuex.Repo{Host: "testforge.example.com", Owner: "g/sub", Name: "r"}, Number: 7},
+			want: "https://testforge.example.com/g/sub/r/tickets/7",
+		},
+		{
+			ref:  issuex.IssueRef{Repo: issuex.Repo{Host: "testforge.example.com", Owner: "o", Name: "r"}, Number: 8, IsPullRequest: true},
+			want: "https://testforge.example.com/o/r/changes/8",
 		},
 	}
 

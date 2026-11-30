@@ -117,9 +117,10 @@ error. A `max` below 1 is `ErrInvalidRequest`, and nothing is sent.
 left as it is, and a set one is sent, an empty value included, so `new("")`
 clears the body and `new([]string{})` removes every label or assignee. `State`
 is `open` or `closed`. An update that sets nothing, or a state outside those
-two, is `ErrInvalidRequest` before anything is sent. GitLab does not take
-assignees by name: its adapter leaves them out of an update, and an update that
-sets only assignees is `ErrUnsupportedForge`.
+two, is `ErrInvalidRequest` before anything is sent. A forge registered as not
+taking assignees by name (GitLab) gets none: the client leaves them out of a new
+issue and of an update, and an update that sets only assignees is
+`ErrUnsupportedForge`, naming the forge.
 
 An owner, repository name or label in a request path is escaped so that it
 stays one segment: `/` is `%2F`, and a value `.` or `..` is `%2E` or `%2E%2E`.
@@ -135,7 +136,8 @@ both get the same label.
 **Construction.** `New(Config)` builds a client; `NewNoOp` builds the no-op
 client. `Config` has the fields:
 
-- `Forge` (a `ForgeType`: `ForgeTypeGitHub` or `ForgeTypeGitLab`);
+- `Forge` (a `ForgeType`: the name of a registered forge, such as
+  `ForgeTypeGitHub` or `ForgeTypeGitLab`);
 - `APIURL`, `Token` and `UserAgent`;
 - `Transport` (an `http.RoundTripper`);
 - `Now` (the clock);
@@ -146,12 +148,45 @@ client. `Config` has the fields:
 
 An empty field takes its default, listed in
 [`configuration.md`](configuration.md#a-client-without-the-environment). An
-empty `Token` means no credential. With no `Forge`, the API URL and then the
-remote URL's host decide. If they cannot, the result is `ErrAmbiguousForge`;
-an unknown forge is `ErrUnsupportedForge`; a bad API URL is `ErrInvalidConfig`.
-Each failure comes before anything is sent. `RegisterAdapter` adds a factory
-(`func(Config) (Client, error)`, given the resolved `Config`) for a
-`ForgeType`.
+empty `Token` means no credential. With no `Forge`, the API URL decides when
+exactly one registered forge recognises it, else the remote URL's host when
+exactly one recognises that. A value no forge or two forges recognise is
+`ErrAmbiguousForge`, never decided by the order of registration; a forge that
+is not registered is `ErrUnsupportedForge`; a bad API URL is
+`ErrInvalidConfig`. Each failure comes before anything is sent.
+
+**Forge registry.** Every forge is an `issuex.Forge` registered once, by its
+own package, with `Register(Forge)`
+([ADR 04](adr/04-register-every-forge-with-its-rules.md)). A `Forge` holds:
+
+- `Name` (a `ForgeType`: `a` to `z`, `0` to `9` and `-`);
+- `RecognisesHost` and `RecognisesAPIURL`, which tell a web host or an API URL
+  of the forge;
+- `DefaultAPIURL(host)`, the API URL of a web host, `""` meaning the forge's
+  public host;
+- `MaxBodyLength` and `AssigneesByName`;
+- `Operations`, the `Operation`s of `Client` it supports (one constant per
+  operation that sends a request, from `OperationGetRepository` to
+  `OperationClosePullRequest`; `Authenticated` and `Close` are not
+  operations);
+- `IssueURL` and `ParseIssueURL`, its web URL shapes;
+- `New`, the constructor of its adapter, given the resolved `Config`;
+- `Webhook`, a `*WebhookScheme` that no forge sets yet.
+
+`Register` panics, naming the forge and leaving the registry as it was, on a
+name that is empty, holds another character or is already registered, and on a
+registration without `New`; a registration can be neither removed nor
+replaced. `New` returns no client when the registration cannot give one it
+holds to its rules: a constructor's error is returned, prefixed with the
+forge's name; a constructor that builds no client is `ErrUnsupportedForge`;
+a forge with no `DefaultAPIURL`, given no `APIURL`, is `ErrInvalidConfig`. `Forges()` returns copies of the registrations in order: `github`,
+`gitlab`, then those of other packages.
+
+The client `New` returns applies the registration before the adapter sees a
+call: an operation the forge does not list is `ErrUnsupportedForge` naming the
+forge and the operation, with the zero result; then a write without a token is
+the adapter's `ErrNoToken`; then the assignee rule and the body limit below.
+Nothing is sent for a refused call.
 
 **The environment step.** `ReadEnv()` reads `GITHUB_API_URL`, `GITHUB_TOKEN`,
 `GH_TOKEN`, `GITLAB_API_URL` and `GITLAB_TOKEN` once and returns an `Env`. Its
@@ -166,8 +201,13 @@ methods are:
   URL variable names.
 
 `ParseRemote`, `ParseRepo` and `ParseIssueURL` parse remotes, repository paths
-and web URLs of issues and pull or merge requests without the environment,
-recognising a host by `github` or `gitlab` in its name. The precedence is in
+and web URLs of issues and pull or merge requests without the environment.
+`ParseRemote` and `ParseIssueURL` take a host that exactly one registered forge
+recognises (GitHub's and GitLab's: `github` or `gitlab` in its name), and
+`ParseIssueURL` reads it in that forge's shape. `IssueRef.URL` builds the web
+URL in the shape of the forge that recognises its host; a reference with no
+host is GitHub's, on `github.com`, and one on a host no forge or two forges
+recognise takes GitHub's shape. The precedence is in
 [`configuration.md`](configuration.md).
 
 **Request rules.** Every request:
@@ -211,9 +251,10 @@ predicates `IsNotFound`, `IsConflict`, `IsRateLimited` and `IsNoToken` agree
 with them.
 
 **Limits.** `GitHubMaxBodyLength` (65,536) and `GitLabMaxBodyLength`
-(1,000,000) are the largest body each forge accepts, in Unicode code points;
-`MaxBodyLength` returns the limit of a `Client` (`BodyLimiter`). The client
-refuses a longer body (`CreateIssue`, `UpdateIssue`, `CreatePullRequest`) or
+(1,000,000) are the largest body each forge accepts, in Unicode code points,
+and GitHub's and GitLab's registered limits. `MaxBodyLength` returns the
+registered limit of a client `New` built, and GitHub's for any other `Client`
+that is not a `BodyLimiter`. The client refuses a longer body (`CreateIssue`, `UpdateIssue`, `CreatePullRequest`) or
 comment (`AddComment`, `CloseIssue`, `PostReviewComment`) before anything is
 sent, with a `*BodyLimitError` (`Field`, `body` or `comment`; `Length`;
 `Limit`), which is `ErrInvalidRequest`. `MaxResponseBodyBytes` (alias `MaxResponseBytes`) bounds what

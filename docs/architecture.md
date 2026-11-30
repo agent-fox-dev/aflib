@@ -1,8 +1,9 @@
 # Architecture
 
 aflib is one Go module, `github.com/agent-fox-dev/aflib`, that holds the packages
-more than one agent-fox program needs. It has four public packages and one
-command, `issue`. [`api.md`](api.md) maps the packages' exported identifiers and
+more than one agent-fox program needs. It has four public packages, one
+command, `issue`, and one internal package used only by tests,
+`internal/testforge`. [`api.md`](api.md) maps the packages' exported identifiers and
 [`cli.md`](cli.md) is the command's reference.
 
 ```
@@ -12,6 +13,7 @@ github.com/agent-fox-dev/aflib
 ├── issuex/         the forge client, its tests
 ├── jobqueue/       the job queue, its tests
 ├── cmd/issue/      the issue command, its tests and its --schema golden
+├── internal/testforge/  a forge registered only for issuex's external tests
 ├── api_test.go     root guard test: the exported-API golden
 ├── deps_test.go    root guard tests: the dependency guard and the layout
 ├── testdata/api/   the exported-API goldens, one per public package
@@ -142,15 +144,50 @@ How `issuex` reads a list and makes a write
   and joins them with `%2F`.
 - **Refusals before sending.** A size, filter value, position, maximum or
   update that cannot be sent is `ErrInvalidRequest`; a body or comment over the
-  forge's limit (65,536 code points on GitHub, 1,000,000 on GitLab) is a
-  `*BodyLimitError`; an update that sets only assignees on GitLab is
-  `ErrUnsupportedForge`. Each comes after the `ErrNoToken` check and before
-  any request.
+  forge's registered limit (65,536 code points on GitHub, 1,000,000 on GitLab)
+  is a `*BodyLimitError`; an update that sets only assignees on a forge that
+  does not take them by name (GitLab) is `ErrUnsupportedForge`. The limit and
+  the assignee rule are applied by the shared client (below), after the
+  `ErrNoToken` check and before any request.
 - **Updates** send exactly the fields an `UpdateIssueRequest` sets, an empty
   value included.
 - **`EnsureLabel`** creates a label and, when the forge answers that it exists,
   reads it by name (`GET /repos/{owner}/{repo}/labels/{name}`,
   `GET /projects/:id/labels/:title`). It never changes a label.
+
+## How issuex knows a forge
+
+Every rule that differs between forges is in the forge's registration, an
+`issuex.Forge` given once to `issuex.Register` by the forge's own package
+([ADR 04](adr/04-register-every-forge-with-its-rules.md)); `issuex/registry.go`
+holds the registry, a list in registration order behind a lock.
+
+- **GitHub and GitLab** are registered in `init` of `issuex/factory.go`, GitHub
+  first, from `githubForge()` (`issuex/github.go`) and `gitlabForge()`
+  (`issuex/gitlab.go`).
+- **Detection** (`tellForge` in `issuex/detect.go`) asks every registration:
+  a named forge is looked up; else the API URL decides when exactly one
+  forge's `RecognisesAPIURL` holds, else the remote host when exactly one
+  forge's `RecognisesHost` holds. Two forges recognising a value is
+  `ErrAmbiguousForge`, so the order of registration never decides. The
+  default API URL of an empty `Config.APIURL` is the forge's `DefaultAPIURL`
+  for the host.
+- **Web URLs.** `IssueRef.URL`, `ParseIssueURL` and `ParseRemote` (and the
+  `Env` forms, after the API URL variables) ask for the one forge that
+  recognises the host (`forgeOfHost`) and use its `IssueURL` and
+  `ParseIssueURL`.
+- **The shared client.** `New` builds the adapter with the registration's
+  `New` and wraps it in `registeredClient` (`issuex/client.go`), which refuses
+  an operation the registration does not list, leaves a client without a
+  token to its adapter's `ErrNoToken`, drops assignees for a forge that does
+  not take them by name, and applies the registered body limit, all before
+  the adapter sees the call. No adapter applies these rules itself.
+
+`internal/testforge` registers a third forge, `testforge`, from outside
+`issuex`: its adapter sends through the `Config`'s transport to its own
+`httptest` server, and the external tests of `issuex` use it to show that a
+forge no file of `issuex` names is listed, detected, built and held to its
+registration.
 
 ## The issue command
 
@@ -215,12 +252,15 @@ step, with a GitHub release of the same name. The first is `v0.9.0`, cut before
 hub and agent-fox have switched to this module. Before 1.0, a breaking change
 bumps the minor version and is recorded in the errata under `docs/errata/`.
 
-## internal/ helpers
+## internal/ packages
 
-There is no `internal/` package: no copied test needed a helper from its source
-repository. A helper copied from one under 01-REQ-4.3 of the first spec would
-live in `internal/<helper>/`, be left out of the goldens and of `make doc`, and
-be recorded here and in the erratum.
+`internal/testforge` is the one internal package: the test forge of
+[How issuex knows a forge](#how-issuex-knows-a-forge), imported only by the
+external tests of `issuex`. Like every `internal/` package it is left out of
+the exported-API goldens and of `make doc`, and may import what test files
+may. No copied test needed a helper from its source repository; a helper
+copied from one under 01-REQ-4.3 of the first spec would live in
+`internal/<helper>/` too, and be recorded here and in the erratum.
 
 ## Rulings
 

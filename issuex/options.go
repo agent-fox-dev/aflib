@@ -14,8 +14,9 @@ import (
 // process environment: an empty field means its default, never a value
 // found elsewhere.
 type Config struct {
-	// Forge names the forge, github or gitlab. Empty means the forge is told
-	// from APIURL, then from the host of RemoteURL.
+	// Forge names the forge: a registered forge's name, such as github or
+	// gitlab. Empty means the forge is told from APIURL, then from the host
+	// of RemoteURL, by the registered forges' rules.
 	Forge ForgeType
 	// APIURL is the forge's API address: an absolute https or http URL with
 	// a host and no userinfo, query or fragment. Empty means the forge's

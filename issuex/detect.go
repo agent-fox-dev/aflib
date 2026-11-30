@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-	"sync"
 )
 
 // ForgeType identifies a supported Git forge platform.
@@ -19,70 +18,45 @@ const (
 	ForgeTypeGitLab ForgeType = "gitlab"
 )
 
-// The public forges' API addresses, and the user agent sent when the caller
-// names none.
-const (
-	githubPublicAPI  = "https://api.github.com"
-	gitlabPublicAPI  = "https://gitlab.com/api/v4"
-	defaultUserAgent = "agent-fox"
-)
+// defaultUserAgent is the user agent sent when the caller names none.
+const defaultUserAgent = "agent-fox"
 
-var (
-	adaptersMu sync.RWMutex
-	adapters   = make(map[ForgeType]func(Config) (Client, error))
-)
-
-// RegisterAdapter registers a client factory function for a specific ForgeType.
-// This allows provider packages (such as issuex_github or issuex_gitlab) to register their implementations.
-// The factory receives the resolved Config: its forge decided and every empty
-// setting filled with its default.
-func RegisterAdapter(forge ForgeType, factory func(Config) (Client, error)) {
-	adaptersMu.Lock()
-	defer adaptersMu.Unlock()
-	adapters[forge] = factory
-}
-
-// adapterFor is the factory registered for a forge. Every forge reaches its
-// adapter through the registry, GitHub and GitLab (registered in init)
-// included: a forge with no adapter is ErrUnsupportedForge.
-func adapterFor(ft ForgeType) (func(Config) (Client, error), error) {
-	adaptersMu.RLock()
-	factory, ok := adapters[ft]
-	adaptersMu.RUnlock()
-	if !ok {
-		return nil, fmt.Errorf("%w: %q has no registered adapter", ErrUnsupportedForge, string(ft))
-	}
-	return factory, nil
-}
-
-// tellForge is the forge cfg names, else the one its API URL names, else the
-// one the host of its remote URL names. It reads no environment variable and
-// runs no git. A URL or host that names both forges, or nothing that names
-// one, is ErrAmbiguousForge: a forge is never chosen by order.
+// tellForge is the forge cfg names, else the one registered forge that
+// recognises its API URL, else the one that recognises the host of its remote
+// URL. It reads no environment variable and runs no git. An API URL or host
+// more than one forge recognises, or nothing any forge recognises, is
+// ErrAmbiguousForge: a forge is never chosen by the order of registration,
+// and an ambiguous API URL is not settled by the remote.
 func tellForge(cfg Config) (ForgeType, error) {
 	if cfg.Forge != ForgeTypeUnknown {
 		return cfg.Forge, nil
 	}
 	var looked []string
 	if cfg.APIURL != "" {
-		if ft := forgeNamedIn(cfg.APIURL); ft != ForgeTypeUnknown {
-			return ft, nil
+		switch fs := recognising(cfg.APIURL, apiURLRule); len(fs) {
+		case 0:
+			looked = append(looked, fmt.Sprintf("the API URL %q", cfg.APIURL))
+		case 1:
+			return fs[0].Name, nil
+		default:
+			return ForgeTypeUnknown, fmt.Errorf("%w: the API URL %q is recognised by %s; name the forge", ErrAmbiguousForge, cfg.APIURL, forgeNames(fs))
 		}
-		if namesBothForges(cfg.APIURL) {
-			return ForgeTypeUnknown, fmt.Errorf("%w: the API URL %q names both github and gitlab; name the forge", ErrAmbiguousForge, cfg.APIURL)
-		}
-		looked = append(looked, fmt.Sprintf("the API URL %q", cfg.APIURL))
 	}
 	if cfg.RemoteURL != "" {
 		// The host only: a remote URL may carry a credential.
 		host := extractHostFromRemote(cfg.RemoteURL)
-		if ft := forgeNamedIn(host); ft != ForgeTypeUnknown {
-			return ft, nil
+		var fs []Forge
+		if host != "" {
+			fs = recognising(host, hostRule)
 		}
-		if namesBothForges(host) {
-			return ForgeTypeUnknown, fmt.Errorf("%w: the remote host %q names both github and gitlab; name the forge", ErrAmbiguousForge, host)
+		switch len(fs) {
+		case 0:
+			looked = append(looked, fmt.Sprintf("the remote host %q", host))
+		case 1:
+			return fs[0].Name, nil
+		default:
+			return ForgeTypeUnknown, fmt.Errorf("%w: the remote host %q is recognised by %s; name the forge", ErrAmbiguousForge, host, forgeNames(fs))
 		}
-		looked = append(looked, fmt.Sprintf("the remote host %q", host))
 	}
 	if len(looked) == 0 {
 		return ForgeTypeUnknown, fmt.Errorf("%w: no forge named, and no API URL or remote URL to tell it from", ErrAmbiguousForge)
@@ -90,25 +64,21 @@ func tellForge(cfg Config) (ForgeType, error) {
 	return ForgeTypeUnknown, fmt.Errorf("%w: cannot tell which forge serves %s; name the forge", ErrAmbiguousForge, strings.Join(looked, " or "))
 }
 
-// namesBothForges reports whether s contains both "github" and "gitlab",
-// case-insensitively.
-func namesBothForges(s string) bool {
-	s = strings.ToLower(s)
-	return strings.Contains(s, "github") && strings.Contains(s, "gitlab")
+// defaultAPIURL is the API URL the registration of the forge ft gives for a
+// web host; "" when no forge of that name is registered or its registration
+// gives none.
+func defaultAPIURL(ft ForgeType, host string) string {
+	f, ok := registered(ft)
+	if !ok || f.DefaultAPIURL == nil {
+		return ""
+	}
+	return f.DefaultAPIURL(normHost(host))
 }
 
-// defaultAPIURL is the API URL of a forge's web host: the public forge's when
-// the host is the public one or unknown, else the host's own API path.
-func defaultAPIURL(ft ForgeType, host string) string {
-	public, publicAPI, suffix := "github.com", githubPublicAPI, "/api/v3"
-	if ft == ForgeTypeGitLab {
-		public, publicAPI, suffix = "gitlab.com", gitlabPublicAPI, "/api/v4"
-	}
-	h := normHost(host)
-	if h == "" || h == public {
-		return publicAPI
-	}
-	return "https://" + h + suffix
+// holds reports whether s contains word, case-insensitively: how GitHub and
+// GitLab recognise their hosts and API URLs, by their name in them.
+func holds(s, word string) bool {
+	return strings.Contains(strings.ToLower(s), word)
 }
 
 // normHost is a host name compared case-insensitively and without "www.".
@@ -132,20 +102,6 @@ func apiURLNames(apiURL, host string) bool {
 	}
 	uh := normHost(u.Hostname())
 	return uh == host || uh == "api."+host
-}
-
-// forgeNamedIn is the forge whose name ("github" or "gitlab") s contains,
-// case-insensitively; Unknown when it names both or neither.
-func forgeNamedIn(s string) ForgeType {
-	s = strings.ToLower(s)
-	hasGH, hasGL := strings.Contains(s, "github"), strings.Contains(s, "gitlab")
-	switch {
-	case hasGH && !hasGL:
-		return ForgeTypeGitHub
-	case hasGL && !hasGH:
-		return ForgeTypeGitLab
-	}
-	return ForgeTypeUnknown
 }
 
 // extractHostFromRemote is the normalised host of a remote URL of any

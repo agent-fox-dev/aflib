@@ -183,6 +183,15 @@ func GitRepo(t *testing.T, origin string) string {
 	return dir
 }
 
+// adapterOf is the forge's adapter behind the client New returned: what the
+// registration's New built, without the rules New's client applies.
+func adapterOf(c Client) Client {
+	if rc, ok := c.(*registeredClient); ok {
+		return rc.adapter
+	}
+	return c
+}
+
 // newTestGitHubClient is the GitHub adapter New builds from cfg.
 func newTestGitHubClient(cfg Config) *githubClient {
 	cfg.Forge = ForgeTypeGitHub
@@ -190,7 +199,7 @@ func newTestGitHubClient(cfg Config) *githubClient {
 	if err != nil {
 		panic(err)
 	}
-	return c.(*githubClient)
+	return adapterOf(c).(*githubClient)
 }
 
 // newTestGitLabClient is the GitLab adapter New builds from cfg.
@@ -200,5 +209,14 @@ func newTestGitLabClient(cfg Config) *gitlabClient {
 	if err != nil {
 		panic(err)
 	}
-	return c.(*gitlabClient)
+	return adapterOf(c).(*gitlabClient)
+}
+
+// ForgeNames are the names of the registered forges, in registration order.
+func ForgeNames() []ForgeType {
+	var names []ForgeType
+	for _, f := range Forges() {
+		names = append(names, f.Name)
+	}
+	return names
 }

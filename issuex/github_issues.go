@@ -61,9 +61,6 @@ func (c *githubClient) CreateIssue(ctx context.Context, repo Repo, req CreateIss
 	if !c.Authenticated() {
 		return Issue{}, ErrNoToken
 	}
-	if err := checkBodyLength("body", req.Body, c.MaxBodyLength()); err != nil {
-		return Issue{}, err
-	}
 	repo = repo.or(c.repo)
 	payload := map[string]any{
 		"title": req.Title,
@@ -117,11 +114,6 @@ func (c *githubClient) UpdateIssue(ctx context.Context, ref IssueRef, req Update
 	if err := req.check(); err != nil {
 		return Issue{}, err
 	}
-	if req.Body != nil {
-		if err := checkBodyLength("body", *req.Body, c.MaxBodyLength()); err != nil {
-			return Issue{}, err
-		}
-	}
 	ref.Repo = ref.Repo.or(c.repo)
 	// A set field is sent even when empty: GitHub clears the body, and
 	// removes every label or assignee, on an empty value.
@@ -162,9 +154,6 @@ func emptyIfNil(l []string) []string {
 func (c *githubClient) CloseIssue(ctx context.Context, ref IssueRef, comment string) error {
 	if !c.Authenticated() {
 		return ErrNoToken
-	}
-	if err := checkBodyLength("comment", comment, c.MaxBodyLength()); err != nil {
-		return err
 	}
 	ref.Repo = ref.Repo.or(c.repo)
 	if comment != "" {
@@ -222,9 +211,6 @@ func (c *githubClient) ListIssues(ctx context.Context, repo Repo, filter IssueFi
 func (c *githubClient) AddComment(ctx context.Context, ref IssueRef, body string) (string, error) {
 	if !c.Authenticated() {
 		return "", ErrNoToken
-	}
-	if err := checkBodyLength("comment", body, c.MaxBodyLength()); err != nil {
-		return "", err
 	}
 	ref.Repo = ref.Repo.or(c.repo)
 	payload := map[string]any{"body": body}
