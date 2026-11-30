@@ -1,0 +1,112 @@
+package issuex
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// The shared fixtures of the package's tests. They are exported so that the
+// external issuex_test files reach them too; they exist only in test builds.
+
+// ClearForgeEnv empties the five variables the environment step reads, so a
+// test does not depend on the developer's own forge configuration.
+func ClearForgeEnv(t *testing.T) {
+	t.Helper()
+	for _, v := range []string{"GITHUB_API_URL", "GITHUB_TOKEN", "GH_TOKEN", "GITLAB_API_URL", "GITLAB_TOKEN"} {
+		t.Setenv(v, "")
+	}
+}
+
+// RecordingTransport is an http.RoundTripper that records every request it is
+// sent and answers it from memory, so no request reaches the network.
+type RecordingTransport struct {
+	// Respond answers a request; nil answers 200 with an empty JSON object.
+	Respond func(*http.Request) *http.Response
+
+	mu       sync.Mutex
+	requests []*http.Request
+}
+
+// RoundTrip records req and answers it.
+func (rt *RecordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	rt.mu.Lock()
+	rt.requests = append(rt.requests, req)
+	rt.mu.Unlock()
+	if rt.Respond != nil {
+		resp := rt.Respond(req)
+		if resp.Request == nil {
+			resp.Request = req
+		}
+		return resp, nil
+	}
+	return Answer(req, http.StatusOK, "{}"), nil
+}
+
+// Requests returns the requests recorded so far, in the order they were sent.
+func (rt *RecordingTransport) Requests() []*http.Request {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return append([]*http.Request(nil), rt.requests...)
+}
+
+// Count is the number of requests recorded so far.
+func (rt *RecordingTransport) Count() int {
+	return len(rt.Requests())
+}
+
+// Last is the last request recorded, nil when there is none.
+func (rt *RecordingTransport) Last() *http.Request {
+	reqs := rt.Requests()
+	if len(reqs) == 0 {
+		return nil
+	}
+	return reqs[len(reqs)-1]
+}
+
+// Answer is a response to req with the status and a JSON body.
+func Answer(req *http.Request, status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode:    status,
+		Status:        http.StatusText(status),
+		Header:        http.Header{"Content-Type": {"application/json"}},
+		Body:          io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body)),
+		Request:       req,
+	}
+}
+
+// RecordingServer is an httptest server standing for a forge: it answers
+// every request 200 with an empty JSON object and records each one.
+type RecordingServer struct {
+	*httptest.Server
+
+	mu       sync.Mutex
+	requests []*http.Request
+}
+
+// NewRecordingServer starts a RecordingServer, closed when the test ends.
+func NewRecordingServer(t *testing.T) *RecordingServer {
+	t.Helper()
+	s := &RecordingServer{}
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		s.requests = append(s.requests, r.Clone(context.Background()))
+		s.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{}"))
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+// Requests returns the requests the server received, in order.
+func (s *RecordingServer) Requests() []*http.Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]*http.Request(nil), s.requests...)
+}

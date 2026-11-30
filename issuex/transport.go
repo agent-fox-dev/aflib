@@ -54,8 +54,17 @@ func ReadResponse(resp *http.Response) ([]byte, error) {
 type forgeHTTP struct {
 	baseURL string
 	client  *http.Client
-	// sleep waits out a rate-limit backoff. If nil, time.Sleep is used.
+	// sleep waits out a rate-limit backoff in place of wait; set by tests
+	// through SetSleep.
 	sleep func(time.Duration)
+	// wait waits out a rate-limit backoff, ending with the context. If nil,
+	// a timer that ends with the context is used.
+	wait func(context.Context, time.Duration) error
+	// timeout is the deadline of one request, its body read included; zero
+	// adds none.
+	timeout time.Duration
+	// maxBody is the body limit of one answer; zero is MaxResponseBodyBytes.
+	maxBody int64
 	// authenticated reports whether the adapter holds a credential; an
 	// unauthenticated 404 is annotated.
 	authenticated bool
@@ -70,8 +79,9 @@ type forgeHTTP struct {
 }
 
 // do sends one request and returns the successful response, whose body has
-// already been read (bounded to MaxResponseBodyBytes) and closed, with that
-// body. A rate-limited response whose backoff is within 120 seconds is retried
+// already been read and closed, with that body. An answer below 400 whose
+// body exceeds the body limit is an *Error of KindUnreadable; an error
+// answer's body is cut at the limit. A rate-limited response whose backoff is within 120 seconds is retried
 // once after sleeping; a longer backoff, or a retry that is limited again, is
 // an error wrapping ErrRateLimited. reqBody may be []byte, string, io.Reader
 // or any value json.Marshal accepts; a 2xx body is decoded into respTarget,
@@ -112,41 +122,17 @@ func (h forgeHTTP) do(ctx context.Context, method, path string, reqBody, respTar
 	// cancelled. A sleep injected by a test is called as it is.
 	sleep := h.sleep
 	if sleep == nil {
-		sleep = func(d time.Duration) {
-			t := time.NewTimer(d)
-			defer t.Stop()
-			select {
-			case <-ctx.Done():
-			case <-t.C:
-			}
+		wait := h.wait
+		if wait == nil {
+			wait = waitFor
 		}
+		sleep = func(d time.Duration) { _ = wait(ctx, d) }
 	}
 
 	for attempt := 0; attempt < 2; attempt++ {
-		var bodyReader io.Reader
-		if len(bodyBytes) > 0 {
-			bodyReader = bytes.NewReader(bodyBytes)
-		}
-
-		req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
+		resp, raw, err := h.attempt(ctx, method, fullURL, path, bodyBytes)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s %s: %w", method, path, err)
-		}
-		if h.header != nil {
-			h.header(req)
-		}
-		if len(bodyBytes) > 0 {
-			req.Header.Set("Content-Type", "application/json")
-		}
-
-		resp, err := h.client.Do(req)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s %s: %w", method, path, err)
-		}
-
-		raw, err := ReadResponse(resp)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s %s: reading response: %w", method, path, err)
+			return nil, nil, err
 		}
 
 		// 2xx response
@@ -186,6 +172,61 @@ func (h forgeHTTP) do(ctx context.Context, method, path string, reqBody, respTar
 	}
 
 	return nil, nil, nil
+}
+
+// attempt sends the request once and reads its answer, under the deadline of
+// one request, which lasts until the body is read.
+func (h forgeHTTP) attempt(ctx context.Context, method, fullURL, path string, bodyBytes []byte) (*http.Response, []byte, error) {
+	if h.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, h.timeout)
+		defer cancel()
+	}
+
+	var bodyReader io.Reader
+	if len(bodyBytes) > 0 {
+		bodyReader = bytes.NewReader(bodyBytes)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s %s: %w", method, path, err)
+	}
+	if h.header != nil {
+		h.header(req)
+	}
+	if len(bodyBytes) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s %s: %w", method, path, err)
+	}
+	defer resp.Body.Close()
+
+	limit := h.maxBody
+	if limit <= 0 {
+		limit = MaxResponseBodyBytes
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s %s: reading response: %w", method, path, err)
+	}
+	if int64(len(raw)) > limit {
+		if resp.StatusCode < 400 {
+			// A cut answer is not the answer: no partial result.
+			return nil, nil, &Error{
+				Kind:   KindUnreadable,
+				Method: method,
+				Path:   path,
+				Status: resp.StatusCode,
+				Header: resp.Header,
+				cause:  fmt.Errorf("the answer is larger than the body limit of %d bytes", limit),
+			}
+		}
+		raw = raw[:limit]
+	}
+	return resp, raw, nil
 }
 
 // HTTPErrorFromResponse constructs an HTTPError from an http.Response.

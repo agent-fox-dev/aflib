@@ -186,29 +186,6 @@ func TestGitLab_Headers_Property_TS_03_5(t *testing.T) {
 	}
 }
 
-// TestGitLab_Transport_LimitReader_TS_03_25 verifies TS-03-25:
-// Transport limits response body reading to 8 MB via io.LimitReader.
-// Verifies: 03-REQ-7.1
-func TestGitLab_Transport_LimitReader_TS_03_25(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		chunk := make([]byte, 1024*1024)
-		for i := 0; i < 9; i++ {
-			_, _ = w.Write(chunk)
-		}
-	}))
-	defer srv.Close()
-
-	c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "tok"})
-	_, body, err := c.forge().do(context.Background(), "GET", "/test", nil, nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(body) != 8*1024*1024 {
-		t.Errorf("len(body) = %d, want %d", len(body), 8*1024*1024)
-	}
-}
-
 // TestGitLab_Transport_RateLimit_TS_03_26 verifies TS-03-26:
 // Rate-limit backoff sleeps via injectable function and retries once, failing with ErrRateLimited if duration exceeds 120s or retry fails.
 // Verifies: 03-REQ-7.2, 03-REQ-7.3, 03-REQ-7.6

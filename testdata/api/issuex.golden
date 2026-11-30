@@ -14,6 +14,7 @@ var (
 	ErrRateLimited      = errors.New("rate limited")
 	ErrUnsupportedForge = errors.New("unsupported forge")
 	ErrAmbiguousForge   = errors.New("ambiguous forge")
+	ErrInvalidConfig    = errors.New("invalid configuration")
 )
 
 func HandleResponse(resp *http.Response, authenticated bool) error
@@ -36,7 +37,7 @@ func ReadResponse(resp *http.Response) ([]byte, error)
 
 func ReadResponseBody(r io.Reader) ([]byte, error)
 
-func RegisterAdapter(forge ForgeType, factory func(Options) (Client, error))
+func RegisterAdapter(forge ForgeType, factory func(Config) (Client, error))
 
 func SetGitHubSleep(c Client, fn func(time.Duration))
 
@@ -86,7 +87,7 @@ type Client interface {
 	ClosePullRequest(ctx context.Context, ref IssueRef) error
 }
 
-func New(userAgent string) (Client, error)
+func New(cfg Config) (Client, error)
 
 func NewGitHub(o Options) (Client, error)
 
@@ -111,6 +112,20 @@ type CommentList struct {
 	Truncated bool      `json:"truncated"`
 }
 
+type Config struct {
+	Forge            ForgeType
+	APIURL           string
+	Token            string
+	UserAgent        string
+	Transport        http.RoundTripper
+	Now              func() time.Time
+	Wait             func(ctx context.Context, d time.Duration) error
+	Timeout          time.Duration
+	MaxResponseBytes int64
+	Repo             Repo
+	RemoteURL        string
+}
+
 type CreateIssueRequest struct {
 	Title     string   `json:"title"`
 	Body      string   `json:"body,omitempty"`
@@ -125,6 +140,20 @@ type CreatePullRequestRequest struct {
 	Base  string `json:"base"`
 	Draft bool   `json:"draft,omitempty"`
 }
+
+type Error struct {
+	Kind       Kind
+	Method     string
+	Path       string
+	Status     int
+	Header     http.Header
+	Body       []byte
+	RetryAfter time.Duration
+}
+
+func (e *Error) Error() string
+
+func (e *Error) Unwrap() error
 
 type ForgeClient = Client
 
@@ -201,6 +230,17 @@ type IssueThread struct {
 	Truncated   bool      `json:"truncated"`
 	CommentsErr error     `json:"comments_err,omitempty"`
 }
+
+type Kind string
+
+const (
+	KindStatus      Kind = "status"
+	KindRateLimited Kind = "rate_limited"
+	KindTimeout     Kind = "timeout"
+	KindUnreachable Kind = "unreachable"
+	KindRedirect    Kind = "redirect"
+	KindUnreadable  Kind = "unreadable"
+)
 
 type Label struct {
 	Name        string `json:"name"`

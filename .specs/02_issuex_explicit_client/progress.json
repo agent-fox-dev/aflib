@@ -3,11 +3,136 @@
   "spec_id": "02",
   "spec_name": "issuex_explicit_client",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-11-30T18:41:27Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_SendsEveryRequestToTheAPIURLWithTheToken",
+              "failed": {
+                "at": "2026-11-30T18:37:30Z",
+                "tree": "feefa2d6fe46a5bd95520d7295a9bab9d8b7d185"
+              },
+              "passed": {
+                "at": "2026-11-30T18:41:27Z",
+                "tree": "3ea5f21a6ffc94ca2bb5b9f531f2d38e5f6f58f6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_ReadsNoEnvironment",
+              "failed": {
+                "at": "2026-11-30T18:37:30Z",
+                "tree": "feefa2d6fe46a5bd95520d7295a9bab9d8b7d185"
+              },
+              "passed": {
+                "at": "2026-11-30T18:41:27Z",
+                "tree": "3ea5f21a6ffc94ca2bb5b9f531f2d38e5f6f58f6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_FillsEmptySettingsWithDefaults",
+              "failed": {
+                "at": "2026-11-30T18:37:30Z",
+                "tree": "feefa2d6fe46a5bd95520d7295a9bab9d8b7d185"
+              },
+              "passed": {
+                "at": "2026-11-30T18:41:27Z",
+                "tree": "3ea5f21a6ffc94ca2bb5b9f531f2d38e5f6f58f6"
+              }
+            },
+            {
+              "test": "./issuex:TestNew_DefaultBodyLimitIs8MiB",
+              "failed": {
+                "at": "2026-11-30T18:37:30Z",
+                "tree": "feefa2d6fe46a5bd95520d7295a9bab9d8b7d185"
+              },
+              "passed": {
+                "at": "2026-11-30T18:41:27Z",
+                "tree": "3ea5f21a6ffc94ca2bb5b9f531f2d38e5f6f58f6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_TellsTheForgeFromTheAPIURLThenTheRemoteURL",
+              "failed": {
+                "at": "2026-11-30T18:37:30Z",
+                "tree": "feefa2d6fe46a5bd95520d7295a9bab9d8b7d185"
+              },
+              "passed": {
+                "at": "2026-11-30T18:41:27Z",
+                "tree": "3ea5f21a6ffc94ca2bb5b9f531f2d38e5f6f58f6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_RefusesAForgeWithoutAnAdapter",
+              "failed": {
+                "at": "2026-11-30T18:37:30Z",
+                "tree": "feefa2d6fe46a5bd95520d7295a9bab9d8b7d185"
+              },
+              "passed": {
+                "at": "2026-11-30T18:41:27Z",
+                "tree": "3ea5f21a6ffc94ca2bb5b9f531f2d38e5f6f58f6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.6",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_ValidatesTheAPIURL",
+              "failed": {
+                "at": "2026-11-30T18:37:30Z",
+                "tree": "feefa2d6fe46a5bd95520d7295a9bab9d8b7d185"
+              },
+              "passed": {
+                "at": "2026-11-30T18:41:27Z",
+                "tree": "3ea5f21a6ffc94ca2bb5b9f531f2d38e5f6f58f6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.7",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_RefusesWhenNoForgeCanBeTold",
+              "failed": {
+                "at": "2026-11-30T18:37:30Z",
+                "tree": "feefa2d6fe46a5bd95520d7295a9bab9d8b7d185"
+              },
+              "passed": {
+                "at": "2026-11-30T18:41:27Z",
+                "tree": "3ea5f21a6ffc94ca2bb5b9f531f2d38e5f6f58f6"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,

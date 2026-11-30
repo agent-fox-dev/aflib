@@ -1,12 +1,10 @@
 package issuex
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -21,35 +19,33 @@ type githubClient struct {
 	httpClient *http.Client
 	repo       Repo
 	sleep      func(time.Duration)
+	// timeout is the deadline of one request; zero leaves it to httpClient.
+	timeout time.Duration
+	// maxBody is the body limit of one answer.
+	maxBody int64
+	now     func() time.Time
+	wait    func(context.Context, time.Duration) error
 }
 
 // NewGitHub constructs a GitHub client adapter directly from Options.
 func NewGitHub(o Options) (Client, error) {
-	baseURL := strings.TrimRight(strings.TrimSpace(o.BaseURL), "/")
-	if baseURL == "" {
-		baseURL = strings.TrimRight(strings.TrimSpace(cmp.Or(os.Getenv("GITHUB_API_URL"), githubPublicAPI)), "/")
-	}
+	return newGitHubClient(optionsConfig(ForgeTypeGitHub, o))
+}
 
-	token := strings.TrimSpace(o.Token)
-	if token == "" && !o.withholdEnvToken {
-		token = envToken(ForgeTypeGitHub)
-	}
-
-	// A supplied client is used as is: its timeout, or the lack of one, is
-	// the caller's choice. The default is for a caller that supplies none.
-	hc := o.HTTPClient
-	if hc == nil {
-		hc = &http.Client{Timeout: 30 * time.Second}
-	}
-
-	ua := cmp.Or(strings.TrimSpace(o.UserAgent), defaultUserAgent)
-
+// newGitHubClient is the GitHub adapter of a resolved Config, which it takes
+// as it is: nothing is read from the environment here.
+func newGitHubClient(cfg Config) (Client, error) {
+	hc, timeout := cfg.connection(nil)
 	return &githubClient{
-		baseURL:    baseURL,
-		token:      token,
-		userAgent:  ua,
+		baseURL:    strings.TrimRight(cfg.APIURL, "/"),
+		token:      cfg.Token,
+		userAgent:  cfg.UserAgent,
 		httpClient: hc,
-		repo:       o.Repo,
+		repo:       cfg.Repo,
+		timeout:    timeout,
+		maxBody:    cfg.MaxResponseBytes,
+		now:        cfg.Now,
+		wait:       cfg.Wait,
 	}, nil
 }
 
@@ -97,6 +93,9 @@ func (c *githubClient) forge() forgeHTTP {
 		baseURL:       c.baseURL,
 		client:        c.httpClient,
 		sleep:         c.sleep,
+		wait:          c.wait,
+		timeout:       c.timeout,
+		maxBody:       c.maxBody,
 		authenticated: c.Authenticated(),
 		header: func(req *http.Request) {
 			req.Header.Set("Accept", "application/vnd.github+json")

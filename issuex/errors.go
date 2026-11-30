@@ -28,7 +28,58 @@ var (
 
 	// ErrAmbiguousForge indicates that the forge type could not be determined from configuration or environment.
 	ErrAmbiguousForge = errors.New("ambiguous forge")
+
+	// ErrInvalidConfig indicates a Config a client cannot be built from.
+	ErrInvalidConfig = errors.New("invalid configuration")
 )
+
+// Kind is the way a request failed.
+type Kind string
+
+// The kinds of a failed request.
+const (
+	KindStatus      Kind = "status"
+	KindRateLimited Kind = "rate_limited"
+	KindTimeout     Kind = "timeout"
+	KindUnreachable Kind = "unreachable"
+	KindRedirect    Kind = "redirect"
+	KindUnreadable  Kind = "unreadable"
+)
+
+// Error is a failed request: the way it failed, the request, and what the
+// forge answered, where it answered.
+type Error struct {
+	// Kind is the way the request failed.
+	Kind Kind
+	// Method and Path are the request's.
+	Method string
+	Path   string
+	// Status is the answer's status; zero when there was no answer.
+	Status int
+	// Header is the answer's headers; nil when there was no answer.
+	Header http.Header
+	// Body is the answer's body, cut at the body limit.
+	Body []byte
+	// RetryAfter is the wait the forge stated; zero when it stated none.
+	RetryAfter time.Duration
+
+	cause error
+}
+
+// Error names the request, the answer's status, if any, and the cause.
+func (e *Error) Error() string {
+	msg := e.Method + " " + e.Path
+	if e.Status != 0 {
+		msg += fmt.Sprintf(": %d %s", e.Status, http.StatusText(e.Status))
+	}
+	if e.cause != nil {
+		msg += ": " + e.cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the cause of the failure.
+func (e *Error) Unwrap() error { return e.cause }
 
 // HTTPError represents an HTTP error response returned by a forge API.
 type HTTPError struct {

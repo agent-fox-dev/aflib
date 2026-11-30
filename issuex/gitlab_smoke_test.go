@@ -592,7 +592,7 @@ func TestSmoke_GitLabSelfHostedViaAPIURL_TS_03_32(t *testing.T) {
 	defer srv.Close()
 
 	// Step 1: the host is named by GITLAB_API_URL; srv.URL contains neither "github" nor "gitlab"
-	clearForgeEnv(t)
+	issuex.ClearForgeEnv(t)
 	t.Setenv("GITLAB_API_URL", srv.URL+"/api/v4")
 	t.Setenv("GITLAB_TOKEN", "glpat-tok")
 	remoteURL := srv.URL + "/selfhosted/sub/app.git"

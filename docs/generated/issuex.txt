@@ -41,6 +41,9 @@ var (
 
 	// ErrAmbiguousForge indicates that the forge type could not be determined from configuration or environment.
 	ErrAmbiguousForge = errors.New("ambiguous forge")
+
+	// ErrInvalidConfig indicates a Config a client cannot be built from.
+	ErrInvalidConfig = errors.New("invalid configuration")
 )
     Sentinel errors defined by the issuex package.
 
@@ -92,10 +95,12 @@ func ReadResponse(resp *http.Response) ([]byte, error)
 func ReadResponseBody(r io.Reader) ([]byte, error)
     ReadResponseBody reads from r bounded to MaxResponseBodyBytes (8 MB).
 
-func RegisterAdapter(forge ForgeType, factory func(Options) (Client, error))
+func RegisterAdapter(forge ForgeType, factory func(Config) (Client, error))
     RegisterAdapter registers a client factory function for a specific
     ForgeType. This allows provider packages (such as issuex_github or
-    issuex_gitlab) to register their implementations.
+    issuex_gitlab) to register their implementations. The factory receives the
+    resolved Config: its forge decided and every empty setting filled with its
+    default.
 
 func SetGitHubSleep(c Client, fn func(time.Duration))
     SetGitHubSleep sets the rate-limit sleep function on a GitHub Client. It is
@@ -164,8 +169,14 @@ type Client interface {
     Client is the forge-neutral client interface declaring unified repository,
     issue, and pull request operations across Git forges like GitHub and GitLab.
 
-func New(userAgent string) (Client, error)
-    New creates a Client with default options and the specified user agent.
+func New(cfg Config) (Client, error)
+    New builds the client cfg describes, from cfg alone: it reads no environment
+    variable and starts no subprocess, and an empty setting is its default,
+    never a value found elsewhere. An API URL that is not an absolute https
+    or http URL with a host, or that carries userinfo, a query or a fragment,
+    is ErrInvalidConfig; a forge with no adapter is ErrUnsupportedForge;
+    a Config that names no forge and whose API URL and remote URL do not tell
+    one is ErrAmbiguousForge. A refused Config sends nothing.
 
 func NewGitHub(o Options) (Client, error)
     NewGitHub constructs a GitHub client adapter directly from Options.
@@ -196,6 +207,41 @@ type CommentList struct {
 }
     CommentList contains comments returned from an issue.
 
+type Config struct {
+	// Forge names the forge, github or gitlab. Empty means the forge is told
+	// from APIURL, then from the host of RemoteURL.
+	Forge ForgeType
+	// APIURL is the forge's API address: an absolute https or http URL with
+	// a host and no userinfo, query or fragment. Empty means the forge's
+	// default API URL for the host of Repo, else of RemoteURL.
+	APIURL string
+	// Token is the credential sent with every request. Empty means none.
+	Token string
+	// UserAgent is the User-Agent of every request; empty means agent-fox.
+	UserAgent string
+	// Transport sends every request; nil means http.DefaultTransport.
+	Transport http.RoundTripper
+	// Now is the clock; nil means time.Now.
+	Now func() time.Time
+	// Wait waits d, returning the context's error if the context ends first;
+	// nil means a timer that ends with the context.
+	Wait func(ctx context.Context, d time.Duration) error
+	// Timeout is the deadline of one request; zero means 30 seconds.
+	Timeout time.Duration
+	// MaxResponseBytes is the body limit of one answer; zero means 8 MiB.
+	MaxResponseBytes int64
+	// Repo is the repository a call that names none works on.
+	Repo Repo
+	// RemoteURL is the repository's git remote, whose host tells the forge
+	// and the default API URL when nothing else does.
+	RemoteURL string
+
+	// Has unexported fields.
+}
+    Config is everything a client is built from. Nothing is read from the
+    process environment: an empty field means its default, never a value found
+    elsewhere.
+
 type CreateIssueRequest struct {
 	Title     string   `json:"title"`
 	Body      string   `json:"body,omitempty"`
@@ -212,6 +258,32 @@ type CreatePullRequestRequest struct {
 	Draft bool   `json:"draft,omitempty"`
 }
     CreatePullRequestRequest specifies parameters for creating a pull request.
+
+type Error struct {
+	// Kind is the way the request failed.
+	Kind Kind
+	// Method and Path are the request's.
+	Method string
+	Path   string
+	// Status is the answer's status; zero when there was no answer.
+	Status int
+	// Header is the answer's headers; nil when there was no answer.
+	Header http.Header
+	// Body is the answer's body, cut at the body limit.
+	Body []byte
+	// RetryAfter is the wait the forge stated; zero when it stated none.
+	RetryAfter time.Duration
+
+	// Has unexported fields.
+}
+    Error is a failed request: the way it failed, the request, and what the
+    forge answered, where it answered.
+
+func (e *Error) Error() string
+    Error names the request, the answer's status, if any, and the cause.
+
+func (e *Error) Unwrap() error
+    Unwrap returns the cause of the failure.
 
 type ForgeClient = Client
     ForgeClient is an alias for Client.
@@ -312,6 +384,19 @@ type IssueThread struct {
 	CommentsErr error     `json:"comments_err,omitempty"`
 }
     IssueThread represents an issue and its comments.
+
+type Kind string
+    Kind is the way a request failed.
+
+const (
+	KindStatus      Kind = "status"
+	KindRateLimited Kind = "rate_limited"
+	KindTimeout     Kind = "timeout"
+	KindUnreachable Kind = "unreachable"
+	KindRedirect    Kind = "redirect"
+	KindUnreadable  Kind = "unreadable"
+)
+    The kinds of a failed request.
 
 type Label struct {
 	Name        string `json:"name"`

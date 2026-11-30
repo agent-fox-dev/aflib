@@ -2,7 +2,6 @@ package issuex
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -25,43 +23,42 @@ type gitlabClient struct {
 	httpClient *http.Client
 	repo       Repo
 	sleep      func(time.Duration)
+	// timeout is the deadline of one request; zero leaves it to httpClient.
+	timeout time.Duration
+	// maxBody is the body limit of one answer.
+	maxBody int64
+	now     func() time.Time
+	wait    func(context.Context, time.Duration) error
 }
 
 // NewGitLab constructs a GitLab client adapter directly from Options.
 func NewGitLab(o Options) (Client, error) {
-	baseURL := strings.TrimRight(strings.TrimSpace(o.BaseURL), "/")
-	if baseURL == "" {
-		baseURL = strings.TrimRight(strings.TrimSpace(cmp.Or(os.Getenv("GITLAB_API_URL"), gitlabPublicAPI)), "/")
-	}
+	return newGitLabClient(optionsConfig(ForgeTypeGitLab, o))
+}
+
+// newGitLabClient is the GitLab adapter of a resolved Config, which it takes
+// as it is: nothing is read from the environment here. An API URL that lacks
+// /api/v4 gets it, whatever its source.
+//
+// The client does not carry PRIVATE-TOKEN across a redirect to another host:
+// it is a header of GitLab's own, which Go does not strip there the way it
+// strips Authorization.
+func newGitLabClient(cfg Config) (Client, error) {
+	baseURL := strings.TrimRight(cfg.APIURL, "/")
 	if !strings.HasSuffix(baseURL, "/api/v4") {
 		baseURL += "/api/v4"
 	}
-
-	token := strings.TrimSpace(o.Token)
-	if token == "" && !o.withholdEnvToken {
-		token = envToken(ForgeTypeGitLab)
-	}
-
-	// A supplied client is used as is: its timeout, or the lack of one, is
-	// the caller's choice. The default is for a caller that supplies none.
-	//
-	// The default client does not carry PRIVATE-TOKEN across a redirect to
-	// another host: it is a header of GitLab's own, which Go does not strip
-	// there the way it strips Authorization. A supplied client's redirect
-	// policy is the caller's.
-	hc := o.HTTPClient
-	if hc == nil {
-		hc = &http.Client{Timeout: 30 * time.Second, CheckRedirect: dropTokenAcrossHosts}
-	}
-
-	ua := cmp.Or(strings.TrimSpace(o.UserAgent), defaultUserAgent)
-
+	hc, timeout := cfg.connection(dropTokenAcrossHosts)
 	return &gitlabClient{
 		baseURL:    baseURL,
-		token:      token,
-		userAgent:  ua,
+		token:      cfg.Token,
+		userAgent:  cfg.UserAgent,
 		httpClient: hc,
-		repo:       o.Repo,
+		repo:       cfg.Repo,
+		timeout:    timeout,
+		maxBody:    cfg.MaxResponseBytes,
+		now:        cfg.Now,
+		wait:       cfg.Wait,
 	}, nil
 }
 
@@ -110,6 +107,9 @@ func (c *gitlabClient) forge() forgeHTTP {
 		baseURL:       c.baseURL,
 		client:        c.httpClient,
 		sleep:         c.sleep,
+		wait:          c.wait,
+		timeout:       c.timeout,
+		maxBody:       c.maxBody,
 		authenticated: c.Authenticated(),
 		header: func(req *http.Request) {
 			req.Header.Set("Accept", "application/json")

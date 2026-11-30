@@ -1,12 +1,8 @@
 package issuex
 
-import (
-	"fmt"
-)
-
 func init() {
-	RegisterAdapter(ForgeTypeGitHub, NewGitHub)
-	RegisterAdapter(ForgeTypeGitLab, NewGitLab)
+	RegisterAdapter(ForgeTypeGitHub, newGitHubClient)
+	RegisterAdapter(ForgeTypeGitLab, newGitLabClient)
 }
 
 // NewWithOptions instantiates a Client based on the provided Options.
@@ -14,12 +10,6 @@ func NewWithOptions(o Options) (Client, error) {
 	if o.NoOp {
 		return NewNoOp(), nil
 	}
-
-	if o.UserAgent == "" {
-		o.UserAgent = defaultUserAgent
-	}
-	// No default HTTP client here: each adapter makes its own when none is
-	// supplied, with the redirect policy its credential needs.
 
 	// A host that names neither forge is ErrAmbiguousForge, and nothing is
 	// sent to it: a credential must not leave for a host that is not yet
@@ -30,15 +20,9 @@ func NewWithOptions(o Options) (Client, error) {
 		return nil, err
 	}
 
-	// Every forge reaches its adapter through the registry, GitHub and GitLab
-	// (registered in init) included: a resolved forge with no adapter is
-	// ErrUnsupportedForge (01-REQ-4.8).
-	adaptersMu.RLock()
-	factory, ok := adapters[forgeType]
-	adaptersMu.RUnlock()
-	if !ok {
-		return nil, fmt.Errorf("%w: %s provider adapter is not registered", ErrUnsupportedForge, forgeType)
+	factory, err := adapterFor(forgeType)
+	if err != nil {
+		return nil, err
 	}
-
-	return factory(resolvedOpts)
+	return factory(optionsConfig(forgeType, resolvedOpts))
 }

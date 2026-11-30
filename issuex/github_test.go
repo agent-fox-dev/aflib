@@ -1,7 +1,6 @@
 package issuex
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -209,33 +208,6 @@ func TestGitHub_Headers_TS_02_4(t *testing.T) {
 
 	if err := quick.Check(f, &quick.Config{MaxCount: 100}); err != nil {
 		t.Fatalf("property failed: %v", err)
-	}
-}
-
-// TestGitHub_Transport_LimitReader_TS_02_21 verifies TS-02-21:
-// Transport enforces 8 MB bounded reading on HTTP response bodies.
-// Verifies: 02-REQ-7.1
-func TestGitHub_Transport_LimitReader_TS_02_21(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		chunk := make([]byte, 1024*1024)
-		for i := 0; i < 9; i++ {
-			_, _ = w.Write(chunk)
-		}
-	}))
-	defer srv.Close()
-
-	c := newTestGitHubClient(Options{BaseURL: srv.URL, Token: "tok"})
-	var buf bytes.Buffer
-	err := c.do(context.Background(), "GET", "/test", nil, &buf)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if buf.Len() > 8*1024*1024 {
-		t.Errorf("expected buffer len <= 8MB, got %d", buf.Len())
-	}
-	if buf.Len() != 8*1024*1024 {
-		t.Errorf("expected buffer len == 8MB, got %d", buf.Len())
 	}
 }
 
