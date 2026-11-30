@@ -3,7 +3,7 @@
   "spec_id": "04",
   "spec_name": "issuex_forge_registry",
   "schema_version": 3,
-  "updated_at": "2026-11-30T20:52:09Z",
+  "updated_at": "2026-11-30T20:53:26Z",
   "tasks": [
     {
       "id": 1,
@@ -445,7 +445,22 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "the smoke check of the path runs the finished components of tasks 1 to 3 end to end; it is written after them, so it cannot fail first",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_ServesAForgeRegisteredOutsideIssuexWithoutNamingIt",
+              "passed": {
+                "at": "2026-11-30T20:53:26Z",
+                "tree": "19f5b0cc9e9d18812c84c1410be88df0e30e6f74"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

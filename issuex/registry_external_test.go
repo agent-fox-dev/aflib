@@ -484,3 +484,58 @@ func TestClient_RefusesAnOperationTheRegistrationDoesNotList(t *testing.T) {
 		t.Errorf("the server received %d requests, want still %d", n, before)
 	}
 }
+
+// A server builds a client of a forge registered outside issuex from a
+// Config that names no forge: the registry tells the forge from the API URL,
+// and a read, two pages of a list and an update reach that forge's server
+// and no other.
+func TestNew_ServesAForgeRegisteredOutsideIssuexWithoutNamingIt(t *testing.T) {
+	const apiHost = "api.testforge.example.com"
+	srv := testforge.NewServer(t)
+	toServer := srv.Transport()
+	var strays []string
+	toTestForge := roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != apiHost {
+			strays = append(strays, r.URL.String())
+			return nil, errors.New("no server but the test forge's answers")
+		}
+		return toServer.RoundTrip(r)
+	})
+
+	c, err := issuex.New(issuex.Config{APIURL: "https://" + apiHost, Token: "tok", Transport: toTestForge})
+	if err != nil || c == nil {
+		t.Fatalf("New() = %v, %v; want a client of the test forge", c, err)
+	}
+	ctx := context.Background()
+	repo := issuex.Repo{Owner: "o", Name: "r"}
+
+	if got, err := c.GetRepository(ctx, repo); err != nil || got.FullName != "o/r" {
+		t.Fatalf("GetRepository = %+v, %v; want the test server's repository", got, err)
+	}
+	first, err := c.ListIssues(ctx, repo, issuex.IssueFilter{}, issuex.Page{Size: 2})
+	if err != nil || len(first.Items) != 1 || first.Items[0].Title != "first" || first.Next == "" {
+		t.Fatalf("ListIssues, first page = %+v, %v; want the test server's first page and a position", first, err)
+	}
+	second, err := c.ListIssues(ctx, repo, issuex.IssueFilter{}, issuex.Page{Size: 2, Position: first.Next})
+	if err != nil || len(second.Items) != 1 || second.Items[0].Title != "second" || second.Next != "" {
+		t.Fatalf("ListIssues, second page = %+v, %v; want the test server's last page", second, err)
+	}
+	updated, err := c.UpdateIssue(ctx, issuex.IssueRef{Repo: repo, Number: 1}, issuex.UpdateIssueRequest{Body: new("")})
+	if err != nil || updated.Number != 1 {
+		t.Fatalf("UpdateIssue = %+v, %v; want the test server's issue", updated, err)
+	}
+	if body, ok := srv.LastUpdate()["body"]; !ok || body != "" {
+		t.Errorf("the test server received the update %v, want the body cleared", srv.LastUpdate())
+	}
+
+	if n := srv.Count(); n != 4 {
+		t.Errorf("the test server received %d requests, want 4: %+v", n, srv.Requests())
+	}
+	if len(strays) != 0 {
+		t.Errorf("requests went to other servers: %v", strays)
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
