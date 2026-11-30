@@ -2,6 +2,7 @@ package issuex
 
 import (
 	"context"
+	"fmt"
 	"strings"
 )
 
@@ -46,7 +47,7 @@ type ForgeClient = Client
 // environment variable and starts no subprocess, and an empty setting is its
 // default, never a value found elsewhere. An API URL that is not an absolute
 // https or http URL with a host, or that carries userinfo, a query or a
-// fragment, is ErrInvalidConfig; a forge with no adapter is
+// fragment, is ErrInvalidConfig; a forge that is not registered is
 // ErrUnsupportedForge; a Config that names no forge and whose API URL and
 // remote URL do not tell one is ErrAmbiguousForge. A refused Config sends
 // nothing.
@@ -63,11 +64,11 @@ func New(cfg Config) (Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg.Forge = ft
-	factory, err := adapterFor(ft)
-	if err != nil {
-		return nil, err
+	forge, ok := registered(ft)
+	if !ok {
+		return nil, fmt.Errorf("%w: %q is not a registered forge", ErrUnsupportedForge, string(ft))
 	}
+	cfg.Forge = ft
 	cfg.Token = strings.TrimSpace(cfg.Token)
-	return factory(cfg.withDefaults())
+	return forge.New(cfg.withDefaults())
 }

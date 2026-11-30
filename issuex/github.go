@@ -26,6 +26,17 @@ type githubClient struct {
 	wait    func(context.Context, time.Duration) error
 }
 
+// githubForge is GitHub's registration.
+func githubForge() Forge {
+	return Forge{
+		Name:            ForgeTypeGitHub,
+		MaxBodyLength:   GitHubMaxBodyLength,
+		AssigneesByName: true,
+		Operations:      allOperations(),
+		New:             newGitHubClient,
+	}
+}
+
 // newGitHubClient is the GitHub adapter of a resolved Config, which it takes
 // as it is: nothing is read from the environment here.
 func newGitHubClient(cfg Config) (Client, error) {

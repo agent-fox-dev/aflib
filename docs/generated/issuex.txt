@@ -87,12 +87,15 @@ func ReadResponse(resp *http.Response) ([]byte, error)
 func ReadResponseBody(r io.Reader) ([]byte, error)
     ReadResponseBody reads from r bounded to MaxResponseBodyBytes (8 MB).
 
-func RegisterAdapter(forge ForgeType, factory func(Config) (Client, error))
-    RegisterAdapter registers a client factory function for a specific
-    ForgeType. This allows provider packages (such as issuex_github or
-    issuex_gitlab) to register their implementations. The factory receives the
-    resolved Config: its forge decided and every empty setting filled with its
-    default.
+func Register(f Forge)
+    Register adds a forge to the registry, after every forge registered before
+    it; an adapter package calls it from init. The registration lasts for the
+    process: it can be neither removed nor replaced.
+
+    Register panics, naming the forge and leaving the registry as it was,
+    when the name is empty, holds a character other than a to z, 0 to 9 and the
+    hyphen, or is already registered, and when the registration has no New:
+    each is a programming error of the adapter package, found at start-up.
 
 
 TYPES
@@ -185,7 +188,7 @@ func New(cfg Config) (Client, error)
     variable and starts no subprocess, and an empty setting is its default,
     never a value found elsewhere. An API URL that is not an absolute https
     or http URL with a host, or that carries userinfo, a query or a fragment,
-    is ErrInvalidConfig; a forge with no adapter is ErrUnsupportedForge;
+    is ErrInvalidConfig; a forge that is not registered is ErrUnsupportedForge;
     a Config that names no forge and whose API URL and remote URL do not tell
     one is ErrAmbiguousForge. A refused Config sends nothing.
 
@@ -360,6 +363,48 @@ func (e *Error) Is(target error) bool
 
 func (e *Error) Unwrap() error
     Unwrap returns the cause of the failure.
+
+type Forge struct {
+	// Name is the forge's name, as Config.Forge names it: lower-case letters
+	// a to z, digits and hyphens.
+	Name ForgeType
+	// RecognisesHost reports whether a web host, normalised (lower-case,
+	// without port and "www."), is one of the forge's.
+	RecognisesHost func(host string) bool
+	// RecognisesAPIURL reports whether an API URL, the whole of it, is the
+	// forge's.
+	RecognisesAPIURL func(apiURL string) bool
+	// DefaultAPIURL is the API URL of a web host of the forge; an empty host
+	// is the forge's public host.
+	DefaultAPIURL func(host string) string
+	// MaxBodyLength is the longest text, in code points, the forge takes as
+	// the body of an issue or pull request, or as a comment.
+	MaxBodyLength int
+	// AssigneesByName reports whether the forge takes the assignees of an
+	// issue by their names.
+	AssigneesByName bool
+	// Operations are the operations of Client the forge supports.
+	Operations []Operation
+	// IssueURL is the web URL of an issue or pull request of the forge; its
+	// Repo.Host is set.
+	IssueURL func(ref IssueRef) string
+	// ParseIssueURL reads the web URL of an issue or pull request of the
+	// forge, whose host the forge already recognises.
+	ParseIssueURL func(u *url.URL) (IssueRef, bool)
+	// New builds the forge's client from a resolved Config: its forge
+	// decided and every empty setting filled with its default.
+	New func(cfg Config) (Client, error)
+	// Webhook is how the forge's webhook deliveries are recognised and read;
+	// nil when the forge has none.
+	Webhook *WebhookScheme
+}
+    Forge is the registration of one forge: every rule that differs between
+    forges, given once by the forge's own package through Register.
+
+func Forges() []Forge
+    Forges returns the registered forges in registration order: github and
+    gitlab first, then the forges other packages registered. Each is a copy:
+    changing one changes no registration.
 
 type ForgeClient = Client
     ForgeClient is an alias for Client.
@@ -574,6 +619,35 @@ func (c *NoOpClient) UpdateIssue(ctx context.Context, ref IssueRef, req UpdateIs
     UpdateIssue performs no remote operation and returns a zero-value Issue and
     nil.
 
+type Operation string
+    Operation is one operation of Client that sends a request to the forge,
+    named as the Client method is. Authenticated and Close send nothing and are
+    not operations: every client has them.
+
+const (
+	OperationGetRepository     Operation = "GetRepository"
+	OperationCreateIssue       Operation = "CreateIssue"
+	OperationReadIssue         Operation = "ReadIssue"
+	OperationUpdateIssue       Operation = "UpdateIssue"
+	OperationCloseIssue        Operation = "CloseIssue"
+	OperationListIssues        Operation = "ListIssues"
+	OperationAddComment        Operation = "AddComment"
+	OperationListComments      Operation = "ListComments"
+	OperationAddLabels         Operation = "AddLabels"
+	OperationRemoveLabel       Operation = "RemoveLabel"
+	OperationEnsureLabel       Operation = "EnsureLabel"
+	OperationCreatePullRequest Operation = "CreatePullRequest"
+	OperationReadPullRequest   Operation = "ReadPullRequest"
+	OperationListChangedFiles  Operation = "ListChangedFiles"
+	OperationGetPRState        Operation = "GetPRState"
+	OperationListCheckRuns     Operation = "ListCheckRuns"
+	OperationListReviews       Operation = "ListReviews"
+	OperationPostReviewComment Operation = "PostReviewComment"
+	OperationMergePullRequest  Operation = "MergePullRequest"
+	OperationClosePullRequest  Operation = "ClosePullRequest"
+)
+    The operations of Client.
+
 type PRState struct {
 	Number  int    `json:"number"`
 	State   string `json:"state"`
@@ -686,4 +760,7 @@ type User struct {
 	Login string `json:"login"`
 }
     User represents an account on the forge.
+
+type WebhookScheme struct{}
+    WebhookScheme is how a forge's webhook deliveries are recognised and read.
 

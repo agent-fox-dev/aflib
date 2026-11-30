@@ -1,0 +1,337 @@
+// Package testforge registers testforge, a forge that exists only for the
+// tests of issuex. Being a package of its own, outside issuex, it shows that
+// a forge registered by another package is listed, detected and built by
+// issuex.New with no file of issuex naming it.
+//
+// Its adapter sends real HTTP requests through the Config's transport to
+// paths under its own prefix, /tf/, and its Server answers them. It applies
+// no body limit and no assignee rule of its own, and it implements
+// MergePullRequest although its registration does not list it: those rules
+// are the registration's, applied by issuex.
+package testforge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/agent-fox-dev/aflib/issuex"
+)
+
+// Name is the test forge's name.
+const Name issuex.ForgeType = "testforge"
+
+// MaxBodyLength is the test forge's body limit, in code points: small, so a
+// test reaches it with a short text.
+const MaxBodyLength = 10
+
+// publicHost is the host whose API is the default when no host is known.
+const publicHost = "testforge.example.com"
+
+// prefix is the start of every path the adapter sends, after the API URL's.
+const prefix = "/tf"
+
+func init() {
+	issuex.Register(registration())
+}
+
+// registration is the test forge's registration: a host or an API URL that
+// holds "testforge" is the test forge's, so that no real host is ever
+// claimed by it.
+func registration() issuex.Forge {
+	return issuex.Forge{
+		Name:             Name,
+		RecognisesHost:   namesTestForge,
+		RecognisesAPIURL: namesTestForge,
+		DefaultAPIURL: func(host string) string {
+			if host == "" {
+				host = publicHost
+			}
+			return "https://" + host + "/tf-api"
+		},
+		MaxBodyLength:   MaxBodyLength,
+		AssigneesByName: false,
+		Operations: []issuex.Operation{
+			issuex.OperationGetRepository,
+			issuex.OperationCreateIssue,
+			issuex.OperationReadIssue,
+			issuex.OperationUpdateIssue,
+			issuex.OperationCloseIssue,
+			issuex.OperationListIssues,
+			issuex.OperationAddComment,
+			issuex.OperationListComments,
+			issuex.OperationAddLabels,
+			issuex.OperationRemoveLabel,
+			issuex.OperationEnsureLabel,
+			issuex.OperationCreatePullRequest,
+			issuex.OperationReadPullRequest,
+			issuex.OperationListChangedFiles,
+			issuex.OperationGetPRState,
+			issuex.OperationListCheckRuns,
+			issuex.OperationListReviews,
+			issuex.OperationPostReviewComment,
+			issuex.OperationClosePullRequest,
+		},
+		New: newClient,
+	}
+}
+
+func namesTestForge(s string) bool {
+	return strings.Contains(strings.ToLower(s), string(Name))
+}
+
+// client is the test forge's adapter.
+type client struct {
+	base      string
+	token     string
+	userAgent string
+	http      *http.Client
+	repo      issuex.Repo
+}
+
+var _ issuex.Client = (*client)(nil)
+
+func newClient(cfg issuex.Config) (issuex.Client, error) {
+	return &client{
+		base:      strings.TrimRight(cfg.APIURL, "/"),
+		token:     cfg.Token,
+		userAgent: cfg.UserAgent,
+		http:      &http.Client{Transport: cfg.Transport, Timeout: cfg.Timeout},
+		repo:      cfg.Repo,
+	}, nil
+}
+
+func (c *client) Authenticated() bool { return c.token != "" }
+
+func (c *client) Close() error {
+	c.http.CloseIdleConnections()
+	return nil
+}
+
+// do sends one request to the path under the prefix and decodes the answer
+// into out, when out is not nil.
+func (c *client) do(ctx context.Context, method, path string, query url.Values, in, out any) error {
+	u := c.base + prefix + path
+	if len(query) > 0 {
+		u += "?" + query.Encode()
+	}
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", c.userAgent)
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return fmt.Errorf("%w: testforge %s %s", issuex.ErrNotFound, method, path)
+	case resp.StatusCode >= 300:
+		return fmt.Errorf("testforge %s %s: status %d", method, path, resp.StatusCode)
+	}
+	if out == nil || len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	return json.Unmarshal(data, out)
+}
+
+// write is do for a request that changes something, refused without a token
+// as GitHub's and GitLab's are.
+func (c *client) write(ctx context.Context, method, path string, in, out any) error {
+	if !c.Authenticated() {
+		return issuex.ErrNoToken
+	}
+	return c.do(ctx, method, path, nil, in, out)
+}
+
+// repoPath is the path of a repository, the Config's when repo is empty.
+func (c *client) repoPath(repo issuex.Repo) string {
+	if repo.Owner == "" && repo.Name == "" {
+		repo = c.repo
+	}
+	return "/repos/" + url.PathEscape(repo.Owner) + "/" + url.PathEscape(repo.Name)
+}
+
+func (c *client) ticketPath(ref issuex.IssueRef) string {
+	return c.repoPath(ref.Repo) + "/tickets/" + strconv.Itoa(ref.Number)
+}
+
+func (c *client) changePath(ref issuex.IssueRef) string {
+	return c.repoPath(ref.Repo) + "/changes/" + strconv.Itoa(ref.Number)
+}
+
+// page is one page as the test forge answers it.
+type page[T any] struct {
+	Items []T    `json:"items"`
+	Next  string `json:"next"`
+}
+
+// list reads one page of a list.
+func list[T any](ctx context.Context, c *client, path string, query url.Values, p issuex.Page) (issuex.List[T], error) {
+	if p.Size < 1 || p.Size > 100 {
+		return issuex.List[T]{}, fmt.Errorf("%w: page size %d is not from 1 to 100", issuex.ErrInvalidRequest, p.Size)
+	}
+	if query == nil {
+		query = url.Values{}
+	}
+	query.Set("size", strconv.Itoa(p.Size))
+	if p.Position != "" {
+		query.Set("position", p.Position)
+	}
+	var got page[T]
+	if err := c.do(ctx, http.MethodGet, path, query, nil, &got); err != nil {
+		return issuex.List[T]{}, err
+	}
+	return issuex.List[T]{Items: got.Items, Next: got.Next}, nil
+}
+
+func (c *client) GetRepository(ctx context.Context, repo issuex.Repo) (issuex.Repository, error) {
+	var out issuex.Repository
+	err := c.do(ctx, http.MethodGet, c.repoPath(repo), nil, nil, &out)
+	return out, err
+}
+
+func (c *client) CreateIssue(ctx context.Context, repo issuex.Repo, req issuex.CreateIssueRequest) (issuex.Issue, error) {
+	var out issuex.Issue
+	err := c.write(ctx, http.MethodPost, c.repoPath(repo)+"/tickets", req, &out)
+	return out, err
+}
+
+func (c *client) ReadIssue(ctx context.Context, ref issuex.IssueRef) (issuex.IssueThread, error) {
+	var th issuex.IssueThread
+	if err := c.do(ctx, http.MethodGet, c.ticketPath(ref), nil, nil, &th.Issue); err != nil {
+		return issuex.IssueThread{}, err
+	}
+	comments, err := c.ListComments(ctx, ref, issuex.Page{Size: 100})
+	th.Comments, th.CommentsNext, th.CommentsErr = comments.Items, comments.Next, err
+	return th, nil
+}
+
+// UpdateIssue sends every field the update sets, assignees included: the
+// registration, not the adapter, says the forge does not take them.
+func (c *client) UpdateIssue(ctx context.Context, ref issuex.IssueRef, req issuex.UpdateIssueRequest) (issuex.Issue, error) {
+	var out issuex.Issue
+	err := c.write(ctx, http.MethodPatch, c.ticketPath(ref), req, &out)
+	return out, err
+}
+
+func (c *client) CloseIssue(ctx context.Context, ref issuex.IssueRef, comment string) error {
+	return c.write(ctx, http.MethodPost, c.ticketPath(ref)+"/close", map[string]string{"comment": comment}, nil)
+}
+
+func (c *client) ListIssues(ctx context.Context, repo issuex.Repo, filter issuex.IssueFilter, p issuex.Page) (issuex.List[issuex.Issue], error) {
+	q := url.Values{}
+	if filter.State != "" {
+		q.Set("state", filter.State)
+	}
+	if len(filter.Labels) > 0 {
+		q.Set("labels", strings.Join(filter.Labels, ","))
+	}
+	return list[issuex.Issue](ctx, c, c.repoPath(repo)+"/tickets", q, p)
+}
+
+func (c *client) AddComment(ctx context.Context, ref issuex.IssueRef, body string) (string, error) {
+	var out struct {
+		ID int64 `json:"id"`
+	}
+	if err := c.write(ctx, http.MethodPost, c.ticketPath(ref)+"/comments", map[string]string{"body": body}, &out); err != nil {
+		return "", err
+	}
+	return strconv.FormatInt(out.ID, 10), nil
+}
+
+func (c *client) ListComments(ctx context.Context, ref issuex.IssueRef, p issuex.Page) (issuex.List[issuex.Comment], error) {
+	return list[issuex.Comment](ctx, c, c.ticketPath(ref)+"/comments", nil, p)
+}
+
+func (c *client) AddLabels(ctx context.Context, ref issuex.IssueRef, labels []string) error {
+	return c.write(ctx, http.MethodPost, c.ticketPath(ref)+"/labels", map[string][]string{"labels": labels}, nil)
+}
+
+func (c *client) RemoveLabel(ctx context.Context, ref issuex.IssueRef, label string) error {
+	return c.write(ctx, http.MethodDelete, c.ticketPath(ref)+"/labels/"+url.PathEscape(label), nil, nil)
+}
+
+func (c *client) EnsureLabel(ctx context.Context, repo issuex.Repo, label issuex.Label) (issuex.Label, bool, error) {
+	var out struct {
+		Label   issuex.Label `json:"label"`
+		Created bool         `json:"created"`
+	}
+	if err := c.write(ctx, http.MethodPut, c.repoPath(repo)+"/labels/"+url.PathEscape(label.Name), label, &out); err != nil {
+		return issuex.Label{}, false, err
+	}
+	return out.Label, out.Created, nil
+}
+
+func (c *client) CreatePullRequest(ctx context.Context, repo issuex.Repo, req issuex.CreatePullRequestRequest) (issuex.PullRequest, error) {
+	var out issuex.PullRequest
+	err := c.write(ctx, http.MethodPost, c.repoPath(repo)+"/changes", req, &out)
+	return out, err
+}
+
+func (c *client) ReadPullRequest(ctx context.Context, ref issuex.IssueRef) (issuex.PullRequest, error) {
+	var out issuex.PullRequest
+	err := c.do(ctx, http.MethodGet, c.changePath(ref), nil, nil, &out)
+	return out, err
+}
+
+func (c *client) ListChangedFiles(ctx context.Context, ref issuex.IssueRef, p issuex.Page) (issuex.List[issuex.ChangedFile], error) {
+	return list[issuex.ChangedFile](ctx, c, c.changePath(ref)+"/files", nil, p)
+}
+
+func (c *client) GetPRState(ctx context.Context, ref issuex.IssueRef) (issuex.PRState, error) {
+	var out issuex.PRState
+	err := c.do(ctx, http.MethodGet, c.changePath(ref)+"/state", nil, nil, &out)
+	return out, err
+}
+
+func (c *client) ListCheckRuns(ctx context.Context, ref issuex.IssueRef, p issuex.Page) (issuex.List[issuex.CheckRun], error) {
+	return list[issuex.CheckRun](ctx, c, c.changePath(ref)+"/checks", nil, p)
+}
+
+func (c *client) ListReviews(ctx context.Context, ref issuex.IssueRef, p issuex.Page) (issuex.List[issuex.Review], error) {
+	return list[issuex.Review](ctx, c, c.changePath(ref)+"/reviews", nil, p)
+}
+
+func (c *client) PostReviewComment(ctx context.Context, ref issuex.IssueRef, body string) error {
+	return c.write(ctx, http.MethodPost, c.changePath(ref)+"/comments", map[string]string{"body": body}, nil)
+}
+
+// MergePullRequest sends the merge: the registration does not list the
+// operation, and refusing it is issuex's part, not the adapter's.
+func (c *client) MergePullRequest(ctx context.Context, ref issuex.IssueRef, opts issuex.MergeOptions) (issuex.MergeResult, error) {
+	var out issuex.MergeResult
+	err := c.write(ctx, http.MethodPost, c.changePath(ref)+"/merge", opts, &out)
+	return out, err
+}
+
+func (c *client) ClosePullRequest(ctx context.Context, ref issuex.IssueRef) error {
+	return c.write(ctx, http.MethodPost, c.changePath(ref)+"/close", nil, nil)
+}

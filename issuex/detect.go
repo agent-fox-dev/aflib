@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-	"sync"
 )
 
 // ForgeType identifies a supported Git forge platform.
@@ -26,34 +25,6 @@ const (
 	gitlabPublicAPI  = "https://gitlab.com/api/v4"
 	defaultUserAgent = "agent-fox"
 )
-
-var (
-	adaptersMu sync.RWMutex
-	adapters   = make(map[ForgeType]func(Config) (Client, error))
-)
-
-// RegisterAdapter registers a client factory function for a specific ForgeType.
-// This allows provider packages (such as issuex_github or issuex_gitlab) to register their implementations.
-// The factory receives the resolved Config: its forge decided and every empty
-// setting filled with its default.
-func RegisterAdapter(forge ForgeType, factory func(Config) (Client, error)) {
-	adaptersMu.Lock()
-	defer adaptersMu.Unlock()
-	adapters[forge] = factory
-}
-
-// adapterFor is the factory registered for a forge. Every forge reaches its
-// adapter through the registry, GitHub and GitLab (registered in init)
-// included: a forge with no adapter is ErrUnsupportedForge.
-func adapterFor(ft ForgeType) (func(Config) (Client, error), error) {
-	adaptersMu.RLock()
-	factory, ok := adapters[ft]
-	adaptersMu.RUnlock()
-	if !ok {
-		return nil, fmt.Errorf("%w: %q has no registered adapter", ErrUnsupportedForge, string(ft))
-	}
-	return factory, nil
-}
 
 // tellForge is the forge cfg names, else the one its API URL names, else the
 // one the host of its remote URL names. It reads no environment variable and

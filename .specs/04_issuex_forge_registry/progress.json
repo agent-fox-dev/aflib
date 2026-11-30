@@ -3,11 +3,187 @@
   "spec_id": "04",
   "spec_name": "issuex_forge_registry",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-11-30T20:38:38Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./issuex:TestForges_ListsInRegistrationOrder",
+              "failed": {
+                "at": "2026-11-30T20:36:53Z",
+                "tree": "6a32518beb1d6d354864f657333b6b9fb9b792d4"
+              },
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestForges_ReturnsCopies",
+              "failed": {
+                "at": "2026-11-30T20:36:53Z",
+                "tree": "6a32518beb1d6d354864f657333b6b9fb9b792d4"
+              },
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./issuex:TestRegister_PanicsAndLeavesTheRegistryAsItWas/a_name_already_registered",
+              "failed": {
+                "at": "2026-11-30T20:36:53Z",
+                "tree": "6a32518beb1d6d354864f657333b6b9fb9b792d4"
+              },
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./issuex:TestRegister_PanicsAndLeavesTheRegistryAsItWas/an_empty_name",
+              "failed": {
+                "at": "2026-11-30T20:36:53Z",
+                "tree": "6a32518beb1d6d354864f657333b6b9fb9b792d4"
+              },
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestRegister_PanicsAndLeavesTheRegistryAsItWas/an_upper-case_name",
+              "failed": {
+                "at": "2026-11-30T20:36:53Z",
+                "tree": "6a32518beb1d6d354864f657333b6b9fb9b792d4"
+              },
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestRegister_PanicsAndLeavesTheRegistryAsItWas/a_name_with_a_space",
+              "failed": {
+                "at": "2026-11-30T20:36:53Z",
+                "tree": "6a32518beb1d6d354864f657333b6b9fb9b792d4"
+              },
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestRegister_PanicsAndLeavesTheRegistryAsItWas/a_name_with_a_slash",
+              "failed": {
+                "at": "2026-11-30T20:36:53Z",
+                "tree": "6a32518beb1d6d354864f657333b6b9fb9b792d4"
+              },
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_BuildsTheClientOfARegisteredForge",
+              "failed": {
+                "at": "2026-11-30T20:36:53Z",
+                "tree": "6a32518beb1d6d354864f657333b6b9fb9b792d4"
+              },
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestNew_BuildsThroughTheRegisteredAdapter",
+              "failed": {
+                "at": "2026-11-30T20:36:53Z",
+                "tree": "6a32518beb1d6d354864f657333b6b9fb9b792d4"
+              },
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "no_red": "existing behaviour of the GitHub and GitLab clients, which registering them through issuex.Register must not change: the existing end-to-end tests pass before the change and must still pass, their assertions unchanged",
+          "tests": [
+            {
+              "test": "./issuex:TestSmoke_GitHubIssueLifecycle_TS_02_25",
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestSmoke_PullRequestWorkflowAndDefaultMerge_TS_02_26",
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestSmoke_GitLabIssueLifecycle_TS_03_29",
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestSmoke_GitLabMergeRequestLifecycle_TS_03_30",
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestSmoke_GitLabRateLimitBackoffAndRetry_TS_03_31",
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestSmoke_GitLabSelfHostedViaAPIURL_TS_03_32",
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            },
+            {
+              "test": "./issuex:TestAdaptersShareOneTransportContract",
+              "passed": {
+                "at": "2026-11-30T20:38:37Z",
+                "tree": "e9a499d10e99d793d8b03bbe019e68a3248ddb84"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,

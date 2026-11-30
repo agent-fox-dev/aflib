@@ -29,6 +29,18 @@ type gitlabClient struct {
 	wait    func(context.Context, time.Duration) error
 }
 
+// gitlabForge is GitLab's registration: GitLab takes assignees by id, not
+// by name.
+func gitlabForge() Forge {
+	return Forge{
+		Name:            ForgeTypeGitLab,
+		MaxBodyLength:   GitLabMaxBodyLength,
+		AssigneesByName: false,
+		Operations:      allOperations(),
+		New:             newGitLabClient,
+	}
+}
+
 // newGitLabClient is the GitLab adapter of a resolved Config, which it takes
 // as it is: nothing is read from the environment here. An API URL that lacks
 // /api/v4 gets it, whatever its source.

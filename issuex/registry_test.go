@@ -2,53 +2,103 @@ package issuex
 
 import (
 	"context"
-	"errors"
+	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
-// withAdapter replaces the adapter registered for a forge for the test's
-// duration (nil removes it) and restores what was there.
-func withAdapter(t *testing.T, forge ForgeType, factory func(Config) (Client, error)) {
-	t.Helper()
-	adaptersMu.Lock()
-	old, had := adapters[forge]
-	if factory == nil {
-		delete(adapters, forge)
-	} else {
-		adapters[forge] = factory
-	}
-	adaptersMu.Unlock()
-	t.Cleanup(func() {
-		adaptersMu.Lock()
-		defer adaptersMu.Unlock()
-		if had {
-			adapters[forge] = old
-		} else {
-			delete(adapters, forge)
-		}
+// registryTestForge is a forge the tests register once for the process; its
+// name and rules match nothing another test uses, since a registration
+// cannot be removed.
+const registryTestForge ForgeType = "zz-registry-test"
+
+var (
+	registerTestForgeOnce sync.Once
+	testForgeClient       = NewNoOp()
+	testForgeMu           sync.Mutex
+	testForgeConfig       Config
+)
+
+func registerTestForge() {
+	registerTestForgeOnce.Do(func() {
+		Register(Forge{
+			Name:             registryTestForge,
+			RecognisesHost:   func(h string) bool { return h == string(registryTestForge) },
+			RecognisesAPIURL: func(u string) bool { return strings.Contains(u, string(registryTestForge)) },
+			Operations:       []Operation{OperationGetRepository},
+			New: func(cfg Config) (Client, error) {
+				testForgeMu.Lock()
+				defer testForgeMu.Unlock()
+				testForgeConfig = cfg
+				return testForgeClient, nil
+			},
+		})
 	})
 }
 
-// New builds the client through the adapter registered for the forge it
-// resolves, so the registry is what decides, not a branch in New.
+// New builds the client through the registration of the forge it resolves,
+// so the registry is what decides, not a branch in New.
 func TestNew_BuildsThroughTheRegisteredAdapter(t *testing.T) {
-	spy := NewNoOp()
-	var got Config
-	withAdapter(t, ForgeTypeGitHub, func(cfg Config) (Client, error) {
-		got = cfg
-		return spy, nil
-	})
+	registerTestForge()
 
-	client, err := New(Config{APIURL: "https://api.github.com", Token: "t"})
+	client, err := New(Config{Forge: registryTestForge, APIURL: "https://zz-registry-test.example.com/api", Token: "t"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if client != spy {
-		t.Errorf("New returned %T, want the registered adapter's client", client)
+	if client != testForgeClient {
+		t.Errorf("New returned %T, want the registration's client", client)
 	}
-	if got.APIURL != "https://api.github.com" || got.Token != "t" {
-		t.Errorf("the adapter received %+v, want the resolved Config", got)
+	testForgeMu.Lock()
+	got := testForgeConfig
+	testForgeMu.Unlock()
+	if got.Forge != registryTestForge || got.APIURL != "https://zz-registry-test.example.com/api" || got.Token != "t" || got.Transport == nil {
+		t.Errorf("the registration received %+v, want the resolved Config", got)
+	}
+}
+
+// registeredNames are the names of the registered forges, in order.
+func registeredNames() []ForgeType {
+	var names []ForgeType
+	for _, f := range Forges() {
+		names = append(names, f.Name)
+	}
+	return names
+}
+
+// Register refuses, at the call, what it cannot hold, and the registry stays
+// as it was.
+func TestRegister_PanicsAndLeavesTheRegistryAsItWas(t *testing.T) {
+	build := func(Config) (Client, error) { return NewNoOp(), nil }
+	for _, tc := range []struct {
+		name  string
+		forge Forge
+	}{
+		{"a name already registered", Forge{Name: ForgeTypeGitHub, New: build}},
+		{"an empty name", Forge{Name: "", New: build}},
+		{"an upper-case name", Forge{Name: "GitHub", New: build}},
+		{"a name with a space", Forge{Name: "my forge", New: build}},
+		{"a name with a slash", Forge{Name: "forge/x", New: build}},
+		{"no constructor", Forge{Name: "zz-no-constructor"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := registeredNames()
+			v := func() (v any) {
+				defer func() { v = recover() }()
+				Register(tc.forge)
+				return nil
+			}()
+			if v == nil {
+				t.Fatalf("Register(%q) did not panic", tc.forge.Name)
+			}
+			if !strings.Contains(fmt.Sprint(v), fmt.Sprintf("%q", tc.forge.Name)) {
+				t.Errorf("the panic %q does not name the forge %q", fmt.Sprint(v), tc.forge.Name)
+			}
+			if after := registeredNames(); !slices.Equal(after, before) {
+				t.Errorf("the registry holds %v after the panic, want %v", after, before)
+			}
+		})
 	}
 }
 
@@ -90,38 +140,6 @@ func TestNew_TellsTheForgeFromTheAPIURLThenTheRemoteURL(t *testing.T) {
 				if version != "" || accept != "application/json" {
 					t.Errorf("headers %v, want GitLab's Accept: application/json and no X-GitHub-Api-Version", req.Header)
 				}
-			}
-		})
-	}
-}
-
-func TestNew_RefusesAForgeWithoutAnAdapter(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		forge      ForgeType
-		apiURL     string
-		unregister bool
-	}{
-		{"a forge issuex does not know", "bitbucket", "https://api.bitbucket.org", false},
-		{"a forge whose adapter is not registered", ForgeTypeGitHub, "https://api.github.com", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.unregister {
-				withAdapter(t, tc.forge, nil)
-			}
-			rec := &RecordingTransport{}
-			c, err := New(Config{Forge: tc.forge, APIURL: tc.apiURL, Transport: rec})
-			if c != nil {
-				t.Errorf("New() returned a client %T, want nil", c)
-			}
-			if !errors.Is(err, ErrUnsupportedForge) {
-				t.Fatalf("New() error = %v, want ErrUnsupportedForge", err)
-			}
-			if !strings.Contains(err.Error(), string(tc.forge)) {
-				t.Errorf("the error %q does not name the forge %q", err, tc.forge)
-			}
-			if n := rec.Count(); n != 0 {
-				t.Errorf("the transport received %d requests, want 0", n)
 			}
 		})
 	}
