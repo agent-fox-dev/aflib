@@ -205,6 +205,67 @@ func TestSmoke_GitRemoteAndIssueURLParsing_TS_01_31(t *testing.T) {
 	})
 }
 
+// A server holding its own credentials builds a client with none and reads
+// a repository: the five forge variables of its process, set and pointing
+// at another server, play no part.
+func TestSmoke_AServerReadsARepositoryWithNoCredential(t *testing.T) {
+	var envRequests atomic.Int32
+	envSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		envRequests.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer envSrv.Close()
+	t.Setenv("GITHUB_TOKEN", "env-tok")
+	t.Setenv("GH_TOKEN", "env-tok")
+	t.Setenv("GITLAB_TOKEN", "env-tok")
+	t.Setenv("GITHUB_API_URL", envSrv.URL)
+	t.Setenv("GITLAB_API_URL", envSrv.URL+"/api/v4")
+
+	var mu sync.Mutex
+	var seen []*http.Request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Clone(context.Background()))
+		mu.Unlock()
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/o/r" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"full_name":"o/r","default_branch":"main"}`))
+	}))
+	defer srv.Close()
+
+	c, err := issuex.New(issuex.Config{Forge: issuex.ForgeTypeGitHub, APIURL: srv.URL, UserAgent: "parleyd/test"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+
+	repo, err := c.GetRepository(context.Background(), issuex.Repo{Owner: "o", Name: "r"})
+	if err != nil {
+		t.Fatalf("GetRepository: %v", err)
+	}
+	if repo.FullName != "o/r" || repo.DefaultBranch != "main" {
+		t.Errorf("repository = %+v, want the one the forge answered", repo)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 1 {
+		t.Fatalf("the configured forge received %d requests, want 1", len(seen))
+	}
+	if ua := seen[0].Header.Get("User-Agent"); ua != "parleyd/test" {
+		t.Errorf("User-Agent = %q, want parleyd/test", ua)
+	}
+	if auth, ok := seen[0].Header["Authorization"]; ok {
+		t.Errorf("a client with no credential sent Authorization %q", auth)
+	}
+	if n := envRequests.Load(); n != 0 {
+		t.Errorf("the server the environment names received %d requests, want none", n)
+	}
+}
+
 // TestSmoke_GitHubIssueLifecycle_TS_02_25 verifies TS-02-25:
 // GitHub issue creation, reading with comments, and closing with comment end-to-end flow.
 // Verifies: 02-PATH-1

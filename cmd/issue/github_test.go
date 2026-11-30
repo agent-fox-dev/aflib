@@ -13,7 +13,7 @@ import (
 
 func TestReadIssue(t *testing.T) {
 	f := newFakeForge(t)
-	githubEnv(t, f, "")
+	githubEnv(t, f, "tok")
 	f.on("GET", "/repos/o/r/issues/42", 200, ghIssue(42, "open", "Crash on start", false))
 	f.on("GET", "/repos/o/r/issues/42/comments", 200, []any{})
 
@@ -36,6 +36,12 @@ func TestReadIssue(t *testing.T) {
 	}
 	if want := `issue: o/r#42 open: "Crash on start" (0 comments)`; o.env.Summary != want {
 		t.Errorf("summary %q, want %q", o.env.Summary, want)
+	}
+	if res.Issue != nil && res.Issue.Number != 42 {
+		t.Errorf("issue number %d, want 42", res.Issue.Number)
+	}
+	if got := f.find(t, "GET", "/repos/o/r/issues/42").Auth; got != "Bearer tok" {
+		t.Errorf("the forge saw Authorization %q, want the environment's token", got)
 	}
 }
 

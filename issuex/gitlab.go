@@ -177,8 +177,6 @@ func parseGitLabErrorMessage(body []byte, defaultMsg string) string {
 	return defaultMsg
 }
 
-// Client interface method stubs (implemented in subsequent tasks)
-
 // projectPath formats a Repo into a URL-encoded project path with slashes replaced by %2F.
 func projectPath(repo Repo) string {
 	escaped := url.PathEscape(repo.String())
