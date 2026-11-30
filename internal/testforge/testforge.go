@@ -13,6 +13,7 @@ package testforge
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,6 +32,14 @@ const Name issuex.ForgeType = "testforge"
 // MaxBodyLength is the test forge's body limit, in code points: small, so a
 // test reaches it with a short text.
 const MaxBodyLength = 10
+
+// The headers of the test forge's webhook deliveries: the token that
+// authenticates a delivery, its id and its event name.
+const (
+	TokenHeader    = "X-Testforge-Token"
+	DeliveryHeader = "X-Testforge-Delivery"
+	EventHeader    = "X-Testforge-Event"
+)
 
 // publicHost is the host whose API is the default when no host is known.
 const publicHost = "testforge.example.com"
@@ -83,8 +92,77 @@ func registration() issuex.Forge {
 			issuex.OperationPostReviewComment,
 			issuex.OperationClosePullRequest,
 		},
-		New: newClient,
+		New:     newClient,
+		Webhook: webhook(),
 	}
+}
+
+// webhook is the test forge's webhook scheme, its own and none of GitHub's
+// or GitLab's: a delivery is the test forge's when it carries TokenHeader,
+// whose value is the secret itself, so the headers alone authenticate it.
+// Its bodies name the repository at repository.path and the sender at
+// sender.login.
+func webhook() *issuex.WebhookScheme {
+	return &issuex.WebhookScheme{
+		Header:   TokenHeader,
+		ByHeader: true,
+		Authenticates: func(token string, _ []byte, secret string) bool {
+			return subtle.ConstantTimeCompare([]byte(token), []byte(secret)) == 1
+		},
+		IDHeaders:       []string{DeliveryHeader},
+		EventHeader:     EventHeader,
+		RepositoryField: "repository.path",
+		SenderFields:    []string{"sender.login"},
+		Events:          events,
+	}
+}
+
+// ticketEvent is the event name of the one delivery the test forge maps: a
+// ticket's, whose body is
+//
+//	{"action": "opened", "ticket": {"number": 1, "url": "...", "title": "..."}, ...}
+const ticketEvent = "ticket"
+
+// events reduces a body issuex has already read as one JSON object: an
+// opened ticket is one issue opened event, which requires the ticket's
+// number, an integer; every other event or action is none. Names match
+// exactly, and a field the mapping does not require that is absent or of
+// another JSON type is left empty, as for every forge (ADR 05).
+func events(event string, body []byte) ([]issuex.Event, error) {
+	if event != ticketEvent {
+		return nil, nil
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(body, &top); err != nil {
+		return nil, &issuex.DeliveryError{Field: "body", Err: issuex.ErrDeliveryMalformed}
+	}
+	if text(top["action"]) != "opened" {
+		return nil, nil
+	}
+	var ticket map[string]json.RawMessage
+	if json.Unmarshal(top["ticket"], &ticket) != nil {
+		ticket = nil
+	}
+	var number *int
+	if json.Unmarshal(ticket["number"], &number) != nil || number == nil {
+		return nil, &issuex.DeliveryError{Field: "ticket.number", Err: issuex.ErrDeliveryMalformed}
+	}
+	return []issuex.Event{{
+		Kind:   issuex.EventIssue,
+		Action: "opened",
+		Number: *number,
+		URL:    text(ticket["url"]),
+		Title:  text(ticket["title"]),
+	}}, nil
+}
+
+// text is a JSON string's value; empty when raw is absent or not a string.
+func text(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return s
 }
 
 func namesTestForge(s string) bool {

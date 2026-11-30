@@ -1,0 +1,17 @@
+{
+  "action": "created",
+  "issue": {
+    "number": 42,
+    "html_url": "https://github.com/o/r/issues/42",
+    "title": "A bug",
+    "state": "open"
+  },
+  "comment": {
+    "id": 1001,
+    "html_url": "https://github.com/o/r/issues/42#issuecomment-1001",
+    "body": "Seen it too.",
+    "user": {"login": "ada", "id": 1}
+  },
+  "repository": {"id": 1296269, "name": "r", "full_name": "o/r", "private": false, "html_url": "https://github.com/o/r"},
+  "sender": {"login": "ada", "id": 1, "type": "User"}
+}

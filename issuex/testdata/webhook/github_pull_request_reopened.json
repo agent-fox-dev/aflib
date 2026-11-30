@@ -1,0 +1,15 @@
+{
+  "action": "reopened",
+  "number": 7,
+  "pull_request": {
+    "number": 7,
+    "html_url": "https://github.com/o/r/pull/7",
+    "title": "Fix the bug",
+    "state": "open",
+    "merged": false,
+    "head": {"ref": "feature/x", "sha": "bbb"},
+    "base": {"ref": "main", "sha": "aaa"}
+  },
+  "repository": {"id": 1296269, "name": "r", "full_name": "o/r", "private": false, "html_url": "https://github.com/o/r"},
+  "sender": {"login": "ada", "id": 1, "type": "User"}
+}

@@ -182,12 +182,29 @@ holds the registry, a list in registration order behind a lock.
   token to its adapter's `ErrNoToken`, drops assignees for a forge that does
   not take them by name, and applies the registered body limit, all before
   the adapter sees the call. No adapter applies these rules itself.
+- **Webhook deliveries.** A registration's `Webhook` is the forge's
+  `*WebhookScheme` (`issuex/webhook.go`), set by `githubWebhook()`
+  (`issuex/github_webhook.go`) and `gitlabWebhook()`
+  (`issuex/gitlab_webhook.go`). `DeliveryForge` (`issuex/registry.go`) asks
+  the schemes in registration order. The scheme's methods hold the rules every
+  forge shares: the header looked up in any letter case, verification before
+  identity under one `ErrDeliveryUnverified`, the id and event name, and one
+  decoder that reads a body as exactly one JSON object and gives the
+  repository and the sender; the forge's `Authenticates` and `Events` hold
+  its signature check and its mapping to forge-neutral events. GitHub's
+  and GitLab's mappings read the body again through an unexported
+  dotted-path reader; a forge registered outside `issuex`, such as the test
+  forge, reads it with `encoding/json`
+  ([ADR 05](adr/05-verify-and-reduce-webhook-deliveries-in-the-adapter.md)).
+  Payload fixtures of both forges are in `issuex/testdata/webhook/`.
 
 `internal/testforge` registers a third forge, `testforge`, from outside
 `issuex`: its adapter sends through the `Config`'s transport to its own
 `httptest` server, and the external tests of `issuex` use it to show that a
 forge no file of `issuex` names is listed, detected, built and held to its
-registration.
+registration, and that its webhook deliveries (its own `X-Testforge-*`
+headers and `ticket` payload) are found, verified and reduced through the same
+calls as GitHub's and GitLab's.
 
 ## The issue command
 

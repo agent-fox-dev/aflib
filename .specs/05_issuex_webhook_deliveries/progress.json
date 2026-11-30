@@ -3,23 +3,437 @@
   "spec_id": "05",
   "spec_name": "issuex_webhook_deliveries",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-11-30T21:26:28Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./issuex:TestWebhookScheme_RecognisesTheForgesHeaderInAnyLetterCase",
+              "failed": {
+                "at": "2026-11-30T21:13:31Z",
+                "tree": "d207a5b8be01ed18d51bfdcaa4e1b030a187e474"
+              },
+              "passed": {
+                "at": "2026-11-30T21:15:33Z",
+                "tree": "f030fe94ed3d02d51cd150f8484264dc1ad609ef"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./issuex:TestWebhookScheme_SaysWhetherHeadersAloneAuthenticate",
+              "failed": {
+                "at": "2026-11-30T21:13:31Z",
+                "tree": "d207a5b8be01ed18d51bfdcaa4e1b030a187e474"
+              },
+              "passed": {
+                "at": "2026-11-30T21:15:33Z",
+                "tree": "f030fe94ed3d02d51cd150f8484264dc1ad609ef"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./issuex:TestDeliveryForge_AnswersTheFirstForgeWhoseSchemeRecognisesTheHeaders",
+              "failed": {
+                "at": "2026-11-30T21:13:31Z",
+                "tree": "d207a5b8be01ed18d51bfdcaa4e1b030a187e474"
+              },
+              "passed": {
+                "at": "2026-11-30T21:15:33Z",
+                "tree": "f030fe94ed3d02d51cd150f8484264dc1ad609ef"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubWebhook_VerifiesTheDocumentedTestVector",
+              "failed": {
+                "at": "2026-11-30T21:13:31Z",
+                "tree": "d207a5b8be01ed18d51bfdcaa4e1b030a187e474"
+              },
+              "passed": {
+                "at": "2026-11-30T21:15:33Z",
+                "tree": "f030fe94ed3d02d51cd150f8484264dc1ad609ef"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubWebhook_RefusesWhatDoesNotVerifyWithOneMessage",
+              "failed": {
+                "at": "2026-11-30T21:13:31Z",
+                "tree": "d207a5b8be01ed18d51bfdcaa4e1b030a187e474"
+              },
+              "passed": {
+                "at": "2026-11-30T21:15:33Z",
+                "tree": "f030fe94ed3d02d51cd150f8484264dc1ad609ef"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLabWebhook_RefusesWhatDoesNotVerifyWithOneMessage",
+              "failed": {
+                "at": "2026-11-30T21:13:31Z",
+                "tree": "d207a5b8be01ed18d51bfdcaa4e1b030a187e474"
+              },
+              "passed": {
+                "at": "2026-11-30T21:15:33Z",
+                "tree": "f030fe94ed3d02d51cd150f8484264dc1ad609ef"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabWebhook_VerifiesTheTokenAndPrefersTheIdempotencyKey",
+              "failed": {
+                "at": "2026-11-30T21:13:31Z",
+                "tree": "d207a5b8be01ed18d51bfdcaa4e1b030a187e474"
+              },
+              "passed": {
+                "at": "2026-11-30T21:15:33Z",
+                "tree": "f030fe94ed3d02d51cd150f8484264dc1ad609ef"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubWebhook_RefusesAVerifiedDeliveryWithoutIdentity",
+              "failed": {
+                "at": "2026-11-30T21:13:31Z",
+                "tree": "d207a5b8be01ed18d51bfdcaa4e1b030a187e474"
+              },
+              "passed": {
+                "at": "2026-11-30T21:15:33Z",
+                "tree": "f030fe94ed3d02d51cd150f8484264dc1ad609ef"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLabWebhook_RefusesAVerifiedDeliveryWithoutIdentity",
+              "failed": {
+                "at": "2026-11-30T21:13:31Z",
+                "tree": "d207a5b8be01ed18d51bfdcaa4e1b030a187e474"
+              },
+              "passed": {
+                "at": "2026-11-30T21:15:33Z",
+                "tree": "f030fe94ed3d02d51cd150f8484264dc1ad609ef"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubWebhook_ReducesAnIssuesActionToOneIssueEvent",
+              "failed": {
+                "at": "2026-11-30T21:19:00Z",
+                "tree": "9f3b1403b6ec94a8405f25798ffb6d865e7d2cc6"
+              },
+              "passed": {
+                "at": "2026-11-30T21:20:42Z",
+                "tree": "1f321c470a06f07cdf1e637d7f40b1dc7d160b17"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubWebhook_ReducesACreatedCommentToOneCommentEvent",
+              "failed": {
+                "at": "2026-11-30T21:19:00Z",
+                "tree": "9f3b1403b6ec94a8405f25798ffb6d865e7d2cc6"
+              },
+              "passed": {
+                "at": "2026-11-30T21:20:42Z",
+                "tree": "1f321c470a06f07cdf1e637d7f40b1dc7d160b17"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubWebhook_ReducesAPullRequestActionToOnePullRequestEvent",
+              "failed": {
+                "at": "2026-11-30T21:19:00Z",
+                "tree": "9f3b1403b6ec94a8405f25798ffb6d865e7d2cc6"
+              },
+              "passed": {
+                "at": "2026-11-30T21:20:42Z",
+                "tree": "1f321c470a06f07cdf1e637d7f40b1dc7d160b17"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubWebhook_ReducesAPushToOnePushEvent",
+              "failed": {
+                "at": "2026-11-30T21:19:00Z",
+                "tree": "9f3b1403b6ec94a8405f25798ffb6d865e7d2cc6"
+              },
+              "passed": {
+                "at": "2026-11-30T21:20:42Z",
+                "tree": "1f321c470a06f07cdf1e637d7f40b1dc7d160b17"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubWebhook_GivesTheRepositoryAndSenderTheBodyNames",
+              "failed": {
+                "at": "2026-11-30T21:19:00Z",
+                "tree": "9f3b1403b6ec94a8405f25798ffb6d865e7d2cc6"
+              },
+              "passed": {
+                "at": "2026-11-30T21:20:42Z",
+                "tree": "1f321c470a06f07cdf1e637d7f40b1dc7d160b17"
+              }
+            },
+            {
+              "test": "./issuex:TestWebhookScheme_ReducesTheTestForgesOwnPayloadByTheSharedRules",
+              "failed": {
+                "at": "2026-11-30T21:19:00Z",
+                "tree": "9f3b1403b6ec94a8405f25798ffb6d865e7d2cc6"
+              },
+              "passed": {
+                "at": "2026-11-30T21:20:42Z",
+                "tree": "1f321c470a06f07cdf1e637d7f40b1dc7d160b17"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubWebhook_ReducesAnUnmappedEventOrActionToNoEvents",
+              "failed": {
+                "at": "2026-11-30T21:19:00Z",
+                "tree": "9f3b1403b6ec94a8405f25798ffb6d865e7d2cc6"
+              },
+              "passed": {
+                "at": "2026-11-30T21:20:42Z",
+                "tree": "1f321c470a06f07cdf1e637d7f40b1dc7d160b17"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./issuex:TestWebhookScheme_RefusesABodyThatIsNotOneJSONObject",
+              "failed": {
+                "at": "2026-11-30T21:19:00Z",
+                "tree": "9f3b1403b6ec94a8405f25798ffb6d865e7d2cc6"
+              },
+              "passed": {
+                "at": "2026-11-30T21:20:42Z",
+                "tree": "1f321c470a06f07cdf1e637d7f40b1dc7d160b17"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubWebhook_RefusesABodyWithoutARequiredField",
+              "failed": {
+                "at": "2026-11-30T21:19:00Z",
+                "tree": "9f3b1403b6ec94a8405f25798ffb6d865e7d2cc6"
+              },
+              "passed": {
+                "at": "2026-11-30T21:20:42Z",
+                "tree": "1f321c470a06f07cdf1e637d7f40b1dc7d160b17"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHubWebhook_LeavesAFieldTheMappingDoesNotRequireEmpty",
+              "failed": {
+                "at": "2026-11-30T21:19:00Z",
+                "tree": "9f3b1403b6ec94a8405f25798ffb6d865e7d2cc6"
+              },
+              "passed": {
+                "at": "2026-11-30T21:20:42Z",
+                "tree": "1f321c470a06f07cdf1e637d7f40b1dc7d160b17"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubWebhook_PassesEveryTextThroughWhole",
+              "failed": {
+                "at": "2026-11-30T21:19:00Z",
+                "tree": "9f3b1403b6ec94a8405f25798ffb6d865e7d2cc6"
+              },
+              "passed": {
+                "at": "2026-11-30T21:20:42Z",
+                "tree": "1f321c470a06f07cdf1e637d7f40b1dc7d160b17"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabWebhook_ReducesAnIssueOpenCloseOrReopenToOneIssueEvent",
+              "failed": {
+                "at": "2026-11-30T21:23:39Z",
+                "tree": "59cc329feb4ff00419a0c9827b045bcde532bd5b"
+              },
+              "passed": {
+                "at": "2026-11-30T21:24:50Z",
+                "tree": "d19a2c60bbcde7705a62bb132a5103c7eaae7c9c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabWebhook_ReducesAnIssueUpdateToEditedThenLabelEvents",
+              "failed": {
+                "at": "2026-11-30T21:23:39Z",
+                "tree": "59cc329feb4ff00419a0c9827b045bcde532bd5b"
+              },
+              "passed": {
+                "at": "2026-11-30T21:24:50Z",
+                "tree": "d19a2c60bbcde7705a62bb132a5103c7eaae7c9c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabWebhook_ReducesANoteOnAnIssueOrMergeRequestToOneCommentEvent",
+              "failed": {
+                "at": "2026-11-30T21:23:39Z",
+                "tree": "59cc329feb4ff00419a0c9827b045bcde532bd5b"
+              },
+              "passed": {
+                "at": "2026-11-30T21:24:50Z",
+                "tree": "d19a2c60bbcde7705a62bb132a5103c7eaae7c9c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabWebhook_ReducesAMergeRequestActionToOnePullRequestEvent",
+              "failed": {
+                "at": "2026-11-30T21:23:39Z",
+                "tree": "59cc329feb4ff00419a0c9827b045bcde532bd5b"
+              },
+              "passed": {
+                "at": "2026-11-30T21:24:50Z",
+                "tree": "d19a2c60bbcde7705a62bb132a5103c7eaae7c9c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabWebhook_ReducesAPushOrTagPushToOnePushEvent",
+              "failed": {
+                "at": "2026-11-30T21:23:39Z",
+                "tree": "59cc329feb4ff00419a0c9827b045bcde532bd5b"
+              },
+              "passed": {
+                "at": "2026-11-30T21:24:50Z",
+                "tree": "d19a2c60bbcde7705a62bb132a5103c7eaae7c9c"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "a smoke test of a path whose components tasks 1 to 3 built and tested; it runs them together once and passes from its first run",
+          "tests": [
+            {
+              "test": "./issuex:TestDeliveryForge_VerifiesAndReducesASignedGitHubDelivery",
+              "passed": {
+                "at": "2026-11-30T21:26:28Z",
+                "tree": "6a5e4b89a7451117991ee77aea73551350f03878"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "a smoke test of a path whose components tasks 1 and 2 built and tested; it runs them together once and passes from its first run",
+          "tests": [
+            {
+              "test": "./issuex:TestDeliveryForge_VerifiesAndReducesATestForgeDelivery",
+              "passed": {
+                "at": "2026-11-30T21:26:28Z",
+                "tree": "6a5e4b89a7451117991ee77aea73551350f03878"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

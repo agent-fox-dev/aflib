@@ -51,6 +51,22 @@ var (
 )
     Sentinel errors defined by the issuex package.
 
+var (
+	// ErrDeliveryUnverified indicates a delivery whose signature or token
+	// does not authenticate it under the secret, or a secret that is empty.
+	// Its message is the same whatever the cause.
+	ErrDeliveryUnverified = errors.New("webhook delivery not verified")
+
+	// ErrDeliveryIdentity indicates a verified delivery without a valid id or
+	// event name.
+	ErrDeliveryIdentity = errors.New("webhook delivery has no valid id or event name")
+
+	// ErrDeliveryMalformed indicates a delivery body that is not one JSON
+	// object, or lacks a field its event requires.
+	ErrDeliveryMalformed = errors.New("malformed webhook delivery body")
+)
+    Sentinel errors of a webhook delivery.
+
 
 FUNCTIONS
 
@@ -270,6 +286,34 @@ type CreatePullRequestRequest struct {
 }
     CreatePullRequestRequest specifies parameters for creating a pull request.
 
+type Delivery struct {
+	// ID is the delivery's id, unique per delivery: 1 to 255 characters from
+	// the space to the tilde.
+	ID string
+	// Event is the forge's name of the delivery's event ("issues",
+	// "Issue Hook").
+	Event string
+}
+    Delivery is the identity of a verified delivery.
+
+type DeliveryError struct {
+	// Field names what is wrong: "id", "event", "body" when the body is not
+	// one JSON object, or the dotted path of a body's field ("issue.number").
+	Field string
+	// Err is ErrDeliveryIdentity or ErrDeliveryMalformed.
+	Err error
+}
+    DeliveryError is a delivery refused for one field: the id or the event
+    name of a verified delivery (ErrDeliveryIdentity), or a field of its body
+    (ErrDeliveryMalformed).
+
+func (e *DeliveryError) Error() string
+    Error is the sentinel's message and the field; a DeliveryError a forge built
+    without a sentinel still names its field.
+
+func (e *DeliveryError) Unwrap() error
+    Unwrap returns Err, so errors.Is finds the sentinel.
+
 type Env struct {
 	// Has unexported fields.
 }
@@ -373,6 +417,48 @@ func (e *Error) Is(target error) bool
 func (e *Error) Unwrap() error
     Unwrap returns the cause of the failure.
 
+type Event struct {
+	// Kind is the event's kind.
+	Kind EventKind
+	// Action is what happened ("opened", "labeled", "merged"); empty for a
+	// push.
+	Action string
+	// Number is the issue's or pull request's number.
+	Number int
+	// URL is the web URL of the issue, pull request or comment.
+	URL string
+	// Title is the issue's title.
+	Title string
+	// Labels are the names of the issue's labels.
+	Labels []string
+	// Label is the name of the label a labeled or unlabeled event adds or
+	// removes.
+	Label string
+	// OnPullRequest reports whether a comment is on a pull request.
+	OnPullRequest bool
+	// HeadBranch and BaseBranch are a pull request's branches.
+	HeadBranch string
+	BaseBranch string
+	// Ref, Before and After are a push's ref and the commits before and
+	// after it.
+	Ref    string
+	Before string
+	After  string
+}
+    Event is one forge-neutral event of a delivery. A field the event's kind
+    does not carry, or the body does not give, is empty.
+
+type EventKind string
+    EventKind is the kind of a forge-neutral event.
+
+const (
+	EventIssue       EventKind = "issue"
+	EventComment     EventKind = "comment"
+	EventPullRequest EventKind = "pull_request"
+	EventPush        EventKind = "push"
+)
+    The kinds of a forge-neutral event.
+
 type Forge struct {
 	// Name is the forge's name, as Config.Forge names it: lower-case letters
 	// a to z, digits and hyphens.
@@ -417,12 +503,24 @@ type Forge struct {
 	// New builds the forge's client from a resolved Config: its forge
 	// decided and every empty setting filled with its default.
 	New func(cfg Config) (Client, error)
-	// Webhook is how the forge's webhook deliveries are recognised and read;
-	// nil when the forge has none.
+	// Webhook is the scheme of the forge's webhook deliveries: how they are
+	// recognised, verified and reduced to forge-neutral events. Nil when the
+	// forge has none; DeliveryForge passes over such a forge.
 	Webhook *WebhookScheme
 }
     Forge is the registration of one forge: every rule that differs between
     forges, given once by the forge's own package through Register.
+
+func DeliveryForge(h http.Header) (Forge, bool)
+    DeliveryForge is the registration of the forge whose webhook scheme
+    recognises a delivery's headers: the first in registration order, so headers
+    carrying both GitHub's and GitLab's header are GitHub's. A forge registered
+    without a scheme is passed over. False, with the zero Forge, when no scheme
+    recognises the headers. The delivery still has to verify.
+
+    The answer is a copy, like those of Forges: changing it changes no
+    registration. The schemes run outside the registry's lock, as the other
+    rules of a registration do.
 
 func Forges() []Forge
     Forges returns the registered forges in registration order: github and
@@ -715,6 +813,18 @@ type PullRequest struct {
 }
     PullRequest represents a pull request or merge request.
 
+type Reduction struct {
+	// Repository is the path of the repository the delivery is about
+	// ("owner/name"); empty when the body gives none.
+	Repository string
+	// Sender is the login of the user who caused the delivery; empty when
+	// the body gives none.
+	Sender string
+	// Events are the forge-neutral events of the delivery, possibly none.
+	Events []Event
+}
+    Reduction is what a delivery's body says, in no forge's terms.
+
 type Repo struct {
 	Owner string `json:"owner"`
 	Name  string `json:"name"`
@@ -793,6 +903,75 @@ type User struct {
 }
     User represents an account on the forge.
 
-type WebhookScheme struct{}
-    WebhookScheme is how a forge's webhook deliveries are recognised and read.
+type WebhookScheme struct {
+	// Header marks a delivery as the forge's and carries what authenticates
+	// it: a signature of the body, or a token.
+	Header string
+	// ByHeader reports whether Header's value alone authenticates a delivery,
+	// with no need of its body.
+	ByHeader bool
+	// Authenticates reports whether Header's single value authenticates body
+	// under secret, comparing in constant time. It is called only with a
+	// non-empty secret. Nil authenticates nothing.
+	Authenticates func(value string, body []byte, secret string) bool
+	// IDHeaders are the headers that carry the delivery's id, in order of
+	// preference.
+	IDHeaders []string
+	// EventHeader is the header that carries the event name.
+	EventHeader string
+	// RepositoryField is the dotted path of the repository's path in a body.
+	RepositoryField string
+	// SenderFields are the dotted paths of the sender's login in a body; the
+	// first that is a string is the sender.
+	SenderFields []string
+	// Events reduces a body, already known to be one JSON object, to events.
+	// Nil reduces every body to no events.
+	Events func(event string, body []byte) ([]Event, error)
+}
+    WebhookScheme is how a forge marks, signs and names its webhook deliveries:
+    what a registration's Webhook holds. The forge gives what differs between
+    forges in the fields; the methods apply the rules every forge shares,
+    so a forge registered by any package gets them (ADR 05).
+
+func (s *WebhookScheme) HeaderOnly() bool
+    HeaderOnly reports whether the scheme authenticates a delivery by its
+    headers alone, so a caller may verify it, with a nil body, before reading
+    the body.
+
+func (s *WebhookScheme) Recognises(h http.Header) bool
+    Recognises reports whether a delivery's headers are in the scheme: whether
+    its Header is present with at least one value, whatever the letter case
+    of its name and whatever the value. It reads no body and needs no secret.
+    A nil scheme recognises nothing.
+
+func (s *WebhookScheme) Reduce(event string, body []byte) (Reduction, error)
+    Reduce reduces a delivery's body to the repository, the sender and
+    forge-neutral events.
+
+    A body that is not exactly one JSON object, with nothing but whitespace
+    after it, is refused whatever the event name, with a *DeliveryError of
+    ErrDeliveryMalformed whose Field is "body". The repository is the string
+    at RepositoryField and the sender the first string among SenderFields;
+    either is empty when the body does not give it, which is no error. The
+    events are what Events makes of the body, none when Events is nil; an event
+    or action the forge does not map gives none. A body Events refuses, for a
+    required field that is absent or of another JSON type, gives its error.
+    Every refusal gives the zero Reduction. No text is cut and no event dropped:
+    size limits are the consumer's (ADR 05).
+
+func (s *WebhookScheme) Verify(h http.Header, body []byte, secret string) (Delivery, error)
+    Verify authenticates a delivery under secret and gives its id and event
+    name.
+
+    A delivery is refused with ErrDeliveryUnverified, itself, when the secret
+    is empty (an empty secret verifies nothing), when the scheme's Header does
+    not appear exactly once, or when its value does not authenticate the body.
+    The message is the same for every cause and holds neither the secret nor
+    a header's value, and the refusal comes before the id and the event name
+    are looked at, so a sender that cannot authenticate learns nothing else
+    (ADR 05). A verified delivery is then refused with a *DeliveryError of
+    ErrDeliveryIdentity when its id, the first value of the first IDHeaders
+    header present, is empty, longer than 255 bytes or holds a byte outside the
+    space to the tilde (Field "id"), or when its event name is absent or empty
+    (Field "event"). Every refusal gives the zero Delivery.
 

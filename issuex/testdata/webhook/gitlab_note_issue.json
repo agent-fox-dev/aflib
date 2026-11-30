@@ -1,0 +1,14 @@
+{
+  "object_kind": "note",
+  "event_type": "note",
+  "user": {"id": 1, "name": "Ada", "username": "ada"},
+  "project_id": 15,
+  "project": {"id": 15, "name": "p", "web_url": "https://gitlab.com/g/p", "path_with_namespace": "g/p"},
+  "object_attributes": {
+    "id": 1241,
+    "note": "Looks right.",
+    "noteable_type": "Issue",
+    "url": "https://gitlab.com/g/p/-/issues/23#note_1241"
+  },
+  "issue": {"id": 301, "iid": 23, "title": "A bug", "state": "opened"}
+}

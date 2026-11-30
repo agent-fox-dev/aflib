@@ -2,8 +2,14 @@ package issuex_test
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -48,11 +54,189 @@ func TestForges_ReturnsCopies(t *testing.T) {
 	if len(fs) == 0 || len(fs[0].Operations) == 0 {
 		t.Fatalf("Forges() = %v, want github first with its operations", fs)
 	}
+	if fs[0].Webhook == nil || len(fs[0].Webhook.IDHeaders) == 0 {
+		t.Fatalf("Forges()[0] has webhook scheme %v, want github's with its id headers", fs[0].Webhook)
+	}
 	fs[0].Name = "changed"
 	fs[0].Operations[0] = "Changed"
+	fs[0].Webhook.Header = "X-Changed"
+	fs[0].Webhook.IDHeaders[0] = "X-Changed"
 	again := issuex.Forges()
 	if again[0].Name != issuex.ForgeTypeGitHub || again[0].Operations[0] == "Changed" {
 		t.Errorf("Forges()[0] = %s with operations %v after a change to an earlier copy, want github's own", again[0].Name, again[0].Operations)
+	}
+	if w := again[0].Webhook; w.Header == "X-Changed" || w.IDHeaders[0] == "X-Changed" {
+		t.Errorf("Forges()[0] has webhook header %s and id headers %v after a change to an earlier copy, want github's own", w.Header, w.IDHeaders)
+	}
+}
+
+// The first forge in registration order whose scheme recognises the headers
+// is the delivery's, so a delivery carrying GitHub's and GitLab's headers is
+// GitHub's; a forge registered without a scheme is passed over.
+func TestDeliveryForge_AnswersTheFirstForgeWhoseSchemeRecognisesTheHeaders(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		h    http.Header
+		want issuex.ForgeType // empty for none
+	}{
+		{"GitHub's signature header", http.Header{"X-Hub-Signature-256": {"sha256=00"}}, issuex.ForgeTypeGitHub},
+		{"GitLab's token header", http.Header{"X-Gitlab-Token": {"s"}}, issuex.ForgeTypeGitLab},
+		{"the test forge's token header", http.Header{testforge.TokenHeader: {"s"}}, testforge.Name},
+		{"GitHub's and GitLab's headers", http.Header{"X-Hub-Signature-256": {"sha256=00"}, "X-Gitlab-Token": {"s"}}, issuex.ForgeTypeGitHub},
+		{"only an Authorization header", http.Header{"Authorization": {"Bearer t"}}, ""},
+		{"no headers", http.Header{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, ok := issuex.DeliveryForge(tc.h)
+			if ok != (tc.want != "") || f.Name != tc.want {
+				t.Fatalf("DeliveryForge(%v) = %q, %v; want %q, %v", tc.h, f.Name, ok, tc.want, tc.want != "")
+			}
+			if !ok {
+				if f.Webhook != nil || f.New != nil {
+					t.Errorf("DeliveryForge(%v) = %+v, want the zero Forge", tc.h, f)
+				}
+				return
+			}
+			// The answer is a copy: changing its scheme changes no registration.
+			ids := slices.Clone(f.Webhook.IDHeaders)
+			f.Webhook.Header = "X-Changed"
+			f.Webhook.IDHeaders[0] = "X-Changed"
+			again, _ := issuex.DeliveryForge(tc.h)
+			if again.Name != tc.want || !slices.Equal(again.Webhook.IDHeaders, ids) {
+				t.Errorf("DeliveryForge(%v) = %q with id headers %v after a change to an earlier answer, want %q with %v", tc.h, again.Name, again.Webhook.IDHeaders, tc.want, ids)
+			}
+		})
+	}
+}
+
+// A forge registered outside issuex reduces its own payload by the rules
+// every forge shares: the body is read as one JSON object, the repository and
+// the sender come from the fields its scheme names, and a body its mapping
+// cannot read is refused naming the field.
+func TestWebhookScheme_ReducesTheTestForgesOwnPayloadByTheSharedRules(t *testing.T) {
+	f, ok := issuex.DeliveryForge(http.Header{testforge.TokenHeader: {"s"}})
+	if !ok || f.Name != testforge.Name {
+		t.Fatalf("DeliveryForge(the test forge's token header) = %q, %v; want testforge", f.Name, ok)
+	}
+	const ticket = `"ticket":{"number":1,"url":"https://testforge.example.com/o/r/tickets/1","title":"A bug"}`
+	const named = `"repository":{"path":"o/r"},"sender":{"login":"ada"}`
+	opened := issuex.Event{Kind: issuex.EventIssue, Action: "opened", Number: 1, URL: "https://testforge.example.com/o/r/tickets/1", Title: "A bug"}
+	for _, tc := range []struct {
+		name               string
+		event, body        string
+		events             []issuex.Event
+		repository, sender string
+		field              string // the field a refusal names; empty when the body reduces
+	}{
+		{"an opened ticket", "ticket", `{"action":"opened",` + ticket + `,` + named + `}`, []issuex.Event{opened}, "o/r", "ada", ""},
+		{"an opened ticket naming no repository or sender", "ticket", `{"action":"opened",` + ticket + `}`, []issuex.Event{opened}, "", "", ""},
+		{"a closed ticket", "ticket", `{"action":"closed",` + ticket + `,` + named + `}`, nil, "o/r", "ada", ""},
+		{"another event", "build", `{"action":"opened",` + ticket + `,` + named + `}`, nil, "o/r", "ada", ""},
+		{"an opened ticket without its number", "ticket", `{"action":"opened","ticket":{"title":"A bug"},` + named + `}`, nil, "", "", "ticket.number"},
+		{"an opened ticket whose number is a string", "ticket", `{"action":"opened","ticket":{"number":"1"},` + named + `}`, nil, "", "", "ticket.number"},
+		{"an opened ticket whose number is null", "ticket", `{"action":"opened","ticket":{"number":null},` + named + `}`, nil, "", "", "ticket.number"},
+		{"a closed ticket whose title is a number", "ticket", `{"action":"closed","ticket":{"number":1,"title":5},` + named + `}`, nil, "o/r", "ada", ""},
+		{"an action that is a number", "ticket", `{"action":5,` + ticket + `,` + named + `}`, nil, "o/r", "ada", ""},
+		{"an opened ticket in upper-case names", "ticket", `{"ACTION":"opened","TICKET":{"NUMBER":1},` + named + `}`, nil, "o/r", "ada", ""},
+		{"an opened ticket whose title and url are numbers", "ticket", `{"action":"opened","ticket":{"number":1,"url":2,"title":3},` + named + `}`,
+			[]issuex.Event{{Kind: issuex.EventIssue, Action: "opened", Number: 1}}, "o/r", "ada", ""},
+		{"an array", "ticket", `[]`, nil, "", "", "body"},
+		{"two objects", "ticket", `{} {}`, nil, "", "", "body"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := f.Webhook.Reduce(tc.event, []byte(tc.body))
+			if tc.field != "" {
+				var e *issuex.DeliveryError
+				if !errors.As(err, &e) || !errors.Is(err, issuex.ErrDeliveryMalformed) || e.Field != tc.field {
+					t.Fatalf("Reduce(%s) error = %v, want a *DeliveryError of ErrDeliveryMalformed naming %s", tc.name, err, tc.field)
+				}
+				if r.Repository != "" || r.Sender != "" || r.Events != nil {
+					t.Errorf("Reduce(%s) = %+v, want the zero Reduction", tc.name, r)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Reduce(%s) error = %v, want nil", tc.name, err)
+			}
+			if r.Repository != tc.repository || r.Sender != tc.sender {
+				t.Errorf("Reduce(%s) gave repository %q, sender %q; want %q, %q", tc.name, r.Repository, r.Sender, tc.repository, tc.sender)
+			}
+			if len(r.Events) != len(tc.events) || (len(tc.events) == 1 && !reflect.DeepEqual(r.Events[0], tc.events[0])) {
+				t.Errorf("Reduce(%s) gave events %+v, want %+v", tc.name, r.Events, tc.events)
+			}
+		})
+	}
+}
+
+// A server that holds a signed GitHub delivery finds its forge from the
+// headers, sees that the body has to be read, verifies the signature and
+// reduces the body to the event it relays; one changed byte undoes the
+// signature.
+func TestDeliveryForge_VerifiesAndReducesASignedGitHubDelivery(t *testing.T) {
+	const secret = "a webhook secret"
+	body, err := os.ReadFile(filepath.Join("testdata", "webhook", "github_issues_labeled.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	h := http.Header{}
+	h.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	h.Set("X-GitHub-Delivery", "72d3162e-cc78-11e3-81ab-4c9367dc0958")
+	h.Set("X-GitHub-Event", "issues")
+
+	f, ok := issuex.DeliveryForge(h)
+	if !ok || f.Name != issuex.ForgeTypeGitHub || f.Webhook.HeaderOnly() {
+		t.Fatalf("DeliveryForge = %q, %v; want github, whose scheme needs the body", f.Name, ok)
+	}
+	d, err := f.Webhook.Verify(h, body, secret)
+	if err != nil || d.ID != "72d3162e-cc78-11e3-81ab-4c9367dc0958" || d.Event != "issues" {
+		t.Fatalf("Verify = %+v, %v; want the header's delivery id and the event issues", d, err)
+	}
+	r, err := f.Webhook.Reduce(d.Event, body)
+	if err != nil || r.Repository != "o/r" || r.Sender != "ada" || len(r.Events) != 1 {
+		t.Fatalf("Reduce = %+v, %v; want o/r, ada and one event", r, err)
+	}
+	if e := r.Events[0]; e.Kind != issuex.EventIssue || e.Action != "labeled" || e.Number != 42 || e.Label != "p1" {
+		t.Errorf("Reduce gave %+v, want issue labeled, number 42, label p1", e)
+	}
+
+	tampered := slices.Clone(body)
+	tampered[len(tampered)/2] ^= 1
+	if _, err := f.Webhook.Verify(h, tampered, secret); !errors.Is(err, issuex.ErrDeliveryUnverified) {
+		t.Errorf("Verify(one body byte changed) error = %v, want ErrDeliveryUnverified", err)
+	}
+}
+
+// A forge registered outside issuex has its deliveries found, verified and
+// reduced through the same calls as GitHub's and GitLab's.
+func TestDeliveryForge_VerifiesAndReducesATestForgeDelivery(t *testing.T) {
+	const secret = "a webhook secret"
+	h := http.Header{}
+	h.Set(testforge.TokenHeader, secret)
+	h.Set(testforge.DeliveryHeader, "d1")
+	h.Set(testforge.EventHeader, "ticket")
+	body := []byte(`{"action":"opened","ticket":{"number":1,"title":"A bug"},"repository":{"path":"o/r"},"sender":{"login":"ada"}}`)
+
+	f, ok := issuex.DeliveryForge(h)
+	if !ok || f.Name != testforge.Name {
+		t.Fatalf("DeliveryForge(the test forge's headers) = %q, %v; want testforge", f.Name, ok)
+	}
+	for _, other := range []string{"X-Hub-Signature-256", "X-Gitlab-Token"} {
+		if g, _ := issuex.DeliveryForge(http.Header{other: {secret}}); g.Name == testforge.Name {
+			t.Errorf("DeliveryForge(%s) = testforge, want GitHub's or GitLab's", other)
+		}
+	}
+	d, err := f.Webhook.Verify(h, body, secret)
+	if err != nil || d.ID != "d1" || d.Event != "ticket" {
+		t.Fatalf("Verify = %+v, %v; want delivery d1 of event ticket", d, err)
+	}
+	if _, err := f.Webhook.Verify(h, body, "another secret"); !errors.Is(err, issuex.ErrDeliveryUnverified) {
+		t.Errorf("Verify(another secret) error = %v, want ErrDeliveryUnverified", err)
+	}
+	r, err := f.Webhook.Reduce(d.Event, body)
+	if err != nil || len(r.Events) != 1 || r.Events[0].Kind != issuex.EventIssue || r.Events[0].Action != "opened" {
+		t.Errorf("Reduce = %+v, %v; want one issue opened event", r, err)
 	}
 }
 

@@ -18,6 +18,12 @@ var (
 	ErrInvalidRequest   = errors.New("invalid request")
 )
 
+var (
+	ErrDeliveryUnverified = errors.New("webhook delivery not verified")
+	ErrDeliveryIdentity   = errors.New("webhook delivery has no valid id or event name")
+	ErrDeliveryMalformed  = errors.New("malformed webhook delivery body")
+)
+
 func IsConflict(err error) bool
 
 func IsNoToken(err error) bool
@@ -139,6 +145,20 @@ type CreatePullRequestRequest struct {
 	Draft bool   `json:"draft,omitempty"`
 }
 
+type Delivery struct {
+	ID    string
+	Event string
+}
+
+type DeliveryError struct {
+	Field string
+	Err   error
+}
+
+func (e *DeliveryError) Error() string
+
+func (e *DeliveryError) Unwrap() error
+
 type Env struct{}
 
 func ReadEnv() Env
@@ -175,6 +195,31 @@ func (e *Error) Is(target error) bool
 
 func (e *Error) Unwrap() error
 
+type Event struct {
+	Kind          EventKind
+	Action        string
+	Number        int
+	URL           string
+	Title         string
+	Labels        []string
+	Label         string
+	OnPullRequest bool
+	HeadBranch    string
+	BaseBranch    string
+	Ref           string
+	Before        string
+	After         string
+}
+
+type EventKind string
+
+const (
+	EventIssue       EventKind = "issue"
+	EventComment     EventKind = "comment"
+	EventPullRequest EventKind = "pull_request"
+	EventPush        EventKind = "push"
+)
+
 type Forge struct {
 	Name             ForgeType
 	RecognisesHost   func(host string) bool
@@ -188,6 +233,8 @@ type Forge struct {
 	New              func(cfg Config) (Client, error)
 	Webhook          *WebhookScheme
 }
+
+func DeliveryForge(h http.Header) (Forge, bool)
 
 func Forges() []Forge
 
@@ -391,6 +438,12 @@ type PullRequest struct {
 	MergedAt   *time.Time `json:"merged_at,omitempty"`
 }
 
+type Reduction struct {
+	Repository string
+	Sender     string
+	Events     []Event
+}
+
 type Repo struct {
 	Owner string `json:"owner"`
 	Name  string `json:"name"`
@@ -443,5 +496,22 @@ type User struct {
 	Login string `json:"login"`
 }
 
-type WebhookScheme struct{}
+type WebhookScheme struct {
+	Header          string
+	ByHeader        bool
+	Authenticates   func(value string, body []byte, secret string) bool
+	IDHeaders       []string
+	EventHeader     string
+	RepositoryField string
+	SenderFields    []string
+	Events          func(event string, body []byte) ([]Event, error)
+}
+
+func (s *WebhookScheme) HeaderOnly() bool
+
+func (s *WebhookScheme) Recognises(h http.Header) bool
+
+func (s *WebhookScheme) Reduce(event string, body []byte) (Reduction, error)
+
+func (s *WebhookScheme) Verify(h http.Header, body []byte, secret string) (Delivery, error)
 

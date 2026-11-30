@@ -171,7 +171,8 @@ own package, with `Register(Forge)`
   operations);
 - `IssueURL` and `ParseIssueURL`, its web URL shapes;
 - `New`, the constructor of its adapter, given the resolved `Config`;
-- `Webhook`, a `*WebhookScheme` that no forge sets yet.
+- `Webhook`, its `*WebhookScheme`, or nil when it has none (see Webhook
+  deliveries below).
 
 `Register` panics, naming the forge and leaving the registry as it was, on a
 name that is empty, holds another character or is already registered, and on a
@@ -187,6 +188,78 @@ call: an operation the forge does not list is `ErrUnsupportedForge` naming the
 forge and the operation, with the zero result; then a write without a token is
 the adapter's `ErrNoToken`; then the assignee rule and the body limit below.
 Nothing is sent for a refused call.
+
+**Webhook deliveries.** A forge's registration also says how its webhook
+deliveries are marked, verified and read
+([ADR 05](adr/05-verify-and-reduce-webhook-deliveries-in-the-adapter.md)).
+`issuex` takes a delivery's headers and body; reading the HTTP request,
+limiting its size, answering it, storing deliveries and naming a consumer's
+events are the server's.
+
+- `DeliveryForge(h http.Header) (Forge, bool)` answers the first registered
+  forge, in registration order, whose scheme recognises the headers, and the
+  zero `Forge` and false when none does; a forge without a scheme is passed
+  over. A delivery carrying GitHub's and GitLab's header is GitHub's.
+- `WebhookScheme` is what `Forge.Webhook` holds. Its fields give what
+  differs between forges: `Header` (the header that marks a delivery and
+  carries its signature or token), `ByHeader`, `Authenticates(value, body,
+  secret)` (the forge's constant-time check), `IDHeaders` (in order of
+  preference), `EventHeader`, `RepositoryField`, `SenderFields` (dotted
+  paths in a body) and `Events(event, body)` (the forge's mapping). Its
+  methods apply the rules every forge shares:
+  - `Recognises(h)`: the scheme's `Header` is present, in any letter case,
+    whatever its value. It reads no body and needs no secret.
+  - `HeaderOnly()`: the headers alone authenticate a delivery, so a server
+    may verify it, with a nil body, before reading the body.
+  - `Verify(h, body, secret) (Delivery, error)`: an empty secret, the
+    `Header` absent or given more than once, or a value that does not
+    authenticate the body is `ErrDeliveryUnverified`, one message for every
+    cause, with nothing of the secret or the header in it, and before the id
+    or the event name is looked at. A verified delivery gives a `Delivery`
+    (`ID`, `Event`); an id that is absent, empty, longer than 255 bytes or
+    holds a byte outside the space to the tilde, or an absent or empty event
+    name, is a `*DeliveryError` (`Field` `id` or `event`) of
+    `ErrDeliveryIdentity`.
+  - `Reduce(event, body) (Reduction, error)`: a body that is not exactly one
+    JSON object is a `*DeliveryError` of `ErrDeliveryMalformed` with `Field`
+    `body`, whatever the event; a mapped body without a required field, or
+    with it of another JSON type, is one naming the field's dotted path
+    (`issue.number`). A `Reduction` holds `Repository`, `Sender` (each empty
+    when the body names none) and `Events`, possibly none: an event or action
+    without a mapping is no events and no error.
+
+| Forge | Header | Header-only | Id | Event name |
+|---|---|---|---|---|
+| GitHub | `X-Hub-Signature-256`: `sha256=` and the lower-case hex HMAC-SHA256 of the raw body under the secret | no | `X-GitHub-Delivery` | `X-GitHub-Event` |
+| GitLab | `X-Gitlab-Token`: the secret | yes | `Idempotency-Key`, else `X-Gitlab-Event-UUID` | `X-Gitlab-Event` |
+
+An `Event` has a `Kind` (`EventIssue`, `EventComment`, `EventPullRequest`,
+`EventPush`) and `Action`, `Number`, `URL`, `Title`, `Labels`, `Label`,
+`OnPullRequest`, `HeadBranch`, `BaseBranch`, `Ref`, `Before` and `After`,
+each empty where the kind does not carry it or the body does not give it. No
+text is cut and no event dropped: size limits are the consumer's. The
+repository is GitHub's `repository.full_name` or GitLab's
+`project.path_with_namespace`; the sender is GitHub's `sender.login` or
+GitLab's `user.username` (`user_username` in a push body). The mapping:
+
+| Forge | Event and action | Events | Required |
+|---|---|---|---|
+| GitHub | `issues`: `opened`, `edited`, `closed`, `reopened` | `issue` with that action: number, `html_url`, title, label names | `issue.number` |
+| GitHub | `issues`: `labeled`, `unlabeled` | the same, with `Label` | `issue.number`, `label.name` |
+| GitHub | `issue_comment`: `created` | `comment` `created`: number, comment `html_url`, `OnPullRequest` when `issue.pull_request` is present and not null | `issue.number` |
+| GitHub | `pull_request`: `opened`, `reopened`, `synchronize` | `pull_request` with that action: number, `html_url`, head and base `ref` | `pull_request.number` |
+| GitHub | `pull_request`: `closed` | `merged` when `pull_request.merged` is true, else `closed` | `pull_request.number` |
+| GitHub | `push` | `push`: `ref`, `before`, `after` | `ref` |
+| GitLab | `Issue Hook`: `open`, `close`, `reopen` | `issue` `opened`, `closed`, `reopened`: `iid`, `url`, title, the `title` of each label | `object_attributes.iid` |
+| GitLab | `Issue Hook`: `update` | `edited` when `changes.title` or `changes.description` is present; then one `unlabeled` per label removed and one `labeled` per label added, each group in name order | `object_attributes.iid` |
+| GitLab | `Note Hook` on an `Issue` or a `MergeRequest` | `comment` `created`, `OnPullRequest` for a merge request | `issue.iid` or `merge_request.iid` |
+| GitLab | `Merge Request Hook`: `open`, `close`, `reopen`, `merge` | `pull_request` `opened`, `closed`, `reopened`, `merged`: `source_branch` as head, `target_branch` as base | `object_attributes.iid` |
+| GitLab | `Merge Request Hook`: `update` | `synchronize` when `object_attributes.oldrev` is present, else none | `object_attributes.iid` |
+| GitLab | `Push Hook`, `Tag Push Hook` | `push` | `ref` |
+
+Anything else, such as GitHub's `ping` or GitLab's `Pipeline Hook`, reduces to
+no events. `Register` keeps its own copy of a scheme, and `Forges` and
+`DeliveryForge` hand out copies.
 
 **The environment step.** `ReadEnv()` reads `GITHUB_API_URL`, `GITHUB_TOKEN`,
 `GH_TOKEN`, `GITLAB_API_URL` and `GITLAB_TOKEN` once and returns an `Env`. Its
@@ -244,7 +317,9 @@ context ending is returned as the context's error, not as an `*Error`.
 
 The sentinels are `ErrNoToken`, `ErrNotFound`, `ErrConflict`, `ErrRateLimited`,
 `ErrUnsupportedForge`, `ErrAmbiguousForge`, `ErrInvalidConfig` and
-`ErrInvalidRequest`, a call refused before anything is sent.
+`ErrInvalidRequest`, a call refused before anything is sent; and, for a
+webhook delivery, `ErrDeliveryUnverified`, `ErrDeliveryIdentity` and
+`ErrDeliveryMalformed` (see Webhook deliveries).
 `errors.Is` on an `*Error` gives `ErrNotFound` for a 404, `ErrConflict` for a
 405, a 409 or GitLab's 406, and `ErrRateLimited` for `KindRateLimited`. The
 predicates `IsNotFound`, `IsConflict`, `IsRateLimited` and `IsNoToken` agree
