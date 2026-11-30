@@ -309,8 +309,9 @@ func TestGitLab_UpdateAndCloseIssue_TS_03_13(t *testing.T) {
 }
 
 // TestGitLab_UpdateIssue_RefusesWhatItCannotSend: an update that sets
-// nothing, only assignees (which GitLab does not take by name) or a state
-// GitLab does not have is refused before anything is sent.
+// nothing, only assignees (which GitLab's registration says it does not take
+// by name) or a state GitLab does not have is refused, by the client New
+// returns, before anything is sent.
 func TestGitLab_UpdateIssue_RefusesWhatItCannotSend(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -325,7 +326,10 @@ func TestGitLab_UpdateIssue_RefusesWhatItCannotSend(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, rec := recordingServer(t, func(request) (int, string) { return 200, `{"iid": 12}` })
-			c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			c, err := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL, Token: "tok"})
+			if err != nil {
+				t.Fatal(err)
+			}
 			iss, err := c.UpdateIssue(context.Background(), IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 12}, tc.req)
 			if !errors.Is(err, tc.is) || !reflect.DeepEqual(iss, Issue{}) {
 				t.Fatalf("UpdateIssue = %+v, %v; want the zero Issue and %v", iss, err, tc.is)

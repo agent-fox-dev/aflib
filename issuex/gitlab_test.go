@@ -55,7 +55,7 @@ func TestGitLab_Constructor_TS_03_2(t *testing.T) {
 	if err1 != nil {
 		t.Fatalf("unexpected error: %v", err1)
 	}
-	gc1, ok := c1.(*gitlabClient)
+	gc1, ok := adapterOf(c1).(*gitlabClient)
 	if !ok {
 		t.Fatalf("expected *gitlabClient, got %T", c1)
 	}
@@ -73,7 +73,7 @@ func TestGitLab_Constructor_TS_03_2(t *testing.T) {
 	if err2 != nil {
 		t.Fatalf("unexpected error: %v", err2)
 	}
-	gc2, ok := c2.(*gitlabClient)
+	gc2, ok := adapterOf(c2).(*gitlabClient)
 	if !ok {
 		t.Fatalf("expected *gitlabClient, got %T", c2)
 	}
@@ -109,7 +109,7 @@ func TestGitLab_Factory_Wiring_TS_03_3(t *testing.T) {
 	if !client.Authenticated() {
 		t.Errorf("expected Authenticated() == true")
 	}
-	gc, ok := client.(*gitlabClient)
+	gc, ok := adapterOf(client).(*gitlabClient)
 	if !ok {
 		t.Fatalf("expected *gitlabClient, got %T", client)
 	}

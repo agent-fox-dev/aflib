@@ -3,7 +3,7 @@
   "spec_id": "04",
   "spec_name": "issuex_forge_registry",
   "schema_version": 3,
-  "updated_at": "2026-11-30T20:45:58Z",
+  "updated_at": "2026-11-30T20:52:09Z",
   "tasks": [
     {
       "id": 1,
@@ -323,7 +323,125 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./issuex:TestClient_HoldsEveryWriteToTheRegisteredBodyLimit/AddComment",
+              "failed": {
+                "at": "2026-11-30T20:48:56Z",
+                "tree": "8230b5482b0fb6ee5a65c64da6fada693687cbfa"
+              },
+              "passed": {
+                "at": "2026-11-30T20:52:08Z",
+                "tree": "00503cae957ebed9585e8aa744db9fdcd1f7a11f"
+              }
+            },
+            {
+              "test": "./issuex:TestClient_HoldsEveryWriteToTheRegisteredBodyLimit/CreateIssue",
+              "failed": {
+                "at": "2026-11-30T20:48:56Z",
+                "tree": "8230b5482b0fb6ee5a65c64da6fada693687cbfa"
+              },
+              "passed": {
+                "at": "2026-11-30T20:52:08Z",
+                "tree": "00503cae957ebed9585e8aa744db9fdcd1f7a11f"
+              }
+            },
+            {
+              "test": "./issuex:TestClient_HoldsEveryWriteToTheRegisteredBodyLimit/UpdateIssue",
+              "failed": {
+                "at": "2026-11-30T20:48:56Z",
+                "tree": "8230b5482b0fb6ee5a65c64da6fada693687cbfa"
+              },
+              "passed": {
+                "at": "2026-11-30T20:52:08Z",
+                "tree": "00503cae957ebed9585e8aa744db9fdcd1f7a11f"
+              }
+            },
+            {
+              "test": "./issuex:TestClient_HoldsEveryWriteToTheRegisteredBodyLimit/CloseIssue",
+              "failed": {
+                "at": "2026-11-30T20:48:56Z",
+                "tree": "8230b5482b0fb6ee5a65c64da6fada693687cbfa"
+              },
+              "passed": {
+                "at": "2026-11-30T20:52:08Z",
+                "tree": "00503cae957ebed9585e8aa744db9fdcd1f7a11f"
+              }
+            },
+            {
+              "test": "./issuex:TestClient_HoldsEveryWriteToTheRegisteredBodyLimit/CreatePullRequest",
+              "failed": {
+                "at": "2026-11-30T20:48:56Z",
+                "tree": "8230b5482b0fb6ee5a65c64da6fada693687cbfa"
+              },
+              "passed": {
+                "at": "2026-11-30T20:52:08Z",
+                "tree": "00503cae957ebed9585e8aa744db9fdcd1f7a11f"
+              }
+            },
+            {
+              "test": "./issuex:TestClient_HoldsEveryWriteToTheRegisteredBodyLimit/PostReviewComment",
+              "failed": {
+                "at": "2026-11-30T20:48:56Z",
+                "tree": "8230b5482b0fb6ee5a65c64da6fada693687cbfa"
+              },
+              "passed": {
+                "at": "2026-11-30T20:52:08Z",
+                "tree": "00503cae957ebed9585e8aa744db9fdcd1f7a11f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./issuex:TestClient_LeavesOutAssigneesAForgeDoesNotTakeByName",
+              "failed": {
+                "at": "2026-11-30T20:48:56Z",
+                "tree": "8230b5482b0fb6ee5a65c64da6fada693687cbfa"
+              },
+              "passed": {
+                "at": "2026-11-30T20:52:08Z",
+                "tree": "00503cae957ebed9585e8aa744db9fdcd1f7a11f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "no_red": "the test forge's adapter already sends every operation its registration lists to its server and returns the answer (internal/testforge, task 1); the shared layer must keep passing them on, so the test passes before and after the change",
+          "tests": [
+            {
+              "test": "./issuex:TestClient_PassesEveryListedOperationToTheAdapter",
+              "passed": {
+                "at": "2026-11-30T20:52:08Z",
+                "tree": "00503cae957ebed9585e8aa744db9fdcd1f7a11f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "tests": [
+            {
+              "test": "./issuex:TestClient_RefusesAnOperationTheRegistrationDoesNotList",
+              "failed": {
+                "at": "2026-11-30T20:48:56Z",
+                "tree": "8230b5482b0fb6ee5a65c64da6fada693687cbfa"
+              },
+              "passed": {
+                "at": "2026-11-30T20:52:08Z",
+                "tree": "00503cae957ebed9585e8aa744db9fdcd1f7a11f"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 4,

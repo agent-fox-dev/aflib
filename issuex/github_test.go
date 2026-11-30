@@ -44,7 +44,7 @@ func TestGitHub_Constructor_TS_02_2(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	gh1, ok := c1.(*githubClient)
+	gh1, ok := adapterOf(c1).(*githubClient)
 	if !ok {
 		t.Fatalf("expected *githubClient, got %T", c1)
 	}
@@ -62,7 +62,7 @@ func TestGitHub_Constructor_TS_02_2(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	gh2 := c2.(*githubClient)
+	gh2 := adapterOf(c2).(*githubClient)
 	if gh2.baseURL != "https://api.github.com" {
 		t.Errorf("expected baseURL https://api.github.com, got %s", gh2.baseURL)
 	}
@@ -95,7 +95,7 @@ func TestGitHub_Factory_TS_02_3(t *testing.T) {
 	if !client.Authenticated() {
 		t.Errorf("expected Authenticated() == true, got false")
 	}
-	ghClient, ok := client.(*githubClient)
+	ghClient, ok := adapterOf(client).(*githubClient)
 	if !ok {
 		t.Fatalf("expected *githubClient, got %T", client)
 	}

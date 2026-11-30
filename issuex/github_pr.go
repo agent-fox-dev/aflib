@@ -102,9 +102,6 @@ func (c *githubClient) CreatePullRequest(ctx context.Context, repo Repo, req Cre
 	if !c.Authenticated() {
 		return PullRequest{}, ErrNoToken
 	}
-	if err := checkBodyLength("body", req.Body, c.MaxBodyLength()); err != nil {
-		return PullRequest{}, err
-	}
 	repo = repo.or(c.repo)
 	payload := map[string]any{
 		"title": req.Title,
@@ -268,9 +265,6 @@ func (c *githubClient) ListReviews(ctx context.Context, ref IssueRef, page Page)
 func (c *githubClient) PostReviewComment(ctx context.Context, ref IssueRef, body string) error {
 	if !c.Authenticated() {
 		return ErrNoToken
-	}
-	if err := checkBodyLength("comment", body, c.MaxBodyLength()); err != nil {
-		return err
 	}
 	ref.Repo = ref.Repo.or(c.repo)
 	path := repoPath(ref.Repo) + fmt.Sprintf("/pulls/%d/reviews", ref.Number)

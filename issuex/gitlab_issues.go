@@ -64,9 +64,6 @@ func (c *gitlabClient) CreateIssue(ctx context.Context, repo Repo, req CreateIss
 	if !c.Authenticated() {
 		return Issue{}, ErrNoToken
 	}
-	if err := checkBodyLength("body", req.Body, c.MaxBodyLength()); err != nil {
-		return Issue{}, err
-	}
 	repo = repo.or(c.repo)
 
 	payload := map[string]any{
@@ -124,15 +121,8 @@ func (c *gitlabClient) UpdateIssue(ctx context.Context, ref IssueRef, req Update
 		return Issue{}, err
 	}
 	// GitLab takes assignees by user id, not by name, so they are never
-	// sent; an update that would send nothing else is refused.
-	if req.Title == nil && req.Body == nil && req.State == nil && req.Labels == nil {
-		return Issue{}, fmt.Errorf("%w: gitlab does not take assignees by name, and the update sets nothing but assignees", ErrUnsupportedForge)
-	}
-	if req.Body != nil {
-		if err := checkBodyLength("body", *req.Body, c.MaxBodyLength()); err != nil {
-			return Issue{}, err
-		}
-	}
+	// sent: its registration says so, and New's client refuses an update
+	// that sets nothing else before it gets here (ADR 04).
 	ref.Repo = ref.Repo.or(c.repo)
 
 	// A set field is sent even when empty: an empty description clears the
@@ -167,9 +157,6 @@ func (c *gitlabClient) UpdateIssue(ctx context.Context, ref IssueRef, req Update
 func (c *gitlabClient) CloseIssue(ctx context.Context, ref IssueRef, comment string) error {
 	if !c.Authenticated() {
 		return ErrNoToken
-	}
-	if err := checkBodyLength("comment", comment, c.MaxBodyLength()); err != nil {
-		return err
 	}
 	ref.Repo = ref.Repo.or(c.repo)
 
@@ -237,9 +224,6 @@ func gitlabHasNextPage(resp *http.Response) bool {
 func (c *gitlabClient) AddComment(ctx context.Context, ref IssueRef, body string) (string, error) {
 	if !c.Authenticated() {
 		return "", ErrNoToken
-	}
-	if err := checkBodyLength("comment", body, c.MaxBodyLength()); err != nil {
-		return "", err
 	}
 	ref.Repo = ref.Repo.or(c.repo)
 

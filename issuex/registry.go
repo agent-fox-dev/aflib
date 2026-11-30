@@ -29,12 +29,18 @@ type Forge struct {
 	// gives no API URL.
 	DefaultAPIURL func(host string) string
 	// MaxBodyLength is the longest text, in code points, the forge takes as
-	// the body of an issue or pull request, or as a comment.
+	// the body of an issue or pull request, or as a comment. The client New
+	// returns refuses a longer one with a *BodyLimitError before the adapter
+	// sees it, and MaxBodyLength(c) reports it; zero or less is GitHub's
+	// limit, the smallest known.
 	MaxBodyLength int
 	// AssigneesByName reports whether the forge takes the assignees of an
-	// issue by their names.
+	// issue by their names. When it does not, the client New returns leaves
+	// them out of a new issue and an update, and refuses an update that sets
+	// nothing else with ErrUnsupportedForge.
 	AssigneesByName bool
-	// Operations are the operations of Client the forge supports.
+	// Operations are the operations of Client the forge supports. The client
+	// New returns refuses any other with ErrUnsupportedForge, sending nothing.
 	Operations []Operation
 	// IssueURL is the https web URL of an issue or pull request of the
 	// forge, as IssueRef.URL returns it; its Repo.Host is set, without a

@@ -267,3 +267,220 @@ func TestIssueURLs_RoundTripOnEveryRegisteredForge(t *testing.T) {
 		}
 	})
 }
+
+// newTestForgeClient is a client of the test forge with a token, sending to
+// srv.
+func newTestForgeClient(t *testing.T, srv *testforge.Server) issuex.Client {
+	t.Helper()
+	c, err := issuex.New(issuex.Config{Forge: testforge.Name, APIURL: srv.URL, Token: "tok"})
+	if err != nil || c == nil {
+		t.Fatalf("New(testforge) = %v, %v; want a client", c, err)
+	}
+	return c
+}
+
+// testForgeCalls calls each operation of Client with a valid argument, by
+// the operation's name.
+var testForgeCalls = func() map[issuex.Operation]func(issuex.Client) error {
+	ctx := context.Background()
+	repo := issuex.Repo{Owner: "o", Name: "r"}
+	issue := issuex.IssueRef{Repo: repo, Number: 1}
+	pull := issuex.IssueRef{Repo: repo, Number: 2, IsPullRequest: true}
+	page := issuex.Page{Size: 10}
+	return map[issuex.Operation]func(issuex.Client) error{
+		issuex.OperationGetRepository: func(c issuex.Client) error { _, err := c.GetRepository(ctx, repo); return err },
+		issuex.OperationCreateIssue: func(c issuex.Client) error {
+			_, err := c.CreateIssue(ctx, repo, issuex.CreateIssueRequest{Title: "t"})
+			return err
+		},
+		issuex.OperationReadIssue: func(c issuex.Client) error { _, err := c.ReadIssue(ctx, issue); return err },
+		issuex.OperationUpdateIssue: func(c issuex.Client) error {
+			_, err := c.UpdateIssue(ctx, issue, issuex.UpdateIssueRequest{Title: new("t")})
+			return err
+		},
+		issuex.OperationCloseIssue: func(c issuex.Client) error { return c.CloseIssue(ctx, issue, "done") },
+		issuex.OperationListIssues: func(c issuex.Client) error {
+			_, err := c.ListIssues(ctx, repo, issuex.IssueFilter{}, page)
+			return err
+		},
+		issuex.OperationAddComment:   func(c issuex.Client) error { _, err := c.AddComment(ctx, issue, "hi"); return err },
+		issuex.OperationListComments: func(c issuex.Client) error { _, err := c.ListComments(ctx, issue, page); return err },
+		issuex.OperationAddLabels:    func(c issuex.Client) error { return c.AddLabels(ctx, issue, []string{"bug"}) },
+		issuex.OperationRemoveLabel:  func(c issuex.Client) error { return c.RemoveLabel(ctx, issue, "bug") },
+		issuex.OperationEnsureLabel: func(c issuex.Client) error {
+			_, _, err := c.EnsureLabel(ctx, repo, issuex.Label{Name: "bug"})
+			return err
+		},
+		issuex.OperationCreatePullRequest: func(c issuex.Client) error {
+			_, err := c.CreatePullRequest(ctx, repo, issuex.CreatePullRequestRequest{Title: "t", Head: "h", Base: "b"})
+			return err
+		},
+		issuex.OperationReadPullRequest:  func(c issuex.Client) error { _, err := c.ReadPullRequest(ctx, pull); return err },
+		issuex.OperationListChangedFiles: func(c issuex.Client) error { _, err := c.ListChangedFiles(ctx, pull, page); return err },
+		issuex.OperationGetPRState:       func(c issuex.Client) error { _, err := c.GetPRState(ctx, pull); return err },
+		issuex.OperationListCheckRuns:    func(c issuex.Client) error { _, err := c.ListCheckRuns(ctx, pull, page); return err },
+		issuex.OperationListReviews:      func(c issuex.Client) error { _, err := c.ListReviews(ctx, pull, page); return err },
+		issuex.OperationPostReviewComment: func(c issuex.Client) error {
+			return c.PostReviewComment(ctx, pull, "looks good")
+		},
+		issuex.OperationMergePullRequest: func(c issuex.Client) error {
+			_, err := c.MergePullRequest(ctx, pull, issuex.MergeOptions{})
+			return err
+		},
+		issuex.OperationClosePullRequest: func(c issuex.Client) error { return c.ClosePullRequest(ctx, pull) },
+	}
+}()
+
+// testForgeRegistration is the test forge's registration.
+func testForgeRegistration(t *testing.T) issuex.Forge {
+	t.Helper()
+	for _, f := range issuex.Forges() {
+		if f.Name == testforge.Name {
+			return f
+		}
+	}
+	t.Fatal("testforge is not registered")
+	return issuex.Forge{}
+}
+
+// The client reports the limit of its forge's registration, sends a body or
+// comment of exactly that many code points, and refuses a longer one before
+// the forge's adapter sees it, whatever the adapter itself would take.
+func TestClient_HoldsEveryWriteToTheRegisteredBodyLimit(t *testing.T) {
+	ctx := context.Background()
+	repo := issuex.Repo{Owner: "o", Name: "r"}
+	issue := issuex.IssueRef{Repo: repo, Number: 1}
+	pull := issuex.IssueRef{Repo: repo, Number: 2, IsPullRequest: true}
+	for _, w := range []struct {
+		name, field string
+		write       func(issuex.Client, string) error
+	}{
+		{"AddComment", "comment", func(c issuex.Client, s string) error { _, err := c.AddComment(ctx, issue, s); return err }},
+		{"CreateIssue", "body", func(c issuex.Client, s string) error {
+			_, err := c.CreateIssue(ctx, repo, issuex.CreateIssueRequest{Title: "t", Body: s})
+			return err
+		}},
+		{"UpdateIssue", "body", func(c issuex.Client, s string) error {
+			_, err := c.UpdateIssue(ctx, issue, issuex.UpdateIssueRequest{Body: &s})
+			return err
+		}},
+		{"CloseIssue", "comment", func(c issuex.Client, s string) error { return c.CloseIssue(ctx, issue, s) }},
+		{"CreatePullRequest", "body", func(c issuex.Client, s string) error {
+			_, err := c.CreatePullRequest(ctx, repo, issuex.CreatePullRequestRequest{Title: "t", Body: s, Head: "h", Base: "b"})
+			return err
+		}},
+		{"PostReviewComment", "comment", func(c issuex.Client, s string) error { return c.PostReviewComment(ctx, pull, s) }},
+	} {
+		t.Run(w.name, func(t *testing.T) {
+			srv := testforge.NewServer(t)
+			c := newTestForgeClient(t, srv)
+			if got := issuex.MaxBodyLength(c); got != testforge.MaxBodyLength {
+				t.Errorf("MaxBodyLength = %d, want the registered %d", got, testforge.MaxBodyLength)
+			}
+			// 'é' is two bytes: the limit counts code points, not bytes.
+			atLimit := strings.Repeat("é", testforge.MaxBodyLength)
+			if err := w.write(c, atLimit); err != nil || srv.Count() == 0 {
+				t.Fatalf("a %s of %d code points: err %v, %d requests; want it sent", w.field, testforge.MaxBodyLength, err, srv.Count())
+			}
+			before := srv.Count()
+			err := w.write(c, atLimit+"é")
+			var e *issuex.BodyLimitError
+			if !errors.As(err, &e) || e.Field != w.field || e.Length != testforge.MaxBodyLength+1 || e.Limit != testforge.MaxBodyLength {
+				t.Errorf("err %#v; want a BodyLimitError of %s, %d, %d", err, w.field, testforge.MaxBodyLength+1, testforge.MaxBodyLength)
+			}
+			if n := srv.Count(); n != before {
+				t.Errorf("the server received %d requests after the refusal, want still %d", n, before)
+			}
+		})
+	}
+}
+
+// A forge registered as not taking assignees by name gets an update or a new
+// issue without them, and an update that sets nothing but assignees is
+// refused, naming the forge, before its adapter sees it.
+func TestClient_LeavesOutAssigneesAForgeDoesNotTakeByName(t *testing.T) {
+	ctx := context.Background()
+	repo := issuex.Repo{Owner: "o", Name: "r"}
+	ref := issuex.IssueRef{Repo: repo, Number: 1}
+	srv := testforge.NewServer(t)
+	c := newTestForgeClient(t, srv)
+
+	if _, err := c.UpdateIssue(ctx, ref, issuex.UpdateIssueRequest{Title: new("t"), Assignees: new([]string{"ada"})}); err != nil {
+		t.Fatalf("UpdateIssue(title and assignees): %v", err)
+	}
+	got := srv.LastUpdate()
+	if _, has := got["assignees"]; got["title"] != "t" || has {
+		t.Errorf("the forge received the update %v, want the title t and no assignees", got)
+	}
+
+	before := srv.Count()
+	iss, err := c.UpdateIssue(ctx, ref, issuex.UpdateIssueRequest{Assignees: new([]string{"ada"})})
+	if !errors.Is(err, issuex.ErrUnsupportedForge) || !strings.Contains(err.Error(), string(testforge.Name)) {
+		t.Errorf("UpdateIssue(only assignees) error = %v, want ErrUnsupportedForge naming testforge", err)
+	}
+	if iss.Number != 0 || iss.Title != "" {
+		t.Errorf("UpdateIssue(only assignees) = %+v, want the zero Issue", iss)
+	}
+	if n := srv.Count(); n != before {
+		t.Errorf("the server received %d requests after the refusal, want still %d", n, before)
+	}
+
+	if _, err := c.CreateIssue(ctx, repo, issuex.CreateIssueRequest{Title: "t", Assignees: []string{"ada"}}); err != nil {
+		t.Fatalf("CreateIssue: %v", err)
+	}
+	reqs := srv.Requests()
+	created := reqs[len(reqs)-1].Body
+	if _, has := created["assignees"]; created["title"] != "t" || has {
+		t.Errorf("the forge received the new issue %v, want the title t and no assignees", created)
+	}
+}
+
+// Every operation the test forge's registration lists reaches its adapter,
+// which sends it to the forge.
+func TestClient_PassesEveryListedOperationToTheAdapter(t *testing.T) {
+	if len(testForgeCalls) != 20 {
+		t.Fatalf("the table calls %d operations, want every one of Client's 20", len(testForgeCalls))
+	}
+	srv := testforge.NewServer(t)
+	c := newTestForgeClient(t, srv)
+	for _, op := range testForgeRegistration(t).Operations {
+		t.Run(string(op), func(t *testing.T) {
+			call, ok := testForgeCalls[op]
+			if !ok {
+				t.Fatalf("no call for %s", op)
+			}
+			before := srv.Count()
+			if err := call(c); err != nil {
+				t.Errorf("%s: %v", op, err)
+			}
+			if n := srv.Count(); n <= before {
+				t.Errorf("%s sent no request to the forge", op)
+			}
+		})
+	}
+}
+
+// An operation the registration does not list is refused, naming the forge
+// and the operation, with the operation's zero result, and nothing is sent.
+func TestClient_RefusesAnOperationTheRegistrationDoesNotList(t *testing.T) {
+	srv := testforge.NewServer(t)
+	c := newTestForgeClient(t, srv)
+	if slices.Contains(testForgeRegistration(t).Operations, issuex.OperationMergePullRequest) {
+		t.Fatalf("testforge lists %s", issuex.OperationMergePullRequest)
+	}
+	before := srv.Count()
+	ref := issuex.IssueRef{Repo: issuex.Repo{Owner: "o", Name: "r"}, Number: 2, IsPullRequest: true}
+	res, err := c.MergePullRequest(context.Background(), ref, issuex.MergeOptions{})
+	if !errors.Is(err, issuex.ErrUnsupportedForge) {
+		t.Fatalf("MergePullRequest error = %v, want ErrUnsupportedForge", err)
+	}
+	if msg := err.Error(); !strings.Contains(msg, string(testforge.Name)) || !strings.Contains(msg, string(issuex.OperationMergePullRequest)) {
+		t.Errorf("the error %q does not name testforge and %s", msg, issuex.OperationMergePullRequest)
+	}
+	if res != (issuex.MergeResult{}) {
+		t.Errorf("MergePullRequest = %+v, want the zero MergeResult", res)
+	}
+	if n := srv.Count(); n != before {
+		t.Errorf("the server received %d requests, want still %d", n, before)
+	}
+}

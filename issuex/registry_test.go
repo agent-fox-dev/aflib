@@ -47,7 +47,7 @@ func TestNew_BuildsThroughTheRegisteredAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if client != testForgeClient {
+	if adapterOf(client) != testForgeClient {
 		t.Errorf("New returned %T, want the registration's client", client)
 	}
 	testForgeMu.Lock()
