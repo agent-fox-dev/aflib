@@ -268,7 +268,8 @@ Titles longer than 60 characters are cut with `…`.
 | `read`, `write` | `auth` | no token for a write form (`fix_hint.env` names the variables), or the forge answered 401 or 403 |
 | `read`, `write` | `input` | the forge does not have the thread or repository (404), or refused the request (400, 422) |
 | `write` | `conflict` | the forge refused the write for the state it is in: a merge that cannot be made (405, 409), or a merge answered without merging |
-| `read`, `write` | `api` | a rate limit `issuex` did not wait out, a 5xx, a network failure. **Retryable** |
+| `read`, `write` | `api` | a rate limit `issuex` did not wait out, a 5xx, a request that got no complete answer within `issuex`'s 30-second deadline, an unreachable forge, an answer that could not be read, a redirect to another scheme, host or port. **Retryable** |
+| `forge` | `api` | `GITHUB_API_URL` or `GITLAB_API_URL` is not an absolute `https` or `http` URL with a host and no userinfo, query or fragment; nothing was sent |
 | `read`, `write` | `aborted` | the call outlived `--timeout` (`fix_hint.flag` `--timeout`). **Retryable** |
 | `schema` | `internal` | the `--schema` document could not be encoded |
 

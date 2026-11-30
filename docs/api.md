@@ -61,10 +61,13 @@ the fields of each form: `Issue`, `Comments`, `CommentsTruncated`,
 
 `github.com/agent-fox-dev/aflib/issuex`: a forge-neutral `Client` for GitHub and
 GitLab. It declares repository, issue, label, comment and pull or merge request
-operations, with forge detection, a shared request loop (bounded response
-bodies, one rate-limit retry, a mapping from statuses to errors) and a no-op
-client. Standard library only. Copied from agent-fox
-(see [`architecture.md`](architecture.md)).
+operations. A client is built from an explicit `Config`, reads no environment
+variable and sends every request under one set of rules. A separate step,
+`ReadEnv`, reads the environment for a command line. A no-op client is also
+provided. Standard library only. Copied from agent-fox
+(see [`architecture.md`](architecture.md)); its construction, request rules and
+errors were reworked by
+[ADR 02](adr/02-build-the-forge-client-from-explicit-configuration.md).
 
 **The client.** `Client` (alias `ForgeClient`) is the interface. Its methods are
 `Authenticated` and `Close`; `GetRepository`; for issues `CreateIssue`,
@@ -74,19 +77,59 @@ merge requests `CreatePullRequest`, `ReadPullRequest`, `ReadChangedFiles`,
 `GetPRState`, `GetCIChecks`, `GetPRReviews`, `PostReviewComment`,
 `MergePullRequest` and `ClosePullRequest`.
 
-**Construction.** `New` takes a user agent; `NewWithOptions` takes `Options`;
-`NewGitHub`, `NewGitLab` and `NewNoOp` build one adapter directly. `Options`
-has the fields `BaseURL`, `Token`, `HTTPClient`, `UserAgent`, `NoOp`, `Repo`,
-`RemoteURL` and `Dir`. An explicit `BaseURL` or `Token` takes precedence over the
-environment ([`configuration.md`](configuration.md)). A host that names neither
-forge is `ErrAmbiguousForge`, and nothing is sent to it.
+**Construction.** `New(Config)` builds a client; `NewNoOp` builds the no-op
+client. `Config` has the fields:
 
-**Forge detection.** `DetectForge` resolves a `ForgeType` (`ForgeTypeGitHub`,
-`ForgeTypeGitLab` or `ForgeTypeUnknown`) from an explicit base URL, a remote
-URL, the repository's host, the environment or the origin remote of a directory.
-`RegisterAdapter` adds a factory for a `ForgeType`. `DetectRepo`, `ParseRemote`,
-`ParseRepo` and `ParseIssueURL` parse remotes, repository paths and web URLs of
-issues and pull or merge requests.
+- `Forge` (a `ForgeType`: `ForgeTypeGitHub` or `ForgeTypeGitLab`);
+- `APIURL`, `Token` and `UserAgent`;
+- `Transport` (an `http.RoundTripper`);
+- `Now` (the clock);
+- `Wait` (`func(ctx, d) error`, the rate-limit wait);
+- `Timeout` (the one deadline of a request);
+- `MaxResponseBytes` (the body limit);
+- `Repo` and `RemoteURL`.
+
+An empty field takes its default, listed in
+[`configuration.md`](configuration.md#a-client-without-the-environment). An
+empty `Token` means no credential. With no `Forge`, the API URL and then the
+remote URL's host decide. If they cannot, the result is `ErrAmbiguousForge`;
+an unknown forge is `ErrUnsupportedForge`; a bad API URL is `ErrInvalidConfig`.
+Each failure comes before anything is sent. `RegisterAdapter` adds a factory
+(`func(Config) (Client, error)`, given the resolved `Config`) for a
+`ForgeType`.
+
+**The environment step.** `ReadEnv()` reads `GITHUB_API_URL`, `GITHUB_TOKEN`,
+`GH_TOKEN`, `GITLAB_API_URL` and `GITLAB_TOKEN` once and returns an `Env`. Its
+methods are:
+
+- `Config(EnvRequest)` returns the `Config` of a request. `EnvRequest` has the
+  fields `Repo`, `Forge`, `RemoteURL`, `Dir` and `UserAgent`. The token goes
+  only to the host it is configured for, and the result is `ErrAmbiguousForge`
+  when nothing decides the forge.
+- `DetectRepo(dir)` reads the origin remote with `git`.
+- `ParseRemote` and `ParseIssueURL` also accept a self-hosted host that an API
+  URL variable names.
+
+`ParseRemote`, `ParseRepo` and `ParseIssueURL` parse remotes, repository paths
+and web URLs of issues and pull or merge requests without the environment,
+recognising a host by `github` or `gitlab` in its name. The precedence is in
+[`configuration.md`](configuration.md).
+
+**Request rules.** Every request:
+
+- goes through the configured transport;
+- carries the user agent and the forge's headers (`Accept` and
+  `X-GitHub-Api-Version` on GitHub, `Accept` on GitLab);
+- carries the credential only when a token is configured (`Authorization:
+  Bearer` on GitHub, `PRIVATE-TOKEN` on GitLab);
+- follows a redirect only to the same scheme, host and port, at most 10 times;
+- is bounded by one deadline (`Timeout`) for the whole answer;
+- has its body read up to `MaxResponseBytes`.
+
+A rate-limited request is retried once, through `Wait`, when the wait the forge
+states fits in what is left of the deadline. That wait is `Retry-After` plus one
+second, else the reset header's instant by `Now` plus one second. A cancelled
+context ends the wait, and the cancellation is the result.
 
 **Vocabulary.** `Repo`, `IssueRef`, `Issue`, `IssueThread`, `Comment`,
 `CommentList`, `IssueList`, `IssueFilter`, `PullRequest`, `ChangedFile`,
@@ -96,18 +139,26 @@ issues and pull or merge requests.
 `MergeMethodMerge`, `MergeMethodSquash`, `MergeMethodRebase`), `MergeOptions`
 and `MergeResult`.
 
-**Errors.** The sentinels `ErrNoToken`, `ErrNotFound`, `ErrConflict`,
-`ErrRateLimited`, `ErrUnsupportedForge` and `ErrAmbiguousForge`; `HTTPError` with
-`HTTPErrorFromResponse`; and the predicates `IsNotFound`, `IsConflict`,
-`IsRateLimited` and `IsNoToken`. A rate-limited request whose backoff is within
-120 seconds is retried once; a longer one, or a second limit, is an error that
-wraps `ErrRateLimited`.
+**Errors.** A failed request is an `*Error` of one `Kind`: `KindRedirect`,
+`KindTimeout`, `KindRateLimited`, `KindStatus`, `KindUnreadable` or
+`KindUnreachable`. It carries `Method`, `Path`, and `Status`, `Header` and
+`Body` (cut at the body limit) where the forge answered. `RetryAfter` holds the
+stated wait of a rate limit, and `Unwrap` gives the cause where there was one.
+`Error()` never includes the body or the configured token. The caller's own
+context ending is returned as the context's error, not as an `*Error`.
+
+The sentinels are `ErrNoToken`, `ErrNotFound`, `ErrConflict`, `ErrRateLimited`,
+`ErrUnsupportedForge`, `ErrAmbiguousForge` and `ErrInvalidConfig`.
+`errors.Is` on an `*Error` gives `ErrNotFound` for a 404, `ErrConflict` for a
+405, a 409 or GitLab's 406, and `ErrRateLimited` for `KindRateLimited`. The
+predicates `IsNotFound`, `IsConflict`, `IsRateLimited` and `IsNoToken` agree
+with them.
 
 **Limits.** `GitHubMaxBodyLength` and `GitLabMaxBodyLength` are the largest body
 each forge accepts; `MaxBodyLength` returns the limit of a `Client`
-(`BodyLimiter`). `MaxResponseBodyBytes` bounds every response body read by
-`ReadResponse`, `ReadResponseBody` and `LimitResponseBody`. `SetGitHubSleep` and
-`SetGitLabSleep` replace the sleep used for rate-limit backoff, for tests.
+(`BodyLimiter`). `MaxResponseBodyBytes` (alias `MaxResponseBytes`) bounds what
+`ReadResponse`, `ReadResponseBody` and `LimitResponseBody` read, for a caller
+that reads a body itself; they cut a longer body.
 
 ## jobqueue
 
