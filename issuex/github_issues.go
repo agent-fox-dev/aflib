@@ -2,6 +2,7 @@ package issuex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -60,6 +61,9 @@ func (c *githubClient) CreateIssue(ctx context.Context, repo Repo, req CreateIss
 	if !c.Authenticated() {
 		return Issue{}, ErrNoToken
 	}
+	if err := checkBodyLength("body", req.Body, c.MaxBodyLength()); err != nil {
+		return Issue{}, err
+	}
 	repo = repo.or(c.repo)
 	payload := map[string]any{
 		"title": req.Title,
@@ -72,7 +76,7 @@ func (c *githubClient) CreateIssue(ctx context.Context, repo Repo, req CreateIss
 		payload["assignees"] = req.Assignees
 	}
 	var raw ghIssue
-	path := fmt.Sprintf("/repos/%s/%s/issues", repo.Owner, repo.Name)
+	path := repoPath(repo) + "/issues"
 	if err := c.do(ctx, http.MethodPost, path, payload, &raw); err != nil {
 		return Issue{}, err
 	}
@@ -86,7 +90,7 @@ func (c *githubClient) CreateIssue(ctx context.Context, repo Repo, req CreateIss
 func (c *githubClient) ReadIssue(ctx context.Context, ref IssueRef) (IssueThread, error) {
 	ref.Repo = ref.Repo.or(c.repo)
 	var raw ghIssue
-	path := fmt.Sprintf("/repos/%s/%s/issues/%d", ref.Repo.Owner, ref.Repo.Name, ref.Number)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/issues/%d", ref.Number)
 	if err := c.do(ctx, http.MethodGet, path, nil, &raw); err != nil {
 		return IssueThread{}, err
 	}
@@ -113,6 +117,11 @@ func (c *githubClient) UpdateIssue(ctx context.Context, ref IssueRef, req Update
 	if err := req.check(); err != nil {
 		return Issue{}, err
 	}
+	if req.Body != nil {
+		if err := checkBodyLength("body", *req.Body, c.MaxBodyLength()); err != nil {
+			return Issue{}, err
+		}
+	}
 	ref.Repo = ref.Repo.or(c.repo)
 	// A set field is sent even when empty: GitHub clears the body, and
 	// removes every label or assignee, on an empty value.
@@ -133,7 +142,7 @@ func (c *githubClient) UpdateIssue(ctx context.Context, ref IssueRef, req Update
 		payload["assignees"] = emptyIfNil(*req.Assignees)
 	}
 	var raw ghIssue
-	path := fmt.Sprintf("/repos/%s/%s/issues/%d", ref.Repo.Owner, ref.Repo.Name, ref.Number)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/issues/%d", ref.Number)
 	if err := c.do(ctx, http.MethodPatch, path, payload, &raw); err != nil {
 		return Issue{}, err
 	}
@@ -154,6 +163,9 @@ func (c *githubClient) CloseIssue(ctx context.Context, ref IssueRef, comment str
 	if !c.Authenticated() {
 		return ErrNoToken
 	}
+	if err := checkBodyLength("comment", comment, c.MaxBodyLength()); err != nil {
+		return err
+	}
 	ref.Repo = ref.Repo.or(c.repo)
 	if comment != "" {
 		if _, err := c.AddComment(ctx, ref, comment); err != nil {
@@ -161,7 +173,7 @@ func (c *githubClient) CloseIssue(ctx context.Context, ref IssueRef, comment str
 		}
 	}
 	payload := map[string]any{"state": "closed"}
-	path := fmt.Sprintf("/repos/%s/%s/issues/%d", ref.Repo.Owner, ref.Repo.Name, ref.Number)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/issues/%d", ref.Number)
 	return c.do(ctx, http.MethodPatch, path, payload, nil)
 }
 
@@ -191,7 +203,7 @@ func (c *githubClient) ListIssues(ctx context.Context, repo Repo, filter IssueFi
 	}
 	q.Set("per_page", strconv.Itoa(pos.Size))
 	q.Set("page", strconv.Itoa(pos.Page))
-	path := fmt.Sprintf("/repos/%s/%s/issues?%s", repo.Owner, repo.Name, q.Encode())
+	path := repoPath(repo) + "/issues?" + q.Encode()
 	var batch []ghIssue
 	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
 	if err != nil {
@@ -211,9 +223,12 @@ func (c *githubClient) AddComment(ctx context.Context, ref IssueRef, body string
 	if !c.Authenticated() {
 		return "", ErrNoToken
 	}
+	if err := checkBodyLength("comment", body, c.MaxBodyLength()); err != nil {
+		return "", err
+	}
 	ref.Repo = ref.Repo.or(c.repo)
 	payload := map[string]any{"body": body}
-	path := fmt.Sprintf("/repos/%s/%s/issues/%d/comments", ref.Repo.Owner, ref.Repo.Name, ref.Number)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/issues/%d/comments", ref.Number)
 	var out struct {
 		HTMLURL string `json:"html_url"`
 	}
@@ -235,7 +250,7 @@ func (c *githubClient) ListComments(ctx context.Context, ref IssueRef, page Page
 	if err != nil {
 		return List[Comment]{}, err
 	}
-	path := fmt.Sprintf("/repos/%s/%s/issues/%d/comments?per_page=%d&page=%d", ref.Repo.Owner, ref.Repo.Name, ref.Number, pos.Size, pos.Page)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/issues/%d/comments?per_page=%d&page=%d", ref.Number, pos.Size, pos.Page)
 	var batch []Comment
 	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
 	if err != nil {
@@ -257,7 +272,7 @@ func (c *githubClient) AddLabels(ctx context.Context, ref IssueRef, labels []str
 	}
 	ref.Repo = ref.Repo.or(c.repo)
 	payload := map[string]any{"labels": labels}
-	path := fmt.Sprintf("/repos/%s/%s/issues/%d/labels", ref.Repo.Owner, ref.Repo.Name, ref.Number)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/issues/%d/labels", ref.Number)
 	return c.do(ctx, http.MethodPost, path, payload, nil)
 }
 
@@ -267,32 +282,50 @@ func (c *githubClient) RemoveLabel(ctx context.Context, ref IssueRef, label stri
 		return ErrNoToken
 	}
 	ref.Repo = ref.Repo.or(c.repo)
-	path := fmt.Sprintf("/repos/%s/%s/issues/%d/labels/%s", ref.Repo.Owner, ref.Repo.Name, ref.Number, url.PathEscape(label))
+	path := repoPath(ref.Repo) + fmt.Sprintf("/issues/%d/labels/", ref.Number) + pathSegment(label)
 	if err := c.do(ctx, http.MethodDelete, path, nil, nil); err != nil && !IsNotFound(err) {
 		return err
 	}
 	return nil
 }
 
-// CreateLabel creates a label in the repository, treating already_exists as success.
-func (c *githubClient) CreateLabel(ctx context.Context, repo Repo, label Label) error {
+// EnsureLabel creates the label in the repository and returns it as GitHub
+// stored it, with false. When the repository already holds a label of the
+// name, also one another caller created a moment before, it reads that label
+// and returns it unchanged, with true: a label is never changed here.
+func (c *githubClient) EnsureLabel(ctx context.Context, repo Repo, label Label) (Label, bool, error) {
 	if !c.Authenticated() {
-		return ErrNoToken
+		return Label{}, false, ErrNoToken
 	}
 	repo = repo.or(c.repo)
-	color := strings.TrimPrefix(label.Color, "#")
 	payload := map[string]any{
 		"name": label.Name,
 	}
-	if color != "" {
+	if color := strings.TrimPrefix(label.Color, "#"); color != "" {
 		payload["color"] = color
 	}
 	if label.Description != "" {
 		payload["description"] = label.Description
 	}
-	path := fmt.Sprintf("/repos/%s/%s/labels", repo.Owner, repo.Name)
-	if err := c.do(ctx, http.MethodPost, path, payload, nil); err != nil && !strings.Contains(err.Error(), "already_exists") {
-		return err
+	var created Label
+	err := c.do(ctx, http.MethodPost, repoPath(repo)+"/labels", payload, &created)
+	if err == nil {
+		return created, false, nil
 	}
-	return nil
+	if !githubLabelExists(err) {
+		return Label{}, false, err
+	}
+	var held Label
+	if err := c.do(ctx, http.MethodGet, repoPath(repo)+"/labels/"+pathSegment(label.Name), nil, &held); err != nil {
+		return Label{}, false, err
+	}
+	return held, true, nil
+}
+
+// githubLabelExists reports whether err is GitHub's answer to creating a
+// label the repository holds: 422 with the field error already_exists.
+// Another 422 is a label GitHub refused.
+func githubLabelExists(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status == http.StatusUnprocessableEntity && strings.Contains(e.message, "already_exists")
 }

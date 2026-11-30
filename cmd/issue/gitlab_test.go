@@ -157,6 +157,18 @@ func TestGitLabCreateLabelDefaultsTheColour(t *testing.T) {
 	if p := f.find(t, "POST", glProject+"/labels").Body; p["color"] != "#ededed" {
 		t.Errorf("payload %v", p)
 	}
+
+	// A label the project holds is read, not changed, and the envelope is
+	// the one of a label created.
+	held := newFakeForge(t)
+	gitlabEnv(t, held, "tok")
+	held.on("POST", glProject+"/labels", 409, map[string]any{"message": "Label already exists"})
+	held.on("GET", glProject+"/labels/perf", 200, map[string]any{"name": "perf", "color": "#123456"})
+	sameEnvelope(t, runIssue(t, "", "g/s/p", "--create-label", "perf"), o)
+	held.find(t, "GET", glProject+"/labels/perf")
+	if w := held.writes(); !slices.Equal(w, []string{"POST " + glProject + "/labels"}) {
+		t.Errorf("writes %v, want the create alone", w)
+	}
 }
 
 func TestGitLabList(t *testing.T) {

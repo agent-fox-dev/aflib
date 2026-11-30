@@ -25,7 +25,7 @@ type Client interface {
 	ListComments(ctx context.Context, ref IssueRef, page Page) (List[Comment], error)
 	AddLabels(ctx context.Context, ref IssueRef, labels []string) error
 	RemoveLabel(ctx context.Context, ref IssueRef, label string) error
-	CreateLabel(ctx context.Context, repo Repo, label Label) error
+	EnsureLabel(ctx context.Context, repo Repo, label Label) (Label, bool, error)
 
 	// Pull request operations
 	CreatePullRequest(ctx context.Context, repo Repo, req CreatePullRequestRequest) (PullRequest, error)

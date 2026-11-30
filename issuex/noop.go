@@ -80,9 +80,9 @@ func (c *NoOpClient) RemoveLabel(ctx context.Context, ref IssueRef, label string
 	return nil
 }
 
-// CreateLabel performs no remote operation and returns nil.
-func (c *NoOpClient) CreateLabel(ctx context.Context, repo Repo, label Label) error {
-	return nil
+// EnsureLabel performs no remote operation and returns label, false and nil.
+func (c *NoOpClient) EnsureLabel(ctx context.Context, repo Repo, label Label) (Label, bool, error) {
+	return label, false, nil
 }
 
 // CreatePullRequest returns an error indicating that PR operations require an active forge client.

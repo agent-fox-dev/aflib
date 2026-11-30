@@ -63,6 +63,9 @@ func (c *gitlabClient) CreateIssue(ctx context.Context, repo Repo, req CreateIss
 	if !c.Authenticated() {
 		return Issue{}, ErrNoToken
 	}
+	if err := checkBodyLength("body", req.Body, c.MaxBodyLength()); err != nil {
+		return Issue{}, err
+	}
 	repo = repo.or(c.repo)
 
 	payload := map[string]any{
@@ -124,6 +127,11 @@ func (c *gitlabClient) UpdateIssue(ctx context.Context, ref IssueRef, req Update
 	if req.Title == nil && req.Body == nil && req.State == nil && req.Labels == nil {
 		return Issue{}, fmt.Errorf("%w: gitlab does not take assignees by name, and the update sets nothing but assignees", ErrUnsupportedForge)
 	}
+	if req.Body != nil {
+		if err := checkBodyLength("body", *req.Body, c.MaxBodyLength()); err != nil {
+			return Issue{}, err
+		}
+	}
 	ref.Repo = ref.Repo.or(c.repo)
 
 	// A set field is sent even when empty: an empty description clears the
@@ -158,6 +166,9 @@ func (c *gitlabClient) UpdateIssue(ctx context.Context, ref IssueRef, req Update
 func (c *gitlabClient) CloseIssue(ctx context.Context, ref IssueRef, comment string) error {
 	if !c.Authenticated() {
 		return ErrNoToken
+	}
+	if err := checkBodyLength("comment", comment, c.MaxBodyLength()); err != nil {
+		return err
 	}
 	ref.Repo = ref.Repo.or(c.repo)
 
@@ -225,6 +236,9 @@ func gitlabHasNextPage(resp *http.Response) bool {
 func (c *gitlabClient) AddComment(ctx context.Context, ref IssueRef, body string) (string, error) {
 	if !c.Authenticated() {
 		return "", ErrNoToken
+	}
+	if err := checkBodyLength("comment", body, c.MaxBodyLength()); err != nil {
+		return "", err
 	}
 	ref.Repo = ref.Repo.or(c.repo)
 
@@ -324,10 +338,14 @@ func (c *gitlabClient) RemoveLabel(ctx context.Context, ref IssueRef, label stri
 	return err
 }
 
-// CreateLabel creates a label in the repository, treating HTTP 409 or HTTP 400 with "already exists" as success.
-func (c *gitlabClient) CreateLabel(ctx context.Context, repo Repo, label Label) error {
+// EnsureLabel creates the label in the project and returns it as GitLab
+// stored it, with false. When the project already holds a label of the name,
+// also one another caller created a moment before, it reads that label by its
+// title and returns it unchanged, with true: a label is never changed here.
+// GitLab requires a colour, which it takes with a leading #.
+func (c *gitlabClient) EnsureLabel(ctx context.Context, repo Repo, label Label) (Label, bool, error) {
 	if !c.Authenticated() {
-		return ErrNoToken
+		return Label{}, false, ErrNoToken
 	}
 	repo = repo.or(c.repo)
 
@@ -335,7 +353,6 @@ func (c *gitlabClient) CreateLabel(ctx context.Context, repo Repo, label Label) 
 	if !strings.HasPrefix(color, "#") {
 		color = "#" + color
 	}
-
 	payload := map[string]any{
 		"name":  label.Name,
 		"color": color,
@@ -344,10 +361,20 @@ func (c *gitlabClient) CreateLabel(ctx context.Context, repo Repo, label Label) 
 		payload["description"] = label.Description
 	}
 
-	path := fmt.Sprintf("/projects/%s/labels", projectPath(repo))
-	err := c.do(ctx, http.MethodPost, path, payload, nil)
-	if err != nil && !IsConflict(err) && !strings.Contains(strings.ToLower(err.Error()), "already exists") {
-		return err
+	var created Label
+	err := c.do(ctx, http.MethodPost, fmt.Sprintf("/projects/%s/labels", projectPath(repo)), payload, &created)
+	if err == nil {
+		return created, false, nil
 	}
-	return nil
+	// GitLab answers a create of a label the project holds 409, or 400
+	// saying it already exists.
+	if !IsConflict(err) && !strings.Contains(strings.ToLower(err.Error()), "already exists") {
+		return Label{}, false, err
+	}
+	var held Label
+	path := fmt.Sprintf("/projects/%s/labels/%s", projectPath(repo), pathSegment(label.Name))
+	if err := c.do(ctx, http.MethodGet, path, nil, &held); err != nil {
+		return Label{}, false, err
+	}
+	return held, true, nil
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -492,6 +493,7 @@ func TestCreateLabelAndPR(t *testing.T) {
 	if o.code != 0 || o.env.Result.Label.Color != "00ff00" || o.env.Summary != `issue: label "triaged" in o/r` {
 		t.Fatalf("exit %d: %s", o.code, o.stdout)
 	}
+	created := o
 	if p := f.find(t, "POST", "/repos/o/r/labels").Body; p["name"] != "triaged" || p["color"] != "00ff00" || p["description"] != "seen" {
 		t.Errorf("label payload %v", p)
 	}
@@ -505,6 +507,40 @@ func TestCreateLabelAndPR(t *testing.T) {
 	}
 	if len(o.env.Next) != 1 || o.env.Next[0].Input != "https://github.com/o/r/pull/44" || !slices.Equal(o.env.Next[0].Flags, []string{"--checks", "--reviews"}) {
 		t.Errorf("next %+v", o.env.Next)
+	}
+
+	// A label the repository holds is read, not changed, and the envelope is
+	// the one of a label created.
+	held := newFakeForge(t)
+	githubEnv(t, held, "tok")
+	held.on("POST", "/repos/o/r/labels", 422, map[string]any{"message": "Validation Failed",
+		"errors": []any{map[string]any{"resource": "Label", "code": "already_exists", "field": "name"}}})
+	held.on("GET", "/repos/o/r/labels/triaged", 200, map[string]any{"name": "triaged", "color": "aaaaaa", "description": "old"})
+	again := runIssue(t, "", "o/r", "--create-label", "triaged", "--color", "#00ff00", "--description", "seen")
+	sameEnvelope(t, again, created)
+	held.find(t, "GET", "/repos/o/r/labels/triaged")
+	if w := held.writes(); !slices.Equal(w, []string{"POST /repos/o/r/labels"}) {
+		t.Errorf("writes %v, want the create alone", w)
+	}
+}
+
+// sameEnvelope checks that got ended as want did: the exit code, the
+// summary, the label, the warnings and the side effects. The result's host
+// is each fake forge's own.
+func sameEnvelope(t *testing.T, got, want outcome) {
+	t.Helper()
+	type view struct {
+		Code        int
+		Summary     string
+		Label       *issuex.Label
+		Warnings    []envelope.Warning
+		SideEffects []envelope.SideEffect
+	}
+	of := func(o outcome) view {
+		return view{o.code, o.env.Summary, o.env.Result.Label, o.env.Warnings, o.env.SideEffects}
+	}
+	if g, w := of(got), of(want); g.Code != 0 || !reflect.DeepEqual(g, w) {
+		t.Errorf("envelope %+v (label %+v), want %+v (label %+v)", g, g.Label, w, w.Label)
 	}
 }
 

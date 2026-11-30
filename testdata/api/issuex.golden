@@ -1,6 +1,6 @@
 const (
 	GitHubMaxBodyLength = 65536
-	GitLabMaxBodyLength = 1048576
+	GitLabMaxBodyLength = 1000000
 )
 
 const MaxResponseBodyBytes = 8 << 20
@@ -35,6 +35,16 @@ func ReadResponse(resp *http.Response) ([]byte, error)
 func ReadResponseBody(r io.Reader) ([]byte, error)
 
 func RegisterAdapter(forge ForgeType, factory func(Config) (Client, error))
+
+type BodyLimitError struct {
+	Field  string
+	Length int
+	Limit  int
+}
+
+func (e *BodyLimitError) Error() string
+
+func (e *BodyLimitError) Unwrap() error
 
 type BodyLimiter interface {
 	MaxBodyLength() int
@@ -72,7 +82,7 @@ type Client interface {
 	ListComments(ctx context.Context, ref IssueRef, page Page) (List[Comment], error)
 	AddLabels(ctx context.Context, ref IssueRef, labels []string) error
 	RemoveLabel(ctx context.Context, ref IssueRef, label string) error
-	CreateLabel(ctx context.Context, repo Repo, label Label) error
+	EnsureLabel(ctx context.Context, repo Repo, label Label) (Label, bool, error)
 	CreatePullRequest(ctx context.Context, repo Repo, req CreatePullRequestRequest) (PullRequest, error)
 	ReadPullRequest(ctx context.Context, ref IssueRef) (PullRequest, error)
 	ListChangedFiles(ctx context.Context, ref IssueRef, page Page) (List[ChangedFile], error)
@@ -279,9 +289,9 @@ func (c *NoOpClient) ClosePullRequest(ctx context.Context, ref IssueRef) error
 
 func (c *NoOpClient) CreateIssue(ctx context.Context, repo Repo, req CreateIssueRequest) (Issue, error)
 
-func (c *NoOpClient) CreateLabel(ctx context.Context, repo Repo, label Label) error
-
 func (c *NoOpClient) CreatePullRequest(ctx context.Context, repo Repo, req CreatePullRequestRequest) (PullRequest, error)
+
+func (c *NoOpClient) EnsureLabel(ctx context.Context, repo Repo, label Label) (Label, bool, error)
 
 func (c *NoOpClient) GetPRState(ctx context.Context, ref IssueRef) (PRState, error)
 

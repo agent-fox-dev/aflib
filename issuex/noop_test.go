@@ -109,8 +109,10 @@ func TestNoOpClientIssueOperations_TS_01_28(t *testing.T) {
 		t.Errorf("RemoveLabel: expected nil error, got %v", err)
 	}
 
-	if err := client.CreateLabel(ctx, ref.Repo, issuex.Label{}); err != nil {
-		t.Errorf("CreateLabel: expected nil error, got %v", err)
+	want := issuex.Label{Name: "bug", Color: "ff0000", Description: "d"}
+	label, existed, err := client.EnsureLabel(ctx, ref.Repo, want)
+	if err != nil || existed || label != want {
+		t.Errorf("EnsureLabel = %+v, %v, %v; want the given label, false and nil", label, existed, err)
 	}
 }
 

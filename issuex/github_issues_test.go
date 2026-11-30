@@ -123,9 +123,9 @@ func TestGitHub_Issue_Unauthenticated_ErrNoToken_TS_02_8(t *testing.T) {
 		t.Errorf("RemoveLabel: expected IsNoToken, got %v", err6)
 	}
 
-	err7 := c.CreateLabel(ctx, repo, Label{Name: "lbl"})
+	_, _, err7 := c.EnsureLabel(ctx, repo, Label{Name: "lbl"})
 	if !IsNoToken(err7) {
-		t.Errorf("CreateLabel: expected IsNoToken, got %v", err7)
+		t.Errorf("EnsureLabel: expected IsNoToken, got %v", err7)
 	}
 
 	_, err8 := c.CreatePullRequest(ctx, repo, CreatePullRequestRequest{Title: "t"})
@@ -465,43 +465,179 @@ func TestGitHub_Label_Add_TS_02_14(t *testing.T) {
 	}
 }
 
-// TestGitHub_Label_Idempotent_TS_02_15 verifies TS-02-15:
-// RemoveLabel and CreateLabel perform idempotent label mutations on GitHub.
-// Verifies: 02-REQ-4.5, 02-REQ-4.6
+// TestGitHub_Label_Idempotent_TS_02_15: RemoveLabel treats a missing label
+// as removed, every owner, name and label in a path stays one segment, and
+// EnsureLabel creates a label or returns the one the repository holds,
+// unchanged.
 func TestGitHub_Label_Idempotent_TS_02_15(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "DELETE" {
-			if r.URL.EscapedPath() != "/repos/o/r/issues/10/labels/special%20label" {
-				t.Errorf("expected /repos/o/r/issues/10/labels/special%%20label, got %s", r.URL.EscapedPath())
-			}
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		if r.Method == "POST" {
-			var body map[string]string
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			if body["color"] != "ff0000" {
-				t.Errorf("expected color 'ff0000', got %s", body["color"])
-			}
-			w.WriteHeader(http.StatusUnprocessableEntity)
-			w.Write([]byte(`{"message": "Validation Failed", "errors": [{"resource": "Label", "code": "already_exists", "field": "name"}]}`))
-			return
-		}
-	}))
-	defer srv.Close()
+	ctx := context.Background()
+	repo := Repo{Owner: "o", Name: "r"}
 
-	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
-	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 10}
+	t.Run("a missing label is removed", func(t *testing.T) {
+		srv, _ := recordingServer(t, func(request) (int, string) { return http.StatusNotFound, `{}` })
+		c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+		if err := c.RemoveLabel(ctx, IssueRef{Repo: repo, Number: 10}, "special label"); err != nil {
+			t.Errorf("RemoveLabel on 404: %v", err)
+		}
+	})
 
-	errRem := c.RemoveLabel(context.Background(), ref, "special label")
-	if errRem != nil {
-		t.Errorf("expected nil error on RemoveLabel 404, got %v", errRem)
+	for _, tc := range []struct{ label, escaped string }{
+		{".", "%2E"},
+		{"..", "%2E%2E"},
+		{"type/bug", "type%2Fbug"},
+		{"needs triage", "needs%20triage"},
+		{"a?b", "a%3Fb"},
+		{"a#b", "a%23b"},
+		{"100%", "100%25"},
+	} {
+		t.Run("label "+tc.escaped, func(t *testing.T) {
+			rt := &RecordingTransport{Respond: func(r *http.Request) *http.Response {
+				if r.Method == http.MethodPost {
+					return Answer(r, http.StatusUnprocessableEntity, `{"message": "Validation Failed", "errors": [{"resource": "Label", "code": "already_exists", "field": "name"}]}`)
+				}
+				return Answer(r, http.StatusOK, `{"name": "x"}`)
+			}}
+			c := newTestGitHubClient(Config{Token: "tok", Transport: rt})
+			if err := c.RemoveLabel(ctx, IssueRef{Repo: repo, Number: 1}, tc.label); err != nil {
+				t.Fatal(err)
+			}
+			checkPathValue(t, rt.Last(), "/repos/o/r/issues/1/labels/"+tc.escaped, 7, tc.label)
+			if _, _, err := c.EnsureLabel(ctx, repo, Label{Name: tc.label}); err != nil {
+				t.Fatal(err)
+			}
+			checkPathValue(t, rt.Last(), "/repos/o/r/labels/"+tc.escaped, 5, tc.label)
+		})
 	}
 
-	errCreate := c.CreateLabel(context.Background(), Repo{Owner: "o", Name: "r"}, Label{
-		Name: "special label", Color: "#ff0000", Description: "desc",
+	for _, tc := range []struct {
+		name string
+		repo Repo
+		want string
+	}{
+		{"owner %2E%2E", Repo{Owner: "..", Name: "r"}, "/repos/%2E%2E/r"},
+		{"name %2E%2E", Repo{Owner: "o", Name: ".."}, "/repos/o/%2E%2E"},
+		{"name a%2Fb", Repo{Owner: "o", Name: "a/b"}, "/repos/o/a%2Fb"},
+	} {
+		t.Run("repository "+tc.name, func(t *testing.T) {
+			rt := &RecordingTransport{}
+			c := newTestGitHubClient(Config{Token: "tok", Transport: rt})
+			if _, err := c.GetRepository(ctx, tc.repo); err != nil {
+				t.Fatal(err)
+			}
+			checkPathValue(t, rt.Last(), tc.want, 3, tc.repo.Name)
+		})
+	}
+
+	// held is a repository holding the label bug, coloured 00ff00, whose
+	// create of an existing label is GitHub's 422 already_exists.
+	held := func(r request) (int, string) {
+		switch {
+		case r.Method == http.MethodPost && r.Body["name"] == "bug":
+			return http.StatusUnprocessableEntity, `{"message": "Validation Failed", "errors": [{"resource": "Label", "code": "already_exists", "field": "name"}]}`
+		case r.Method == http.MethodPost:
+			return http.StatusCreated, fmt.Sprintf(`{"name": %q, "color": "aa0000", "description": null}`, r.Body["name"])
+		case r.Method == http.MethodGet && r.Path == "/repos/o/r/labels/bug":
+			return http.StatusOK, `{"name": "bug", "color": "00ff00", "description": "held"}`
+		}
+		return http.StatusNotFound, `{"message": "Not Found"}`
+	}
+	for _, tc := range []struct {
+		name    string
+		label   Label
+		want    Label
+		existed bool
+	}{
+		{"a new label is created", Label{Name: "p0", Color: "#ff0000"}, Label{Name: "p0", Color: "aa0000"}, false},
+		{"a held label is returned unchanged", Label{Name: "bug", Color: "ff0000", Description: "new"}, Label{Name: "bug", Color: "00ff00", Description: "held"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, rec := recordingServer(t, held)
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+			l, existed, err := c.EnsureLabel(ctx, repo, tc.label)
+			if err != nil || existed != tc.existed || l != tc.want {
+				t.Errorf("EnsureLabel = %+v, %v, %v; want %+v, %v", l, existed, err, tc.want, tc.existed)
+			}
+			creates := rec.find(http.MethodPost, "/repos/o/r/labels")
+			if len(creates) != 1 || creates[0].Body["color"] != "ff0000" {
+				t.Errorf("creates %+v, want one with color ff0000", creates)
+			}
+			for _, q := range rec.all() {
+				if q.Method == http.MethodPatch || q.Method == http.MethodPut {
+					t.Errorf("a label was changed: %s %s", q.Method, q.Path)
+				}
+			}
+		})
+	}
+
+	t.Run("a refused create is a failure", func(t *testing.T) {
+		srv, rec := recordingServer(t, func(request) (int, string) {
+			return http.StatusUnprocessableEntity, `{"message": "Validation Failed", "errors": [{"resource": "Label", "code": "invalid", "field": "color"}]}`
+		})
+		c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+		if _, _, err := c.EnsureLabel(ctx, repo, Label{Name: "bug", Color: "zz"}); err == nil || len(rec.all()) != 1 {
+			t.Errorf("err %v after %d requests; want the 422 and no read", err, len(rec.all()))
+		}
 	})
-	if errCreate != nil {
-		t.Errorf("expected nil error on CreateLabel 422 already_exists, got %v", errCreate)
+
+	t.Run("two callers create it once", func(t *testing.T) {
+		var mu sync.Mutex
+		created := false
+		srv, _ := recordingServer(t, func(r request) (int, string) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case r.Method == http.MethodPost && !created:
+				created = true
+				return http.StatusCreated, `{"name": "p1", "color": "ff0000", "description": null}`
+			case r.Method == http.MethodPost:
+				return http.StatusUnprocessableEntity, `{"message": "Validation Failed", "errors": [{"resource": "Label", "code": "already_exists", "field": "name"}]}`
+			case r.Method == http.MethodGet && created:
+				return http.StatusOK, `{"name": "p1", "color": "ff0000", "description": null}`
+			}
+			return http.StatusNotFound, `{"message": "Not Found"}`
+		})
+		c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+		checkConcurrentEnsure(t, c, repo, Label{Name: "p1", Color: "ff0000"})
+	})
+}
+
+// checkPathValue checks that req went to the escaped request URI want, of
+// segments segments, whose last segment reads back as value.
+func checkPathValue(t *testing.T, req *http.Request, want string, segments int, value string) {
+	t.Helper()
+	if req == nil {
+		t.Fatalf("no request sent, want %s", want)
+	}
+	uri := req.URL.RequestURI()
+	if uri != want {
+		t.Errorf("request URI %s, want %s", uri, want)
+	}
+	parts := strings.Split(strings.TrimPrefix(uri, "/"), "/")
+	if len(parts) != segments {
+		t.Errorf("request URI %s has %d segments, want %d", uri, len(parts), segments)
+	}
+	if got, err := url.PathUnescape(parts[len(parts)-1]); err != nil || got != value {
+		t.Errorf("last segment reads %q (%v), want %q", got, err, value)
+	}
+}
+
+// checkConcurrentEnsure has two callers ensure label at once, against a
+// forge that creates it once: both get the same label, and exactly one of
+// them created it.
+func checkConcurrentEnsure(t *testing.T, c Client, repo Repo, label Label) {
+	t.Helper()
+	var wg sync.WaitGroup
+	labels := make([]Label, 2)
+	existed := make([]bool, 2)
+	errs := make([]error, 2)
+	for i := range 2 {
+		wg.Go(func() { labels[i], existed[i], errs[i] = c.EnsureLabel(context.Background(), repo, label) })
+	}
+	wg.Wait()
+	if errs[0] != nil || errs[1] != nil {
+		t.Fatalf("errors %v", errs)
+	}
+	if labels[0] != labels[1] || labels[0].Name != label.Name || existed[0] == existed[1] {
+		t.Errorf("labels %+v, existed %v; want the same label, created once", labels, existed)
 	}
 }

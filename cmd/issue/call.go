@@ -344,7 +344,12 @@ func (c *call) createLabel() *envelope.ErrorInfo {
 	}
 	s := step{PlannedWrite: envelope.PlannedWrite{Action: "create_label", Kind: "repository", Target: c.repo.String(),
 		Detail: detail("label "+quote(label.Name), prefixed("color ", label.Color), prefixed("description ", quoteIf(label.Description)))}}
-	s.do = func() (string, error) { return "", c.client.CreateLabel(c.ctx, c.repo, label) }
+	// The envelope reports the label asked for, whether it was created or
+	// was already there.
+	s.do = func() (string, error) {
+		_, _, err := c.client.EnsureLabel(c.ctx, c.repo, label)
+		return "", err
+	}
 	if f := c.runSteps([]step{s}); f != nil {
 		return f
 	}

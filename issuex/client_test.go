@@ -29,7 +29,7 @@ func TestClientInterfaceDeclaration_TS_01_1(t *testing.T) {
 		ListComments(ctx context.Context, ref issuex.IssueRef, page issuex.Page) (issuex.List[issuex.Comment], error)
 		AddLabels(ctx context.Context, ref issuex.IssueRef, labels []string) error
 		RemoveLabel(ctx context.Context, ref issuex.IssueRef, label string) error
-		CreateLabel(ctx context.Context, repo issuex.Repo, label issuex.Label) error
+		EnsureLabel(ctx context.Context, repo issuex.Repo, label issuex.Label) (issuex.Label, bool, error)
 		CreatePullRequest(ctx context.Context, repo issuex.Repo, req issuex.CreatePullRequestRequest) (issuex.PullRequest, error)
 		ReadPullRequest(ctx context.Context, ref issuex.IssueRef) (issuex.PullRequest, error)
 		ListChangedFiles(ctx context.Context, ref issuex.IssueRef, page issuex.Page) (issuex.List[issuex.ChangedFile], error)

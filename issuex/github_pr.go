@@ -102,6 +102,9 @@ func (c *githubClient) CreatePullRequest(ctx context.Context, repo Repo, req Cre
 	if !c.Authenticated() {
 		return PullRequest{}, ErrNoToken
 	}
+	if err := checkBodyLength("body", req.Body, c.MaxBodyLength()); err != nil {
+		return PullRequest{}, err
+	}
 	repo = repo.or(c.repo)
 	payload := map[string]any{
 		"title": req.Title,
@@ -111,7 +114,7 @@ func (c *githubClient) CreatePullRequest(ctx context.Context, repo Repo, req Cre
 		"draft": req.Draft,
 	}
 	var raw ghPullRequest
-	path := fmt.Sprintf("/repos/%s/%s/pulls", repo.Owner, repo.Name)
+	path := repoPath(repo) + "/pulls"
 	if err := c.do(ctx, http.MethodPost, path, payload, &raw); err != nil {
 		return PullRequest{}, err
 	}
@@ -124,7 +127,7 @@ func (c *githubClient) CreatePullRequest(ctx context.Context, repo Repo, req Cre
 func (c *githubClient) ReadPullRequest(ctx context.Context, ref IssueRef) (PullRequest, error) {
 	ref.Repo = ref.Repo.or(c.repo)
 	var raw ghPullRequest
-	path := fmt.Sprintf("/repos/%s/%s/pulls/%d", ref.Repo.Owner, ref.Repo.Name, ref.Number)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/pulls/%d", ref.Number)
 	if err := c.do(ctx, http.MethodGet, path, nil, &raw); err != nil {
 		return PullRequest{}, err
 	}
@@ -146,7 +149,7 @@ func (c *githubClient) ListChangedFiles(ctx context.Context, ref IssueRef, page 
 	if err != nil {
 		return List[ChangedFile]{}, err
 	}
-	path := fmt.Sprintf("/repos/%s/%s/pulls/%d/files?per_page=%d&page=%d", ref.Repo.Owner, ref.Repo.Name, ref.Number, pos.Size, pos.Page)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/pulls/%d/files?per_page=%d&page=%d", ref.Number, pos.Size, pos.Page)
 	var batch []ghChangedFile
 	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
 	if err != nil {
@@ -191,7 +194,7 @@ func (c *githubClient) ClosePullRequest(ctx context.Context, ref IssueRef) error
 		return ErrNoToken
 	}
 	ref.Repo = ref.Repo.or(c.repo)
-	path := fmt.Sprintf("/repos/%s/%s/pulls/%d", ref.Repo.Owner, ref.Repo.Name, ref.Number)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/pulls/%d", ref.Number)
 	return c.do(ctx, http.MethodPatch, path, map[string]any{"state": "closed"}, nil)
 }
 
@@ -212,7 +215,7 @@ func (c *githubClient) ListCheckRuns(ctx context.Context, ref IssueRef, page Pag
 		}
 		pos.Extra = pr.HeadSHA
 	}
-	path := fmt.Sprintf("/repos/%s/%s/commits/%s/check-runs?per_page=%d&page=%d", ref.Repo.Owner, ref.Repo.Name, pos.Extra, pos.Size, pos.Page)
+	path := repoPath(ref.Repo) + "/commits/" + pathSegment(pos.Extra) + fmt.Sprintf("/check-runs?per_page=%d&page=%d", pos.Size, pos.Page)
 	var batch ghCheckRunsResponse
 	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
 	if err != nil {
@@ -243,7 +246,7 @@ func (c *githubClient) ListReviews(ctx context.Context, ref IssueRef, page Page)
 	if err != nil {
 		return List[Review]{}, err
 	}
-	path := fmt.Sprintf("/repos/%s/%s/pulls/%d/reviews?per_page=%d&page=%d", ref.Repo.Owner, ref.Repo.Name, ref.Number, pos.Size, pos.Page)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/pulls/%d/reviews?per_page=%d&page=%d", ref.Number, pos.Size, pos.Page)
 	var batch []ghReview
 	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
 	if err != nil {
@@ -266,8 +269,11 @@ func (c *githubClient) PostReviewComment(ctx context.Context, ref IssueRef, body
 	if !c.Authenticated() {
 		return ErrNoToken
 	}
+	if err := checkBodyLength("comment", body, c.MaxBodyLength()); err != nil {
+		return err
+	}
 	ref.Repo = ref.Repo.or(c.repo)
-	path := fmt.Sprintf("/repos/%s/%s/pulls/%d/reviews", ref.Repo.Owner, ref.Repo.Name, ref.Number)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/pulls/%d/reviews", ref.Number)
 	payload := map[string]any{
 		"event": "COMMENT",
 		"body":  body,
@@ -311,7 +317,7 @@ func (c *githubClient) MergePullRequest(ctx context.Context, ref IssueRef, opts 
 		payload["sha"] = opts.SHA
 	}
 
-	path := fmt.Sprintf("/repos/%s/%s/pulls/%d/merge", ref.Repo.Owner, ref.Repo.Name, ref.Number)
+	path := repoPath(ref.Repo) + fmt.Sprintf("/pulls/%d/merge", ref.Number)
 	var raw ghMergeResponse
 	if err := c.do(ctx, http.MethodPut, path, payload, &raw); err != nil {
 		return MergeResult{}, err

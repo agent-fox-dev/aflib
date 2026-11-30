@@ -3,8 +3,8 @@ package issuex
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -168,12 +168,29 @@ func parseErrorMessage(body []byte, defaultMsg string) string {
 	return msg
 }
 
+// pathSegment is value escaped as one segment of a request path: a / in it
+// cannot split it, and a value that is . or .. cannot be read as a step in
+// the path, so the forge reads back the value it was given. Every other dot
+// is left as it is, because only a whole . or .. segment moves a path.
+func pathSegment(value string) string {
+	if value == "." || value == ".." {
+		return strings.Repeat("%2E", len(value))
+	}
+	return url.PathEscape(value)
+}
+
+// repoPath is the path of a GitHub repository, /repos/{owner}/{name}, its
+// owner and name each one segment.
+func repoPath(repo Repo) string {
+	return "/repos/" + pathSegment(repo.Owner) + "/" + pathSegment(repo.Name)
+}
+
 // Repository operations
 
 func (c *githubClient) GetRepository(ctx context.Context, repo Repo) (Repository, error) {
 	repo = repo.or(c.repo)
 	var out Repository
-	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/%s", repo.Owner, repo.Name), nil, &out)
+	err := c.do(ctx, http.MethodGet, repoPath(repo), nil, &out)
 	if err != nil {
 		return Repository{}, err
 	}

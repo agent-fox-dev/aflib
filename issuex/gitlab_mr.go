@@ -171,6 +171,9 @@ func (c *gitlabClient) CreatePullRequest(ctx context.Context, repo Repo, req Cre
 	if !c.Authenticated() {
 		return PullRequest{}, ErrNoToken
 	}
+	if err := checkBodyLength("body", req.Body, c.MaxBodyLength()); err != nil {
+		return PullRequest{}, err
+	}
 	repo = repo.or(c.repo)
 
 	title := req.Title
@@ -285,7 +288,7 @@ func (c *gitlabClient) ListCheckRuns(ctx context.Context, ref IssueRef, page Pag
 		}
 		pos.Extra = strconv.Itoa(pipelines[0].ID)
 	}
-	path := fmt.Sprintf("/projects/%s/pipelines/%s/jobs?per_page=%d&page=%d", projectPath(ref.Repo), pos.Extra, pos.Size, pos.Page)
+	path := fmt.Sprintf("/projects/%s/pipelines/%s/jobs?per_page=%d&page=%d", projectPath(ref.Repo), pathSegment(pos.Extra), pos.Size, pos.Page)
 	var jobs []gitlabJob
 	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &jobs)
 	if err != nil {
@@ -375,6 +378,9 @@ func (c *gitlabClient) approvals(ctx context.Context, ref IssueRef) ([]Review, e
 func (c *gitlabClient) PostReviewComment(ctx context.Context, ref IssueRef, body string) error {
 	if !c.Authenticated() {
 		return ErrNoToken
+	}
+	if err := checkBodyLength("comment", body, c.MaxBodyLength()); err != nil {
+		return err
 	}
 	ref.Repo = ref.Repo.or(c.repo)
 

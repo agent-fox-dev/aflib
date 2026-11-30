@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -113,9 +114,9 @@ func TestGitLab_UnauthenticatedMutations_TS_03_10(t *testing.T) {
 		t.Errorf("RemoveLabel: expected IsNoToken, got %v", err6)
 	}
 
-	err7 := c.CreateLabel(context.Background(), ref.Repo, Label{Name: "bug"})
+	_, _, err7 := c.EnsureLabel(context.Background(), ref.Repo, Label{Name: "bug"})
 	if !IsNoToken(err7) {
-		t.Errorf("CreateLabel: expected IsNoToken, got %v", err7)
+		t.Errorf("EnsureLabel: expected IsNoToken, got %v", err7)
 	}
 }
 
@@ -529,44 +530,120 @@ func TestGitLab_AddAndRemoveLabels_TS_03_16(t *testing.T) {
 	}
 }
 
-// TS-03-17: CreateLabel formats hex color with leading hash and succeeds idempotently on existing labels
+// TestGitLab_CreateLabel_TS_03_17: EnsureLabel sends the colour with a
+// leading hash, creates a label the project does not hold, and returns one it
+// holds unchanged, whether GitLab answers its create 409 or 400.
 func TestGitLab_CreateLabel_TS_03_17(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
-		json.NewDecoder(r.Body).Decode(&req)
-		color, _ := req["color"].(string)
-		if !strings.HasPrefix(color, "#") {
-			t.Errorf("expected color to start with #, got %s", color)
-		}
-		name, _ := req["name"].(string)
-		if name == "existing-409" {
-			w.WriteHeader(http.StatusConflict)
-			w.Write([]byte(`{"message": "Label already exists"}`))
-			return
-		}
-		if name == "existing-400" {
-			w.WriteHeader(http.StatusBadRequest)
-			w.Write([]byte(`{"message": "Label already exists"}`))
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
-		w.Write([]byte(`{"id": 100, "name": "new-label", "color": "#FF0000"}`))
-	}))
-	defer srv.Close()
-
-	c, err := New(Config{Forge: ForgeTypeGitLab, APIURL: srv.URL, Token: "tok"})
-	if err != nil {
-		t.Fatalf("New failed: %v", err)
-	}
+	ctx := context.Background()
 	repo := Repo{Owner: "org", Name: "repo"}
+	for _, tc := range []struct {
+		name    string
+		exists  int
+		label   Label
+		want    Label
+		existed bool
+	}{
+		{"a new label is created", http.StatusConflict, Label{Name: "p0", Color: "ff0000"}, Label{Name: "p0", Color: "#AA0000"}, false},
+		{"a held label is returned unchanged on 409", http.StatusConflict, Label{Name: "bug", Color: "ff0000", Description: "new"}, Label{Name: "bug", Color: "#00ff00", Description: "held"}, true},
+		{"a held label is returned unchanged on 400", http.StatusBadRequest, Label{Name: "bug", Color: "#ff0000"}, Label{Name: "bug", Color: "#00ff00", Description: "held"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reqs []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reqs = append(reqs, r.Method+" "+r.URL.EscapedPath())
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				switch {
+				case r.Method == http.MethodPost && body["color"] != "#ff0000":
+					t.Errorf("color %v, want #ff0000", body["color"])
+				case r.Method == http.MethodPost && body["name"] == "bug":
+					w.WriteHeader(tc.exists)
+					w.Write([]byte(`{"message": "Label already exists"}`))
+				case r.Method == http.MethodPost:
+					w.WriteHeader(http.StatusCreated)
+					w.Write([]byte(`{"id": 100, "name": "p0", "color": "#AA0000", "description": null}`))
+				case r.Method == http.MethodGet && r.URL.EscapedPath() == "/api/v4/projects/org%2Frepo/labels/bug":
+					w.Write([]byte(`{"id": 7, "name": "bug", "color": "#00ff00", "description": "held"}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			l, existed, err := c.EnsureLabel(ctx, repo, tc.label)
+			if err != nil || existed != tc.existed || l != tc.want {
+				t.Errorf("EnsureLabel = %+v, %v, %v; want %+v, %v", l, existed, err, tc.want, tc.existed)
+			}
+			for _, q := range reqs {
+				if strings.HasPrefix(q, "PUT ") || strings.HasPrefix(q, "PATCH ") {
+					t.Errorf("a label was changed: %s", q)
+				}
+			}
+		})
+	}
 
-	if err := c.CreateLabel(context.Background(), repo, Label{Name: "new-label", Color: "FF0000"}); err != nil {
-		t.Errorf("CreateLabel new-label failed: %v", err)
-	}
-	if err := c.CreateLabel(context.Background(), repo, Label{Name: "existing-409", Color: "#FF0000"}); err != nil {
-		t.Errorf("CreateLabel existing-409 failed: %v", err)
-	}
-	if err := c.CreateLabel(context.Background(), repo, Label{Name: "existing-400", Color: "#FF0000"}); err != nil {
-		t.Errorf("CreateLabel existing-400 failed: %v", err)
+	t.Run("two callers create it once", func(t *testing.T) {
+		var mu sync.Mutex
+		created := false
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case r.Method == http.MethodPost && !created:
+				created = true
+				w.WriteHeader(http.StatusCreated)
+			case r.Method == http.MethodPost:
+				w.WriteHeader(http.StatusConflict)
+				w.Write([]byte(`{"message": "Label already exists"}`))
+				return
+			case r.Method != http.MethodGet || !created:
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Write([]byte(`{"name": "p1", "color": "#ff0000", "description": null}`))
+		}))
+		defer srv.Close()
+		c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+		checkConcurrentEnsure(t, c, repo, Label{Name: "p1", Color: "ff0000"})
+	})
+}
+
+// A GitLab project path is one segment, its group separators %2F, and a
+// group, project or label that is a dot segment cannot step out of its place.
+func TestGitLab_PathValuesStayOneSegment(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name  string
+		call  func(Client) error
+		want  string
+		value string
+	}{
+		{"group %2E%2E", func(c Client) error { _, err := c.GetRepository(ctx, Repo{Owner: "g/..", Name: "p"}); return err },
+			"/api/v4/projects/g%2F%2E%2E%2Fp", "g/../p"},
+		{"project %2E", func(c Client) error { _, err := c.GetRepository(ctx, Repo{Owner: "g/s", Name: "."}); return err },
+			"/api/v4/projects/g%2Fs%2F%2E", "g/s/."},
+		{"label %2E%2E", func(c Client) error {
+			_, _, err := c.EnsureLabel(ctx, Repo{Owner: "g", Name: "p"}, Label{Name: ".."})
+			return err
+		},
+			"/api/v4/projects/g%2Fp/labels/%2E%2E", ".."},
+		{"label type%2Fbug", func(c Client) error {
+			_, _, err := c.EnsureLabel(ctx, Repo{Owner: "g", Name: "p"}, Label{Name: "type/bug"})
+			return err
+		}, "/api/v4/projects/g%2Fp/labels/type%2Fbug", "type/bug"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := &RecordingTransport{Respond: func(r *http.Request) *http.Response {
+				if r.Method == http.MethodPost {
+					return Answer(r, http.StatusConflict, `{"message": "Label already exists"}`)
+				}
+				return Answer(r, http.StatusOK, `{"name": "x"}`)
+			}}
+			c := newTestGitLabClient(Config{Token: "tok", Transport: rt})
+			if err := tc.call(c); err != nil {
+				t.Fatal(err)
+			}
+			checkPathValue(t, rt.Last(), tc.want, strings.Count(tc.want, "/"), tc.value)
+		})
 	}
 }
