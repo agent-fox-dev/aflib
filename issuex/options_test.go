@@ -180,6 +180,8 @@ func TestNew_ValidatesTheAPIURL(t *testing.T) {
 		{"no host", "https://"},
 		{"userinfo", "https://user:hunter2@github.example.com/api/v3"},
 		{"a query", "https://github.example.com/api/v3?x=1"},
+		{"a query carrying a secret", "https://github.example.com/api/v3?private_token=s3cr3t"},
+		{"a fragment carrying a secret", "https://github.example.com/api/v3#s3cr3t"},
 		{"a fragment", "https://github.example.com/api/v3#f"},
 	} {
 		t.Run("refuses "+tc.name, func(t *testing.T) {
@@ -191,8 +193,8 @@ func TestNew_ValidatesTheAPIURL(t *testing.T) {
 			if !errors.Is(err, issuex.ErrInvalidConfig) {
 				t.Fatalf("New() error = %v, want ErrInvalidConfig", err)
 			}
-			if strings.Contains(err.Error(), "hunter2") {
-				t.Errorf("the error %q carries the password", err)
+			if strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), "s3cr3t") {
+				t.Errorf("the error %q carries a secret of the URL", err)
 			}
 			if tc.name == "userinfo" && !strings.Contains(err.Error(), "https://github.example.com/api/v3") {
 				t.Errorf("the error %q does not name the URL without its userinfo", err)

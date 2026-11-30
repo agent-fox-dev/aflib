@@ -340,7 +340,7 @@ for _, c := range env.Result.Comments {
 | `--commit-title`, `--commit-message` | | with `--merge`, of the merge commit |
 | `--color`, `--description` | | with `--create-label` |
 | `--dir` | `.` | the working tree whose origin remote names the repository when the input does not |
-| `--forge` | | `github` or `gitlab`, for a repository with no host when the environment configures both forges and there is no origin remote. It must agree with a host the input names |
+| `--forge` | | `github` or `gitlab`: decides the forge of a repository with no host, before the environment and the origin remote. It must agree with a host the input names |
 | `--timeout` | `2m` | the longest the whole call may take |
 | `--dry-run` | off | with a write form: make the reads, none of the writes |
 | `--schema` | | print the self-description and exit 0 |

@@ -52,8 +52,9 @@ func TestParseRepoRejections_TS_01_8(t *testing.T) {
 	}
 }
 
-// TestParseRemote verifies TS-01-9: ParseRemote successfully parses HTTPS, SSH, and SCP-style git remote URLs.
-// Verifies: 01-REQ-3.3
+// TestParseRemote verifies that ParseRemote parses HTTPS, SSH and SCP-style
+// git remote URLs on a host its name names, and that only Env.ParseRemote
+// also accepts a self-hosted host an API URL variable names.
 func TestParseRemote(t *testing.T) {
 	r1, ok1 := issuex.ParseRemote("https://github.com/octocat/Hello-World.git")
 	if !ok1 {
@@ -136,10 +137,9 @@ func TestParseRemoteRejections_TS_01_10(t *testing.T) {
 	}
 }
 
-// TestEnvDetectRepo verifies TS-01-11: Env.DetectRepo extracts the origin
-// remote of a git working tree, a self-hosted one an API URL variable names
-// included, and returns false gracefully for non-git dirs.
-// Verifies: 01-REQ-3.5, 01-REQ-3.6
+// TestEnvDetectRepo verifies that Env.DetectRepo extracts the origin remote
+// of a git working tree, a self-hosted one an API URL variable names
+// included, and returns false for a directory that is not one.
 func TestEnvDetectRepo(t *testing.T) {
 	issuex.ClearForgeEnv(t)
 	gitDir := issuex.GitRepo(t, "git@github.com:agentfox/agent-fox.git")
@@ -167,8 +167,9 @@ func TestEnvDetectRepo(t *testing.T) {
 	}
 }
 
-// TestParseIssueURL verifies TS-01-12: ParseIssueURL parses GitHub and GitLab web issue and PR/MR URLs into IssueRef.
-// Verifies: 01-REQ-3.7
+// TestParseIssueURL verifies that ParseIssueURL parses GitHub and GitLab web
+// issue and pull or merge request URLs into an IssueRef, and that only
+// Env.ParseIssueURL also accepts a self-hosted host an API URL variable names.
 func TestParseIssueURL(t *testing.T) {
 	ref1, ok1 := issuex.ParseIssueURL("https://github.com/owner/repo/issues/123")
 	if !ok1 {

@@ -119,17 +119,24 @@ func checkAPIURL(raw string) (string, error) {
 }
 
 // invalidAPIURL is the ErrInvalidConfig of an API URL, which it names
-// without its userinfo, so that no password is repeated.
+// without its userinfo, query and fragment: each may hold a credential, and
+// an error message must not repeat one.
 func invalidAPIURL(raw, why string) error {
-	return fmt.Errorf("%w: API URL %q %s", ErrInvalidConfig, withoutUserinfo(raw), why)
+	return fmt.Errorf("%w: API URL %q %s", ErrInvalidConfig, withoutSecrets(raw), why)
 }
 
-// withoutUserinfo is a URL with its userinfo removed. A URL that does not
-// parse loses everything of its authority up to the last "@".
-func withoutUserinfo(raw string) string {
+// withoutSecrets is a URL with its userinfo, query and fragment removed. A
+// URL that does not parse loses everything of its authority up to the last
+// "@" and everything from its first "?" or "#".
+func withoutSecrets(raw string) string {
 	if u, err := url.Parse(raw); err == nil {
 		u.User = nil
+		u.RawQuery, u.ForceQuery = "", false
+		u.Fragment, u.RawFragment = "", ""
 		return u.String()
+	}
+	if i := strings.IndexAny(raw, "?#"); i >= 0 {
+		raw = raw[:i]
 	}
 	scheme, rest, found := strings.Cut(raw, "://")
 	if !found {

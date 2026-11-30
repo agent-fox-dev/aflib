@@ -1,7 +1,7 @@
 package issuex
 
 import (
-	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -89,35 +89,75 @@ func Reply(req *http.Request, status int, header http.Header, body string) *http
 	}
 }
 
+// request is one request a recording server received.
+type request struct {
+	Method, Path string
+	Header       http.Header
+	Body         map[string]any
+}
+
+type recorder struct {
+	mu   sync.Mutex
+	reqs []request
+}
+
+func (r *recorder) all() []request {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]request(nil), r.reqs...)
+}
+
+// find returns the requests with the method and path.
+func (r *recorder) find(method, path string) []request {
+	var out []request
+	for _, q := range r.all() {
+		if q.Method == method && q.Path == path {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
+// recordingServer answers every request through respond (status, JSON body) and
+// records each one with its decoded JSON body.
+func recordingServer(t *testing.T, respond func(r request) (int, string)) (*httptest.Server, *recorder) {
+	t.Helper()
+	rec := &recorder{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := request{Method: r.Method, Path: r.URL.Path, Header: r.Header.Clone()}
+		var body map[string]any
+		if json.NewDecoder(r.Body).Decode(&body) == nil {
+			q.Body = body
+		}
+		rec.mu.Lock()
+		rec.reqs = append(rec.reqs, q)
+		rec.mu.Unlock()
+		status, resp := respond(q)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(resp))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, rec
+}
+
 // RecordingServer is an httptest server standing for a forge: it answers
 // every request 200 with an empty JSON object and records each one.
 type RecordingServer struct {
 	*httptest.Server
-
-	mu       sync.Mutex
-	requests []*http.Request
+	rec *recorder
 }
 
 // NewRecordingServer starts a RecordingServer, closed when the test ends.
 func NewRecordingServer(t *testing.T) *RecordingServer {
 	t.Helper()
-	s := &RecordingServer{}
-	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		s.requests = append(s.requests, r.Clone(context.Background()))
-		s.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte("{}"))
-	}))
-	t.Cleanup(s.Close)
-	return s
+	srv, rec := recordingServer(t, func(request) (int, string) { return 200, `{}` })
+	return &RecordingServer{Server: srv, rec: rec}
 }
 
 // Requests returns the requests the server received, in order.
-func (s *RecordingServer) Requests() []*http.Request {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]*http.Request(nil), s.requests...)
+func (s *RecordingServer) Requests() []request {
+	return s.rec.all()
 }
 
 // GitRepo makes a git working tree whose origin remote is origin, and skips

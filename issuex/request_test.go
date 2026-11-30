@@ -347,10 +347,12 @@ func TestRequest_FailsAtTheDeadline(t *testing.T) {
 		}))
 		defer srv.Close()
 		defer close(release)
-		const timeout = 1200 * time.Millisecond
+		// The stated second fits while the first answer comes within a
+		// second; the wait then spends most of what is left, so the retry
+		// meets the deadline the first attempt started.
+		const timeout = 2 * time.Second
 		wait := func(ctx context.Context, d time.Duration) error {
-			// Spend most of the deadline, less than the stated second.
-			return waitFor(ctx, 900*time.Millisecond)
+			return waitFor(ctx, 1500*time.Millisecond)
 		}
 		c, err := New(Config{Forge: ForgeTypeGitHub, APIURL: srv.URL, Token: "tok", Timeout: timeout, Wait: wait})
 		if err != nil {
@@ -441,50 +443,25 @@ func TestRedirect_SameOriginIsFollowed(t *testing.T) {
 // error, so the two cannot drift apart again (issue #91), and send every
 // request through the configured transport with their own headers.
 func TestAdaptersShareOneTransportContract(t *testing.T) {
+	// want is the one sentinel the answer stands for, nil for none (a 500 is
+	// kind status and no sentinel); private is whether the message says the
+	// resource may be private.
 	cases := []struct {
 		name         string
 		status       int
 		header       http.Header
 		token        string
 		wantRequests int32
-		check        func(t *testing.T, err error)
+		want         error
+		private      bool
 	}{
-		{"404 unauthenticated says the resource may be private", 404, nil, "", 1, func(t *testing.T, err error) {
-			if !errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), "resource may be private") {
-				t.Errorf("got %v, want ErrNotFound with private-resource guidance", err)
-			}
-		}},
-		{"404 authenticated is plain ErrNotFound", 404, nil, "tok", 1, func(t *testing.T, err error) {
-			if !errors.Is(err, ErrNotFound) || strings.Contains(err.Error(), "resource may be private") {
-				t.Errorf("got %v, want plain ErrNotFound", err)
-			}
-		}},
-		{"405 is a conflict", 405, nil, "tok", 1, func(t *testing.T, err error) {
-			if !errors.Is(err, ErrConflict) {
-				t.Errorf("got %v, want ErrConflict", err)
-			}
-		}},
-		{"409 is a conflict", 409, nil, "tok", 1, func(t *testing.T, err error) {
-			if !errors.Is(err, ErrConflict) {
-				t.Errorf("got %v, want ErrConflict", err)
-			}
-		}},
-		{"429 whose wait fits the deadline is retried once, then ErrRateLimited", 429, http.Header{"Retry-After": {"5"}}, "tok", 2, func(t *testing.T, err error) {
-			if !errors.Is(err, ErrRateLimited) {
-				t.Errorf("got %v, want ErrRateLimited", err)
-			}
-		}},
-		{"429 whose wait exceeds the deadline is not retried", 429, http.Header{"Retry-After": {"300"}}, "tok", 1, func(t *testing.T, err error) {
-			if !errors.Is(err, ErrRateLimited) {
-				t.Errorf("got %v, want ErrRateLimited", err)
-			}
-		}},
-		{"500 is kind status and no sentinel", 500, nil, "tok", 1, func(t *testing.T, err error) {
-			var e *Error
-			if !errors.As(err, &e) || e.Kind != KindStatus || e.Status != 500 || errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) || errors.Is(err, ErrRateLimited) {
-				t.Errorf("got %v, want an *Error of kind status with status 500", err)
-			}
-		}},
+		{"404 unauthenticated says the resource may be private", 404, nil, "", 1, ErrNotFound, true},
+		{"404 authenticated is plain ErrNotFound", 404, nil, "tok", 1, ErrNotFound, false},
+		{"405 is a conflict", 405, nil, "tok", 1, ErrConflict, false},
+		{"409 is a conflict", 409, nil, "tok", 1, ErrConflict, false},
+		{"429 whose wait fits the deadline is retried once, then ErrRateLimited", 429, http.Header{"Retry-After": {"5"}}, "tok", 2, ErrRateLimited, false},
+		{"429 whose wait exceeds the deadline is not retried", 429, http.Header{"Retry-After": {"300"}}, "tok", 1, ErrRateLimited, false},
+		{"500 is kind status and no sentinel", 500, nil, "tok", 1, nil, false},
 	}
 	for _, forge := range []ForgeType{ForgeTypeGitHub, ForgeTypeGitLab} {
 		for _, tc := range cases {
@@ -508,7 +485,7 @@ func TestAdaptersShareOneTransportContract(t *testing.T) {
 				if err == nil {
 					t.Fatal("expected an error")
 				}
-				tc.check(t, err)
+				checkAnswerError(t, err, tc.status, tc.want, tc.private)
 				if got := requests.Load(); got != tc.wantRequests {
 					t.Errorf("%d request(s), want %d", got, tc.wantRequests)
 				}
@@ -549,25 +526,57 @@ func TestAdaptersShareOneTransportContract(t *testing.T) {
 					want = tc.withToken
 				}
 				for _, req := range rec.Requests() {
-					if req.URL.Host != "forge.example.com" {
-						t.Errorf("%s %s went to %s, want forge.example.com", req.Method, req.URL.Path, req.URL.Host)
-					}
-					if got := req.Header.Get("User-Agent"); got != "parleyd/1.2" {
-						t.Errorf("%s: User-Agent = %q, want parleyd/1.2", req.URL.Path, got)
-					}
-					for k, v := range tc.headers {
-						if got := req.Header.Get(k); got != v {
-							t.Errorf("%s: %s = %q, want %q", req.URL.Path, k, got, v)
-						}
-					}
-					if got := req.Header.Get(tc.credential); got != want {
-						t.Errorf("%s: %s = %q, want %q", req.URL.Path, tc.credential, got, want)
-					}
-					if got := req.Header.Get("Authorization") + req.Header.Get("PRIVATE-TOKEN"); got != want {
-						t.Errorf("%s: credential headers %q, want only %q", req.URL.Path, got, want)
-					}
+					checkForgeRequest(t, req, tc.headers, tc.credential, want)
 				}
 			})
 		}
+	}
+}
+
+// checkAnswerError asserts that err is the *Error of a forge's answer with
+// status: kind rate limited when want is ErrRateLimited, kind status
+// otherwise; standing for the sentinel want and no other (none when want is
+// nil); and saying the resource may be private exactly when private is set.
+func checkAnswerError(t *testing.T, err error, status int, want error, private bool) {
+	t.Helper()
+	wantKind := KindStatus
+	if want == ErrRateLimited {
+		wantKind = KindRateLimited
+	}
+	var e *Error
+	if !errors.As(err, &e) || e.Kind != wantKind || e.Status != status {
+		t.Errorf("got %v, want an *Error of kind %s with status %d", err, wantKind, status)
+	}
+	for _, sentinel := range []error{ErrNotFound, ErrConflict, ErrRateLimited} {
+		if errors.Is(err, sentinel) != (sentinel == want) {
+			t.Errorf("errors.Is(%v, %v) = %v, want %v", err, sentinel, !(sentinel == want), sentinel == want)
+		}
+	}
+	if got := strings.Contains(err.Error(), "resource may be private"); got != private {
+		t.Errorf("%v: says the resource may be private = %v, want %v", err, got, private)
+	}
+}
+
+// checkForgeRequest asserts that req went to forge.example.com with the user
+// agent parleyd/1.2 and the forge's headers, and carried wantCredential in
+// the forge's credential header and no other credential.
+func checkForgeRequest(t *testing.T, req *http.Request, headers map[string]string, credential, wantCredential string) {
+	t.Helper()
+	if req.URL.Host != "forge.example.com" {
+		t.Errorf("%s %s went to %s, want forge.example.com", req.Method, req.URL.Path, req.URL.Host)
+	}
+	if got := req.Header.Get("User-Agent"); got != "parleyd/1.2" {
+		t.Errorf("%s: User-Agent = %q, want parleyd/1.2", req.URL.Path, got)
+	}
+	for k, v := range headers {
+		if got := req.Header.Get(k); got != v {
+			t.Errorf("%s: %s = %q, want %q", req.URL.Path, k, got, v)
+		}
+	}
+	if got := req.Header.Get(credential); got != wantCredential {
+		t.Errorf("%s: %s = %q, want %q", req.URL.Path, credential, got, wantCredential)
+	}
+	if got := req.Header.Get("Authorization") + req.Header.Get("PRIVATE-TOKEN"); got != wantCredential {
+		t.Errorf("%s: credential headers %q, want only %q", req.URL.Path, got, wantCredential)
 	}
 }

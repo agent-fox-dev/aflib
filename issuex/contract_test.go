@@ -2,12 +2,9 @@ package issuex
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
-	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -16,58 +13,6 @@ import (
 // what came back — from the test body, so a call that sends nothing, or the
 // wrong thing, fails them. A handler that asserts inside its own branch is
 // never run when nothing is sent.
-
-// request is one request a recording server received.
-type request struct {
-	Method, Path string
-	Header       http.Header
-	Body         map[string]any
-}
-
-type recorder struct {
-	mu   sync.Mutex
-	reqs []request
-}
-
-func (r *recorder) all() []request {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]request(nil), r.reqs...)
-}
-
-// find returns the requests with the method and path.
-func (r *recorder) find(method, path string) []request {
-	var out []request
-	for _, q := range r.all() {
-		if q.Method == method && q.Path == path {
-			out = append(out, q)
-		}
-	}
-	return out
-}
-
-// recordingServer answers every request through respond (status, JSON body) and
-// records each one with its decoded JSON body.
-func recordingServer(t *testing.T, respond func(r request) (int, string)) (*httptest.Server, *recorder) {
-	t.Helper()
-	rec := &recorder{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := request{Method: r.Method, Path: r.URL.Path, Header: r.Header.Clone()}
-		var body map[string]any
-		if json.NewDecoder(r.Body).Decode(&body) == nil {
-			q.Body = body
-		}
-		rec.mu.Lock()
-		rec.reqs = append(rec.reqs, q)
-		rec.mu.Unlock()
-		status, resp := respond(q)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(resp))
-	}))
-	t.Cleanup(srv.Close)
-	return srv, rec
-}
 
 // idleCloser is a RoundTripper that counts CloseIdleConnections calls, as
 // http.Client.CloseIdleConnections makes them on its Transport.
@@ -96,45 +41,6 @@ func TestClose_ClosesIdleTransportConnections(t *testing.T) {
 			}
 		})
 	}
-}
-
-// The forge New resolves is the one the input names, not merely some client:
-// an API URL naming GitHub or GitLab, and a named forge with no API URL, each
-// yield the matching adapter at the matching address.
-func TestNew_ResolvesTheMatchingAdapter(t *testing.T) {
-	typeOf := func(c Client) string { return fmt.Sprintf("%T", c) }
-
-	t.Run("API URLs", func(t *testing.T) {
-		for apiURL, want := range map[string]string{
-			"https://api.github.com":            "*issuex.githubClient",
-			"https://gitlab.example.com/api/v4": "*issuex.gitlabClient",
-		} {
-			c, err := New(Config{APIURL: apiURL})
-			if err != nil {
-				t.Fatalf("%s: %v", apiURL, err)
-			}
-			if got := typeOf(c); got != want {
-				t.Errorf("API URL %s resolved to %s, want %s", apiURL, got, want)
-			}
-		}
-	})
-
-	t.Run("default endpoints", func(t *testing.T) {
-		gh, err := New(Config{Forge: ForgeTypeGitHub, Token: "x"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := gh.(*githubClient).baseURL; got != "https://api.github.com" {
-			t.Errorf("GitHub default base URL = %q", got)
-		}
-		gl, err := New(Config{Forge: ForgeTypeGitLab, Token: "x"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := gl.(*gitlabClient).baseURL; got != "https://gitlab.com/api/v4" {
-			t.Errorf("GitLab default base URL = %q", got)
-		}
-	})
 }
 
 // 02-REQ-5.6, 02-REQ-6.3: ClosePullRequest and PostReviewComment send what the

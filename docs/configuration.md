@@ -120,10 +120,9 @@ sent. In particular:
   URL or remote on a host neither names, and whose name holds neither `github`
   nor `gitlab`, is refused and nothing is sent to it. A malformed API URL
   variable is refused before anything is sent (stage `forge`).
-- **`--forge github|gitlab`** is the request's forge. It chooses the forge for a
-  repository named without a host (`owner/repo`) when the environment configures
-  both forges, or neither and there is no origin remote. That forge's own
-  variables then apply (GitHub: `GITHUB_API_URL`, `GITHUB_TOKEN`, `GH_TOKEN`;
+- **`--forge github|gitlab`** is the request's forge. For a repository named
+  without a host (`owner/repo`) it decides the forge, before the environment and
+  the origin remote (step 2 above). That forge's own variables then apply (GitHub: `GITHUB_API_URL`, `GITHUB_TOKEN`, `GH_TOKEN`;
   GitLab: `GITLAB_API_URL`, `GITLAB_TOKEN`). With a host, `--forge` must agree
   with it.
 - **`--timeout`** (default `2m`) bounds the whole call; each request is also
