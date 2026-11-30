@@ -350,6 +350,19 @@ func TestGitHub_Issue_List_TS_02_12(t *testing.T) {
 			t.Errorf("second page %+v, err %v; want issue 3 and no next position", second, err)
 		}
 	})
+	t.Run("a page of pull requests only", func(t *testing.T) {
+		items := []string{fmt.Sprintf(ghPullJSON, 1), fmt.Sprintf(ghPullJSON, 2), fmt.Sprintf(ghIssueJSON, 3)}
+		srv, _ := listServer(t, ForgeTypeGitHub, items, 0)
+		c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+		first, err := c.ListIssues(ctx, repo, IssueFilter{}, Page{Size: 2})
+		if err != nil || len(first.Items) != 0 || first.Next == "" {
+			t.Fatalf("first page %+v, err %v; want no issues and a next position", first, err)
+		}
+		second, err := c.ListIssues(ctx, repo, IssueFilter{}, Page{Size: 2, Position: first.Next})
+		if err != nil || len(second.Items) != 1 || second.Items[0].Number != 3 || second.Next != "" {
+			t.Errorf("second page %+v, err %v; want issue 3 and no next position", second, err)
+		}
+	})
 	cases := []struct {
 		name   string
 		filter IssueFilter
@@ -481,52 +494,7 @@ func TestGitHub_Label_Idempotent_TS_02_15(t *testing.T) {
 		}
 	})
 
-	for _, tc := range []struct{ label, escaped string }{
-		{".", "%2E"},
-		{"..", "%2E%2E"},
-		{"type/bug", "type%2Fbug"},
-		{"needs triage", "needs%20triage"},
-		{"a?b", "a%3Fb"},
-		{"a#b", "a%23b"},
-		{"100%", "100%25"},
-	} {
-		t.Run("label "+tc.escaped, func(t *testing.T) {
-			rt := &RecordingTransport{Respond: func(r *http.Request) *http.Response {
-				if r.Method == http.MethodPost {
-					return Answer(r, http.StatusUnprocessableEntity, `{"message": "Validation Failed", "errors": [{"resource": "Label", "code": "already_exists", "field": "name"}]}`)
-				}
-				return Answer(r, http.StatusOK, `{"name": "x"}`)
-			}}
-			c := newTestGitHubClient(Config{Token: "tok", Transport: rt})
-			if err := c.RemoveLabel(ctx, IssueRef{Repo: repo, Number: 1}, tc.label); err != nil {
-				t.Fatal(err)
-			}
-			checkPathValue(t, rt.Last(), "/repos/o/r/issues/1/labels/"+tc.escaped, 7, tc.label)
-			if _, _, err := c.EnsureLabel(ctx, repo, Label{Name: tc.label}); err != nil {
-				t.Fatal(err)
-			}
-			checkPathValue(t, rt.Last(), "/repos/o/r/labels/"+tc.escaped, 5, tc.label)
-		})
-	}
-
-	for _, tc := range []struct {
-		name string
-		repo Repo
-		want string
-	}{
-		{"owner %2E%2E", Repo{Owner: "..", Name: "r"}, "/repos/%2E%2E/r"},
-		{"name %2E%2E", Repo{Owner: "o", Name: ".."}, "/repos/o/%2E%2E"},
-		{"name a%2Fb", Repo{Owner: "o", Name: "a/b"}, "/repos/o/a%2Fb"},
-	} {
-		t.Run("repository "+tc.name, func(t *testing.T) {
-			rt := &RecordingTransport{}
-			c := newTestGitHubClient(Config{Token: "tok", Transport: rt})
-			if _, err := c.GetRepository(ctx, tc.repo); err != nil {
-				t.Fatal(err)
-			}
-			checkPathValue(t, rt.Last(), tc.want, 3, tc.repo.Name)
-		})
-	}
+	checkGitHubPathValues(t, repo)
 
 	// held is a repository holding the label bug, coloured 00ff00, whose
 	// create of an existing label is GitHub's 422 already_exists.
@@ -599,6 +567,59 @@ func TestGitHub_Label_Idempotent_TS_02_15(t *testing.T) {
 		c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 		checkConcurrentEnsure(t, c, repo, Label{Name: "p1", Color: "ff0000"})
 	})
+}
+
+// checkGitHubPathValues checks, as subtests of t, that every label, owner
+// and repository name GitHub's paths carry stays one segment and reads back
+// unchanged.
+func checkGitHubPathValues(t *testing.T, repo Repo) {
+	ctx := context.Background()
+	for _, tc := range []struct{ label, escaped string }{
+		{".", "%2E"},
+		{"..", "%2E%2E"},
+		{"type/bug", "type%2Fbug"},
+		{"needs triage", "needs%20triage"},
+		{"a?b", "a%3Fb"},
+		{"a#b", "a%23b"},
+		{"100%", "100%25"},
+	} {
+		t.Run("label "+tc.escaped, func(t *testing.T) {
+			rt := &RecordingTransport{Respond: func(r *http.Request) *http.Response {
+				if r.Method == http.MethodPost {
+					return Answer(r, http.StatusUnprocessableEntity, `{"message": "Validation Failed", "errors": [{"resource": "Label", "code": "already_exists", "field": "name"}]}`)
+				}
+				return Answer(r, http.StatusOK, `{"name": "x"}`)
+			}}
+			c := newTestGitHubClient(Config{Token: "tok", Transport: rt})
+			if err := c.RemoveLabel(ctx, IssueRef{Repo: repo, Number: 1}, tc.label); err != nil {
+				t.Fatal(err)
+			}
+			checkPathValue(t, rt.Last(), "/repos/o/r/issues/1/labels/"+tc.escaped, 7, tc.label)
+			if _, _, err := c.EnsureLabel(ctx, repo, Label{Name: tc.label}); err != nil {
+				t.Fatal(err)
+			}
+			checkPathValue(t, rt.Last(), "/repos/o/r/labels/"+tc.escaped, 5, tc.label)
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		repo Repo
+		want string
+	}{
+		{"owner %2E%2E", Repo{Owner: "..", Name: "r"}, "/repos/%2E%2E/r"},
+		{"name %2E%2E", Repo{Owner: "o", Name: ".."}, "/repos/o/%2E%2E"},
+		{"name a%2Fb", Repo{Owner: "o", Name: "a/b"}, "/repos/o/a%2Fb"},
+	} {
+		t.Run("repository "+tc.name, func(t *testing.T) {
+			rt := &RecordingTransport{}
+			c := newTestGitHubClient(Config{Token: "tok", Transport: rt})
+			if _, err := c.GetRepository(ctx, tc.repo); err != nil {
+				t.Fatal(err)
+			}
+			checkPathValue(t, rt.Last(), tc.want, 3, tc.repo.Name)
+		})
+	}
 }
 
 // checkPathValue checks that req went to the escaped request URI want, of

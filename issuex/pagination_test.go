@@ -409,24 +409,25 @@ func TestPagedReads_RefuseAPositionOfAnotherList(t *testing.T) {
 			if strings.HasSuffix(p, "A") {
 				edited = p[:len(p)-1] + "B"
 			}
-			listIssues := func(repo Repo, f IssueFilter, page Page) func() error {
-				return func() error { _, err := c.ListIssues(ctx, repo, f, page); return err }
+			// Each read reports whether it returned the zero List.
+			listIssues := func(repo Repo, f IssueFilter, page Page) func() (bool, error) {
+				return func() (bool, error) { return zeroList(c.ListIssues(ctx, repo, f, page)) }
 			}
-			listComments := func(ref IssueRef, page Page) func() error {
-				return func() error { _, err := c.ListComments(ctx, ref, page); return err }
+			listComments := func(ref IssueRef, page Page) func() (bool, error) {
+				return func() (bool, error) { return zeroList(c.ListComments(ctx, ref, page)) }
 			}
-			listFiles := func(ref IssueRef, page Page) func() error {
-				return func() error { _, err := c.ListChangedFiles(ctx, ref, page); return err }
+			listFiles := func(ref IssueRef, page Page) func() (bool, error) {
+				return func() (bool, error) { return zeroList(c.ListChangedFiles(ctx, ref, page)) }
 			}
-			listReviews := func(ref IssueRef, page Page) func() error {
-				return func() error { _, err := c.ListReviews(ctx, ref, page); return err }
+			listReviews := func(ref IssueRef, page Page) func() (bool, error) {
+				return func() (bool, error) { return zeroList(c.ListReviews(ctx, ref, page)) }
 			}
-			listChecks := func(ref IssueRef, page Page) func() error {
-				return func() error { _, err := c.ListCheckRuns(ctx, ref, page); return err }
+			listChecks := func(ref IssueRef, page Page) func() (bool, error) {
+				return func() (bool, error) { return zeroList(c.ListCheckRuns(ctx, ref, page)) }
 			}
 			misuses := []struct {
 				name string
-				read func() error
+				read func() (bool, error)
 			}{
 				{"an issue list's position for comments", listComments(listRef, Page{Size: 2, Position: p})},
 				{"another repository", listIssues(Repo{Owner: "o", Name: "other"}, open, Page{Size: 2, Position: p})},
@@ -444,8 +445,12 @@ func TestPagedReads_RefuseAPositionOfAnotherList(t *testing.T) {
 			}
 			for _, m := range misuses {
 				before := len(rec.all())
-				if err := m.read(); !errors.Is(err, ErrInvalidRequest) {
+				zero, err := m.read()
+				if !errors.Is(err, ErrInvalidRequest) {
 					t.Errorf("%s: err = %v, want ErrInvalidRequest", m.name, err)
+				}
+				if !zero {
+					t.Errorf("%s: the list is not the zero List", m.name)
 				}
 				if sent := len(rec.all()) - before; sent != 0 {
 					t.Errorf("%s: %d requests sent, want none", m.name, sent)
@@ -453,6 +458,12 @@ func TestPagedReads_RefuseAPositionOfAnotherList(t *testing.T) {
 			}
 		})
 	}
+}
+
+// zeroList reports whether l is the zero List, no items and no next
+// position, and passes err on.
+func zeroList[T any](l List[T], err error) (bool, error) {
+	return l.Items == nil && l.Next == "", err
 }
 
 func TestListIssues_RefusesAFilterValueOutsideItsValues(t *testing.T) {
@@ -545,6 +556,61 @@ func TestReadAll_RefusesAMaximumBelowOne(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// emptyPagesServer is a forge whose every list page is empty and still names
+// a next page. Past ten requests it answers 500, so a read that follows such
+// pages fails instead of running on.
+func emptyPagesServer(t *testing.T, forge ForgeType) (*httptest.Server, *recorder) {
+	t.Helper()
+	rec := &recorder{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec.record(request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query()})
+		w.Header().Set("Content-Type", "application/json")
+		if side := sideRead(r.URL.Path); side != "" {
+			_, _ = w.Write([]byte(side))
+			return
+		}
+		if len(rec.all()) > 10 {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message": "too many requests for an empty list"}`))
+			return
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if forge == ForgeTypeGitLab {
+			gitlabNext(w, r, page+1)
+		} else {
+			githubNext(w, r, page+1)
+		}
+		body := "[]"
+		if strings.HasSuffix(r.URL.Path, "/check-runs") {
+			body = `{"total_count": 0, "check_runs": []}`
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, rec
+}
+
+func TestPagedReads_AnEmptyAnswerIsTheLastPage(t *testing.T) {
+	for _, read := range pagedReads() {
+		t.Run(read.name, func(t *testing.T) {
+			srv, rec := emptyPagesServer(t, read.forge)
+			c := forgeClient(t, read.forge, srv.URL)
+			got, next, err := read.page(c, Page{Size: 2})
+			if err != nil || len(got) != 0 || next != "" {
+				t.Errorf("page %v next %q (err %v), want no items and no next position", got, next, err)
+			}
+			before := len(listRequests(rec.all()))
+			all, more, err := read.all(c, 1000)
+			if err != nil || len(all) != 0 || more {
+				t.Errorf("read all %v (more %v, err %v), want no items, no more and no error", all, more, err)
+			}
+			if sent := len(listRequests(rec.all())) - before; sent != 1 {
+				t.Errorf("read all sent %d list requests, want 1", sent)
+			}
+		})
 	}
 }
 

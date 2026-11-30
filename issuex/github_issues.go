@@ -215,7 +215,7 @@ func (c *githubClient) ListIssues(ctx context.Context, repo Repo, filter IssueFi
 			issues = append(issues, item.toIssue())
 		}
 	}
-	return List[Issue]{Items: issues, Next: pos.next(hasNextPage(resp))}, nil
+	return List[Issue]{Items: issues, Next: pos.next(len(batch), hasNextPage(resp))}, nil
 }
 
 // AddComment posts a new comment to an issue or pull request.
@@ -242,11 +242,7 @@ func (c *githubClient) AddComment(ctx context.Context, ref IssueRef, body string
 // oldest first, GitHub's order for them.
 func (c *githubClient) ListComments(ctx context.Context, ref IssueRef, page Page) (List[Comment], error) {
 	ref.Repo = ref.Repo.or(c.repo)
-	// GitHub numbers issues and pull requests together, and their comments
-	// are one list, so the position does not depend on which ref names.
-	thread := ref
-	thread.IsPullRequest = false
-	pos, err := startPage(threadScope("comments", thread), page)
+	pos, err := startPage(githubThreadScope("comments", ref), page)
 	if err != nil {
 		return List[Comment]{}, err
 	}
@@ -259,7 +255,7 @@ func (c *githubClient) ListComments(ctx context.Context, ref IssueRef, page Page
 	if batch == nil {
 		batch = []Comment{}
 	}
-	return List[Comment]{Items: batch, Next: pos.next(hasNextPage(resp))}, nil
+	return List[Comment]{Items: batch, Next: pos.next(len(batch), hasNextPage(resp))}, nil
 }
 
 // AddLabels adds one or more labels to an issue.

@@ -574,10 +574,17 @@ func TestGitLab_CreateLabel_TS_03_17(t *testing.T) {
 			if err != nil || existed != tc.existed || l != tc.want {
 				t.Errorf("EnsureLabel = %+v, %v, %v; want %+v, %v", l, existed, err, tc.want, tc.existed)
 			}
+			creates := 0
 			for _, q := range reqs {
+				if q == "POST /api/v4/projects/org%2Frepo/labels" {
+					creates++
+				}
 				if strings.HasPrefix(q, "PUT ") || strings.HasPrefix(q, "PATCH ") {
 					t.Errorf("a label was changed: %s", q)
 				}
+			}
+			if creates != 1 {
+				t.Errorf("%d create requests in %v, want one", creates, reqs)
 			}
 		})
 	}
@@ -605,6 +612,26 @@ func TestGitLab_CreateLabel_TS_03_17(t *testing.T) {
 		defer srv.Close()
 		c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
 		checkConcurrentEnsure(t, c, repo, Label{Name: "p1", Color: "ff0000"})
+	})
+
+	// Only a conflict, or a 400 that says so, means the project holds the
+	// label: the same words in another refusal are that refusal.
+	t.Run("a create refused for another reason is a failure", func(t *testing.T) {
+		srv, rec := recordingServer(t, func(r request) (int, string) {
+			if r.Method == http.MethodPost {
+				return http.StatusForbidden, `{"message": "Label already exists"}`
+			}
+			return http.StatusOK, `{"id": 7, "name": "bug", "color": "#00ff00", "description": "held"}`
+		})
+		c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+		l, existed, err := c.EnsureLabel(ctx, repo, Label{Name: "bug", Color: "ff0000"})
+		var e *Error
+		if !errors.As(err, &e) || e.Kind != KindStatus || e.Status != http.StatusForbidden || existed || l != (Label{}) {
+			t.Errorf("EnsureLabel = %+v, %v, %v; want the 403", l, existed, err)
+		}
+		if n := len(rec.all()); n != 1 {
+			t.Errorf("%d requests sent, want the create alone and no label read", n)
+		}
 	})
 }
 

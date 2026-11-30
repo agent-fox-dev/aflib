@@ -231,7 +231,7 @@ func (c *gitlabClient) ListChangedFiles(ctx context.Context, ref IssueRef, page 
 	for i, d := range batch {
 		files[i] = d.toChangedFile()
 	}
-	return List[ChangedFile]{Items: files, Next: pos.next(gitlabHasNextPage(resp))}, nil
+	return List[ChangedFile]{Items: files, Next: pos.next(len(batch), gitlabHasNextPage(resp))}, nil
 }
 
 // GetPRState retrieves lightweight state information for a merge request.
@@ -298,7 +298,7 @@ func (c *gitlabClient) ListCheckRuns(ctx context.Context, ref IssueRef, page Pag
 	for i, job := range jobs {
 		checks[i] = job.toCheckRun()
 	}
-	return List[CheckRun]{Items: checks, Next: pos.next(gitlabHasNextPage(resp))}, nil
+	return List[CheckRun]{Items: checks, Next: pos.next(len(jobs), gitlabHasNextPage(resp))}, nil
 }
 
 // reviewNotes is the Extra of a review position past the approvals. Before
@@ -354,7 +354,7 @@ func (c *gitlabClient) ListReviews(ctx context.Context, ref IssueRef, page Page)
 			SubmittedAt: n.CreatedAt,
 		})
 	}
-	return List[Review]{Items: reviews, Next: pos.next(gitlabHasNextPage(resp))}, nil
+	return List[Review]{Items: reviews, Next: pos.next(len(notes), gitlabHasNextPage(resp))}, nil
 }
 
 // approvals reads who approved a merge request, as approved reviews.

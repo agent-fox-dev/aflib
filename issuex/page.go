@@ -73,9 +73,12 @@ func (p position) String() string {
 }
 
 // next is the position of the page after p, or "" when the forge reported
-// none.
-func (p position) next(more bool) string {
-	if !more {
+// none or when its answer for p held no entries at all: a forge that kept
+// naming a next page after an empty one would otherwise be read without end.
+// entries counts the answer as the forge sent it, so a page whose entries were
+// all left out, such as one of GitHub's pull requests only, still has a next.
+func (p position) next(entries int, more bool) string {
+	if entries == 0 || !more {
 		return ""
 	}
 	p.Page++

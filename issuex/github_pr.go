@@ -134,7 +134,7 @@ func (c *githubClient) ReadPullRequest(ctx context.Context, ref IssueRef) (PullR
 	return raw.toPullRequest(), nil
 }
 
-// githubThreadScope is the scope of the read op of a pull request's lists.
+// githubThreadScope is the scope of the read op of a thread's lists.
 // GitHub numbers issues and pull requests together, so a position does not
 // depend on whether the ref says the thread is a pull request.
 func githubThreadScope(op string, ref IssueRef) pageScope {
@@ -164,7 +164,7 @@ func (c *githubClient) ListChangedFiles(ctx context.Context, ref IssueRef, page 
 			Deletions: f.Deletions,
 		}
 	}
-	return List[ChangedFile]{Items: files, Next: pos.next(hasNextPage(resp))}, nil
+	return List[ChangedFile]{Items: files, Next: pos.next(len(batch), hasNextPage(resp))}, nil
 }
 
 // GetPRState retrieves lightweight state information for a pull request.
@@ -235,7 +235,7 @@ func (c *githubClient) ListCheckRuns(ctx context.Context, ref IssueRef, page Pag
 			URL:        cr.HTMLURL,
 		}
 	}
-	return List[CheckRun]{Items: checks, Next: pos.next(hasNextPage(resp))}, nil
+	return List[CheckRun]{Items: checks, Next: pos.next(len(batch.CheckRuns), hasNextPage(resp))}, nil
 }
 
 // ListReviews reads one page of a pull request's reviews, oldest first, the
@@ -261,7 +261,7 @@ func (c *githubClient) ListReviews(ctx context.Context, ref IssueRef, page Page)
 			SubmittedAt: r.SubmittedAt,
 		}
 	}
-	return List[Review]{Items: reviews, Next: pos.next(hasNextPage(resp))}, nil
+	return List[Review]{Items: reviews, Next: pos.next(len(batch), hasNextPage(resp))}, nil
 }
 
 // PostReviewComment submits a top-level review comment on a pull request.

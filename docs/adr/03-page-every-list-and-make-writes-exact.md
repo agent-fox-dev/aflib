@@ -89,8 +89,11 @@ call does in that case. Of two concurrent creators, both get the same label.
 - The command reads through the read-all forms: `--limit` issues, 500
   comments, and 3,000 checks, reviews and files (the bound the former 30
   pages of 100 gave). Its envelopes are unchanged. A thread with more than
-  one page of comments costs one comment request more than before, because
-  the read-all form starts at the first page.
+  one page of comments costs more comment requests than before, because the
+  read-all form starts again at the first page: one more up to 500
+  comments, and two more past 500, the re-read of the first page and the
+  page read to see whether a further comment exists. A thread of 600
+  comments took 5 comment requests before and takes 7 now.
 - GitLab's changed files are read from the paged `merge_requests/:iid/diffs`
   instead of the unpaged `changes`.
 - GitLab's reviews stay its approvals, then its notes, oldest first. The

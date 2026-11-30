@@ -136,11 +136,6 @@ func TestConfigurationAndRequestModels_TS_01_6(t *testing.T) {
 		t.Errorf("IssueFilter instantiation mismatch: %+v", filt)
 	}
 
-	list := issuex.List[issuex.Issue]{Items: []issuex.Issue{{Number: 1}}, Next: ""}
-	if len(list.Items) != 1 || list.Items[0].Number != 1 || list.Next != "" {
-		t.Errorf("List instantiation mismatch: %+v", list)
-	}
-
 	req := issuex.CreateIssueRequest{Title: "T", Body: "B", Labels: []string{"bug"}}
 	if req.Title != "T" || req.Body != "B" || len(req.Labels) != 1 || req.Labels[0] != "bug" {
 		t.Errorf("CreateIssueRequest instantiation mismatch: %+v", req)

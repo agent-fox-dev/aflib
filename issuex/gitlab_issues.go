@@ -2,6 +2,7 @@ package issuex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -223,7 +224,7 @@ func (c *gitlabClient) ListIssues(ctx context.Context, repo Repo, filter IssueFi
 	for _, item := range batch {
 		issues = append(issues, item.toIssue())
 	}
-	return List[Issue]{Items: issues, Next: pos.next(gitlabHasNextPage(resp))}, nil
+	return List[Issue]{Items: issues, Next: pos.next(len(batch), gitlabHasNextPage(resp))}, nil
 }
 
 // gitlabHasNextPage reports whether GitLab announced a page after resp's:
@@ -306,7 +307,7 @@ func (c *gitlabClient) ListComments(ctx context.Context, ref IssueRef, page Page
 			HTMLURL:   htmlURL,
 		})
 	}
-	return List[Comment]{Items: comments, Next: pos.next(gitlabHasNextPage(resp))}, nil
+	return List[Comment]{Items: comments, Next: pos.next(len(batch), gitlabHasNextPage(resp))}, nil
 }
 
 // AddLabels adds one or more labels to an issue.
@@ -366,9 +367,7 @@ func (c *gitlabClient) EnsureLabel(ctx context.Context, repo Repo, label Label) 
 	if err == nil {
 		return created, false, nil
 	}
-	// GitLab answers a create of a label the project holds 409, or 400
-	// saying it already exists.
-	if !IsConflict(err) && !strings.Contains(strings.ToLower(err.Error()), "already exists") {
+	if !gitlabLabelExists(err) {
 		return Label{}, false, err
 	}
 	var held Label
@@ -377,4 +376,16 @@ func (c *gitlabClient) EnsureLabel(ctx context.Context, repo Repo, label Label) 
 		return Label{}, false, err
 	}
 	return held, true, nil
+}
+
+// gitlabLabelExists reports whether err is GitLab's answer to creating a
+// label the project holds: a conflict, or 400 saying it already exists. The
+// same words in another refusal, such as a 403, are that refusal.
+func gitlabLabelExists(err error) bool {
+	var e *Error
+	if !errors.As(err, &e) || e.Kind != KindStatus {
+		return false
+	}
+	return IsConflict(e) ||
+		e.Status == http.StatusBadRequest && strings.Contains(strings.ToLower(e.message), "already exists")
 }
