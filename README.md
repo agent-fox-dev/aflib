@@ -5,7 +5,7 @@ than one agent-fox program needs it.
 
 | Package | What it is |
 |---|---|
-| [`issuex`](docs/api.md#issuex) | One `Client` interface over GitHub and GitLab for repositories, issues, labels, comments and pull or merge requests, with forge detection. A forge is registered once, with every rule that differs between forges (`issuex.Register`). Standard library only. |
+| [`issuex`](docs/api.md#issuex) | One `Client` interface over GitHub and GitLab for repositories, issues, labels, comments and pull or merge requests, with forge detection. A forge is registered once, with every rule that differs between forges (`issuex.Register`), its webhook scheme included: a server finds, verifies and reduces a forge's webhook deliveries to forge-neutral events through the same calls for every forge. Standard library only. |
 | [`jobqueue`](docs/api.md#jobqueue) | A durable, SQLite-backed job queue with retry policies, per-key and group serialization, progress, crash recovery and graceful shutdown. |
 | [`envelope`](docs/api.md#envelope) | The JSON object the agent-fox commands write to stdout, as Go types, with the result of the `issue` command. |
 
