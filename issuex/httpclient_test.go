@@ -6,11 +6,10 @@ import (
 	"time"
 )
 
-// TestSuppliedHTTPClientIsUsedAsIs verifies 02-REQ-1.2 and its GitLab twin: a
-// caller's http.Client is the one the adapter uses, whatever its Timeout, so a
-// caller that relies on context deadlines gets no hidden cap and its later
-// changes to the client reach the adapter. The 30 s default is only for a
-// caller that supplies none.
+// TestSuppliedHTTPClientIsUsedAsIs: a caller's http.Client is the one the
+// adapter uses, whatever its Timeout, so a caller that relies on context
+// deadlines gets no hidden cap and its later changes to the client reach the
+// adapter. A caller that supplies none gets the 30 s request deadline.
 func TestSuppliedHTTPClientIsUsedAsIs(t *testing.T) {
 	for _, v := range []string{"GITHUB_API_URL", "GITHUB_TOKEN", "GH_TOKEN", "GITLAB_API_URL", "GITLAB_TOKEN"} {
 		t.Setenv(v, "")
@@ -25,6 +24,17 @@ func TestSuppliedHTTPClientIsUsedAsIs(t *testing.T) {
 		}
 		t.Fatalf("unexpected client type %T", c)
 		return nil
+	}
+	deadlineOf := func(t *testing.T, c Client) time.Duration {
+		t.Helper()
+		switch c := c.(type) {
+		case *githubClient:
+			return c.timeout
+		case *gitlabClient:
+			return c.timeout
+		}
+		t.Fatalf("unexpected client type %T", c)
+		return 0
 	}
 	constructors := map[string]func(Options) (Client, error){
 		"NewGitHub":                        NewGitHub,
@@ -62,8 +72,8 @@ func TestSuppliedHTTPClientIsUsedAsIs(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if got := clientOf(t, c); got == nil || got.Timeout != 30*time.Second {
-				t.Errorf("default client = %+v, want a 30 s timeout", got)
+			if got := deadlineOf(t, c); got != 30*time.Second {
+				t.Errorf("default request deadline = %v, want 30 s", got)
 			}
 		})
 	}

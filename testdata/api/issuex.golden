@@ -35,10 +35,6 @@ func ReadResponseBody(r io.Reader) ([]byte, error)
 
 func RegisterAdapter(forge ForgeType, factory func(Config) (Client, error))
 
-func SetGitHubSleep(c Client, fn func(time.Duration))
-
-func SetGitLabSleep(c Client, fn func(time.Duration))
-
 type BodyLimiter interface {
 	MaxBodyLength() int
 }

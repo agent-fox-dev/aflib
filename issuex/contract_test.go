@@ -12,7 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 // The tests here assert what a call DID — the requests the forge received and
@@ -362,55 +361,5 @@ func TestGitLab_AddLabelsSendsNothingWhenThereAreNone(t *testing.T) {
 	puts := rec.find("PUT", "/api/v4/projects/org/repo/issues/1")
 	if len(puts) != 1 || puts[0].Body["add_labels"] != "bug,ui" {
 		t.Errorf("AddLabels sent %+v, want one PUT with add_labels=bug,ui", rec.all())
-	}
-}
-
-// 01-REQ-6.2 as built: the backoff is the Retry-After the forge sent plus one
-// second (the stated wait), the same for both adapters; see
-// docs/errata/03_retry_after_buffer.md. The assertions are exact.
-func TestRateLimitBackoffIsRetryAfterPlusOneSecond(t *testing.T) {
-	for name, build := range map[string]func(string, func(time.Duration)) (Client, error){
-		"github": func(url string, sleep func(time.Duration)) (Client, error) {
-			c, err := NewGitHub(Options{BaseURL: url, Token: "t"})
-			if err == nil {
-				SetGitHubSleep(c, sleep)
-			}
-			return c, err
-		},
-		"gitlab": func(url string, sleep func(time.Duration)) (Client, error) {
-			c, err := NewGitLab(Options{BaseURL: url, Token: "t"})
-			if err == nil {
-				SetGitLabSleep(c, sleep)
-			}
-			return c, err
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			for retryAfter, want := range map[string]time.Duration{"1": 2 * time.Second, "2": 3 * time.Second, "10": 11 * time.Second} {
-				var calls atomic.Int32
-				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if calls.Add(1) == 1 {
-						w.Header().Set("Retry-After", retryAfter)
-						w.WriteHeader(http.StatusTooManyRequests)
-						return
-					}
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = w.Write([]byte(`{"full_name": "o/r", "path_with_namespace": "o/r"}`))
-				}))
-				var slept []time.Duration
-				c, err := build(srv.URL, func(d time.Duration) { slept = append(slept, d) })
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, err = c.GetRepository(context.Background(), Repo{Owner: "o", Name: "r"})
-				srv.Close()
-				if err != nil {
-					t.Fatalf("Retry-After %s: %v", retryAfter, err)
-				}
-				if len(slept) != 1 || slept[0] != want {
-					t.Errorf("Retry-After %s: slept %v, want exactly one sleep of %v", retryAfter, slept, want)
-				}
-			}
-		})
 	}
 }

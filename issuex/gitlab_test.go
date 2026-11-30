@@ -93,8 +93,8 @@ func TestGitLab_Constructor_TS_03_2(t *testing.T) {
 	if gc2.userAgent != "agent-fox" {
 		t.Errorf("userAgent = %q, want agent-fox", gc2.userAgent)
 	}
-	if gc2.httpClient == nil || gc2.httpClient.Timeout != 30*time.Second {
-		t.Errorf("expected 30s timeout on default httpClient")
+	if gc2.timeout != 30*time.Second {
+		t.Errorf("expected a 30s request deadline, got %v", gc2.timeout)
 	}
 }
 
@@ -187,15 +187,16 @@ func TestGitLab_Headers_Property_TS_03_5(t *testing.T) {
 }
 
 // TestGitLab_Transport_RateLimit_TS_03_26 verifies TS-03-26:
-// Rate-limit backoff sleeps via injectable function and retries once, failing with ErrRateLimited if duration exceeds 120s or retry fails.
+// Rate-limit backoff waits through the configured wait and retries once, failing with ErrRateLimited if the wait exceeds the deadline or the retry fails.
 // Verifies: 03-REQ-7.2, 03-REQ-7.3, 03-REQ-7.6
 func TestGitLab_Transport_RateLimit_TS_03_26(t *testing.T) {
 	var mu sync.Mutex
 	var sleepDurations []time.Duration
-	mockSleep := func(d time.Duration) {
+	mockWait := func(_ context.Context, d time.Duration) error {
 		mu.Lock()
 		sleepDurations = append(sleepDurations, d)
 		mu.Unlock()
+		return nil
 	}
 
 	calls := 0
@@ -230,9 +231,9 @@ func TestGitLab_Transport_RateLimit_TS_03_26(t *testing.T) {
 	defer srv.Close()
 
 	c := newTestGitLabClient(Options{BaseURL: srv.URL, Token: "tok"})
-	c.sleep = mockSleep
+	c.wait = mockWait
 
-	// Case 1: Retry-After <= 120s retries once and succeeds
+	// Case 1: a Retry-After that fits the 30s deadline retries once and succeeds
 	mu.Lock()
 	calls = 0
 	sleepDurations = nil
@@ -248,7 +249,7 @@ func TestGitLab_Transport_RateLimit_TS_03_26(t *testing.T) {
 		t.Errorf("expected exactly one sleep of 11s (Retry-After 10 + 1), got %v", sleepDurations)
 	}
 
-	// Case 2: Retry-After > 120s aborts immediately with ErrRateLimited
+	// Case 2: a Retry-After beyond the deadline aborts immediately with ErrRateLimited
 	err2 := c.do(context.Background(), "GET", "/retry-excessive", nil, nil)
 	if !IsRateLimited(err2) {
 		t.Errorf("expected IsRateLimited(err2) == true, got %v", err2)

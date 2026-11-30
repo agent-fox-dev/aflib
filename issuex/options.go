@@ -46,12 +46,15 @@ type Config struct {
 	UserAgent string
 	// Transport sends every request; nil means http.DefaultTransport.
 	Transport http.RoundTripper
-	// Now is the clock; nil means time.Now.
+	// Now is the clock a rate limit's reset instant is read against; nil
+	// means time.Now.
 	Now func() time.Time
 	// Wait waits d, returning the context's error if the context ends first;
 	// nil means a timer that ends with the context.
 	Wait func(ctx context.Context, d time.Duration) error
-	// Timeout is the deadline of one request; zero means 30 seconds.
+	// Timeout is the one deadline of a request's whole answer, connecting,
+	// reading the body, a rate-limit wait and its retry included; zero means
+	// 30 seconds.
 	Timeout time.Duration
 	// MaxResponseBytes is the body limit of one answer; zero means 8 MiB.
 	MaxResponseBytes int64
@@ -61,9 +64,9 @@ type Config struct {
 	// and the default API URL when nothing else does.
 	RemoteURL string
 
-	// httpClient is the client the Options constructors hand an adapter: the
-	// caller's own, used as is, or their 30-second default. It bounds each
-	// request itself, so no deadline is added to it. New never sets it.
+	// httpClient is the client an Options constructor hands an adapter when
+	// the caller supplies one: it is used as is and bounds each request
+	// itself, so no deadline is added to it. New never sets it.
 	httpClient *http.Client
 }
 
@@ -97,13 +100,15 @@ func (cfg Config) withDefaults() Config {
 }
 
 // connection is the client an adapter sends with and the deadline it puts on
-// each request. The client of the Options constructors bounds its requests
+// each request: one client per issuex client, around the configured
+// transport, following redirects on the request's own origin only, the same
+// for every forge. A client supplied through Options bounds its requests
 // itself, as it always has.
-func (cfg Config) connection(checkRedirect func(*http.Request, []*http.Request) error) (*http.Client, time.Duration) {
+func (cfg Config) connection() (*http.Client, time.Duration) {
 	if cfg.httpClient != nil {
 		return cfg.httpClient, 0
 	}
-	return &http.Client{Transport: cfg.Transport, CheckRedirect: checkRedirect}, cfg.Timeout
+	return &http.Client{Transport: cfg.Transport, CheckRedirect: sameOriginRedirects}, cfg.Timeout
 }
 
 // waitFor waits d, or until ctx ends, and then returns ctx's error.
@@ -185,17 +190,7 @@ func optionsConfig(ft ForgeType, o Options) Config {
 		token = envToken(ft)
 	}
 	// A supplied client is used as is: its timeout, or the lack of one, is
-	// the caller's choice. The default GitLab client does not carry
-	// PRIVATE-TOKEN across a redirect to another host: it is a header of
-	// GitLab's own, which Go does not strip there the way it strips
-	// Authorization.
-	hc := o.HTTPClient
-	if hc == nil {
-		hc = &http.Client{Timeout: defaultTimeout}
-		if ft == ForgeTypeGitLab {
-			hc.CheckRedirect = dropTokenAcrossHosts
-		}
-	}
+	// the caller's choice. Without one, the client is New's.
 	return Config{
 		Forge:      ft,
 		APIURL:     apiURL,
@@ -203,6 +198,6 @@ func optionsConfig(ft ForgeType, o Options) Config {
 		UserAgent:  o.UserAgent,
 		Repo:       o.Repo,
 		RemoteURL:  o.RemoteURL,
-		httpClient: hc,
+		httpClient: o.HTTPClient,
 	}.withDefaults()
 }

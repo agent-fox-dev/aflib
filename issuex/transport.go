@@ -23,10 +23,6 @@ const MaxResponseBodyBytes = 8 << 20
 // MaxResponseBytes is an alias for MaxResponseBodyBytes.
 const MaxResponseBytes = MaxResponseBodyBytes
 
-// maxRateLimitWait is the longest rate-limit backoff a request waits out; a
-// longer one aborts the request instead.
-const maxRateLimitWait = 120 * time.Second
-
 // LimitResponseBody wraps an io.Reader in an io.LimitReader bounded to MaxResponseBodyBytes (8 MB).
 func LimitResponseBody(r io.Reader) io.Reader {
 	return io.LimitReader(r, MaxResponseBodyBytes)
@@ -49,24 +45,60 @@ func ReadResponse(resp *http.Response) ([]byte, error) {
 	return ReadResponseBody(resp.Body)
 }
 
-// forgeHTTP is the one request loop every forge adapter runs on: the bounded
-// body read, the single rate-limit retry with an injectable sleep, and the
-// classification of every failure as an *Error of one kind. What differs
-// between forges is passed in: the headers, the reading of an error answer,
-// and the statuses a forge reports as a conflict. An adapter builds it per
-// request from its own fields, so a sleep set on the adapter later is the
-// one used.
+// maxRedirects is the number of redirects followed for one request.
+const maxRedirects = 10
+
+// errRedirectRefused is the cause of a redirect the client does not follow.
+var errRedirectRefused = errors.New("redirect refused")
+
+// sameOriginRedirects is the redirect policy of every client: a redirect is
+// followed only to the scheme, host and port of the request it answers, at
+// most maxRedirects times for one request. Any other is refused before its
+// target is requested, so the credential header, which Go copies onto a
+// redirect it follows (GitLab's PRIVATE-TOKEN even across hosts), never
+// leaves the configured origin. The refusal does not name the target.
+func sameOriginRedirects(req *http.Request, via []*http.Request) error {
+	if len(via) > maxRedirects {
+		return fmt.Errorf("%w: more than %d redirects", errRedirectRefused, maxRedirects)
+	}
+	if len(via) > 0 && origin(req.URL) != origin(via[0].URL) {
+		return fmt.Errorf("%w: the redirect leaves the scheme, host and port of the request", errRedirectRefused)
+	}
+	return nil
+}
+
+// origin is the scheme, host and port of u, the port made explicit.
+func origin(u *url.URL) string {
+	scheme := strings.ToLower(u.Scheme)
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+}
+
+// forgeHTTP is the one request loop every forge adapter runs on: the one
+// deadline of a request, the bounded body read, the single rate-limit retry
+// within that deadline, and the classification of every failure as an
+// *Error of one kind. What differs between forges is passed in: the headers,
+// the reading of an error answer, and the statuses a forge reports as a
+// conflict.
 type forgeHTTP struct {
 	baseURL string
 	client  *http.Client
-	// sleep waits out a rate-limit backoff in place of wait; set by tests
-	// through SetSleep.
-	sleep func(time.Duration)
 	// wait waits out a rate-limit backoff, ending with the context. If nil,
 	// a timer that ends with the context is used.
 	wait func(context.Context, time.Duration) error
-	// timeout is the deadline of one request, its body read included; zero
-	// adds none.
+	// now is the clock a reset header is read against; nil is time.Now.
+	now func() time.Time
+	// timeout is the deadline of one request, from its first byte sent to
+	// the last byte of its answer read, the rate-limit wait and the retry
+	// included; zero adds none.
 	timeout time.Duration
 	// maxBody is the body limit of one answer; zero is MaxResponseBodyBytes.
 	maxBody int64
@@ -107,14 +139,14 @@ func (a forgeAnswer) rateLimited(status int) bool {
 }
 
 // statedWait is the wait a rate limit states: the seconds of Retry-After,
-// else the time until the reset instant, plus one second; zero when it
-// states none.
-func (a forgeAnswer) statedWait() time.Duration {
+// else the time from now until the reset instant, plus one second; zero when
+// it states none.
+func (a forgeAnswer) statedWait(now time.Time) time.Duration {
 	if n, err := strconv.Atoi(strings.TrimSpace(a.retryAfter)); err == nil && n >= 0 {
 		return time.Duration(n)*time.Second + time.Second
 	}
 	if n, err := strconv.ParseInt(strings.TrimSpace(a.reset), 10, 64); err == nil {
-		if d := time.Until(time.Unix(n, 0)); d > 0 {
+		if d := time.Unix(n, 0).Sub(now); d > 0 {
 			return d + time.Second
 		}
 		return time.Second
@@ -125,12 +157,13 @@ func (a forgeAnswer) statedWait() time.Duration {
 // do sends one request and returns the successful response, whose body has
 // already been read and closed, with that body. Every failure is an *Error,
 // except the caller's context ending, which is returned as the context's
-// error, and a request body that cannot be encoded, which is never sent. A
-// rate-limited answer whose stated wait is within 120 seconds is retried
-// once after sleeping; one that states no wait or a longer one, or a retry
-// that is limited again, is an *Error of KindRateLimited. reqBody may be
-// []byte, string, io.Reader or any value json.Marshal accepts; a 2xx body is
-// decoded into respTarget, or written to it when it is an io.Writer.
+// error, and a request body that cannot be encoded, which is never sent. The
+// request has one deadline for its whole answer. A rate-limited answer whose
+// stated wait fits in what is left of it is retried once after the wait; one
+// that states no wait or a longer one, or a retry that is limited again, is
+// an *Error of KindRateLimited. reqBody may be []byte, string, io.Reader or
+// any value json.Marshal accepts; a 2xx body is decoded into respTarget, or
+// written to it when it is an io.Writer.
 func (h forgeHTTP) do(ctx context.Context, method, path string, reqBody, respTarget any) (*http.Response, []byte, error) {
 	var bodyBytes []byte
 	if reqBody != nil {
@@ -163,19 +196,29 @@ func (h forgeHTTP) do(ctx context.Context, method, path string, reqBody, respTar
 		fullURL = strings.TrimRight(h.baseURL, "/") + p
 	}
 
-	// The rate-limit wait (up to maxRateLimitWait) ends when the run is
-	// cancelled. A sleep injected by a test is called as it is.
-	sleep := h.sleep
-	if sleep == nil {
-		wait := h.wait
-		if wait == nil {
-			wait = waitFor
-		}
-		sleep = func(d time.Duration) { _ = wait(ctx, d) }
+	wait := h.wait
+	if wait == nil {
+		wait = waitFor
+	}
+	now := h.now
+	if now == nil {
+		now = time.Now
+	}
+
+	// One deadline for the whole answer: both attempts and the wait between
+	// them come out of it.
+	reqCtx := ctx
+	if h.timeout > 0 {
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithTimeout(ctx, h.timeout)
+		defer cancel()
 	}
 
 	for attempt := 0; attempt < 2; attempt++ {
-		resp, raw, err := h.attempt(ctx, method, fullURL, path, bodyBytes)
+		if ctx.Err() != nil {
+			return nil, nil, h.cancelled(ctx, method, path)
+		}
+		resp, raw, err := h.attempt(ctx, reqCtx, method, fullURL, path, bodyBytes)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -196,16 +239,16 @@ func (h forgeHTTP) do(ctx context.Context, method, path string, reqBody, respTar
 			return resp, raw, nil
 		}
 
-		e := h.answerError(method, path, resp, raw)
+		e := h.answerError(method, path, resp, raw, now())
 
-		// Rate limiting: wait out a short stated wait and retry once.
-		if e.Kind == KindRateLimited && e.RetryAfter > 0 && attempt == 0 && e.RetryAfter <= maxRateLimitWait {
-			if err := ctx.Err(); err != nil {
-				return nil, nil, err
-			}
-			sleep(e.RetryAfter)
-			if err := ctx.Err(); err != nil {
-				return nil, nil, err
+		// Rate limiting: wait out a stated wait that fits in what is left of
+		// the deadline, and retry once.
+		if e.Kind == KindRateLimited && e.RetryAfter > 0 && attempt == 0 && e.RetryAfter <= timeLeft(reqCtx) {
+			if err := wait(ctx, e.RetryAfter); err != nil {
+				if ctx.Err() != nil {
+					return nil, nil, h.cancelled(ctx, method, path)
+				}
+				return nil, nil, e
 			}
 			continue
 		}
@@ -215,10 +258,25 @@ func (h forgeHTTP) do(ctx context.Context, method, path string, reqBody, respTar
 	return nil, nil, nil
 }
 
+// timeLeft is what is left of ctx's deadline; a context without one leaves
+// the default deadline of one request.
+func timeLeft(ctx context.Context) time.Duration {
+	if deadline, ok := ctx.Deadline(); ok {
+		return time.Until(deadline)
+	}
+	return defaultTimeout
+}
+
+// cancelled is the error of a request whose caller's context ended: the
+// context's own error, not an *Error.
+func (h forgeHTTP) cancelled(ctx context.Context, method, path string) error {
+	return fmt.Errorf("%s %s: %w", method, path, ctx.Err())
+}
+
 // answerError is the *Error of an answer that is not a success: a rate
-// limit, with the wait it states, or kind status, annotated where the
-// status means more than it says.
-func (h forgeHTTP) answerError(method, path string, resp *http.Response, body []byte) *Error {
+// limit, with the wait it states as of now, or kind status, annotated where
+// the status means more than it says.
+func (h forgeHTTP) answerError(method, path string, resp *http.Response, body []byte, now time.Time) *Error {
 	a := h.readAnswer(resp, body)
 	e := &Error{
 		Kind:    KindStatus,
@@ -232,7 +290,7 @@ func (h forgeHTTP) answerError(method, path string, resp *http.Response, body []
 	switch {
 	case a.rateLimited(resp.StatusCode):
 		e.Kind = KindRateLimited
-		e.RetryAfter = a.statedWait()
+		e.RetryAfter = a.statedWait(now)
 	case resp.StatusCode == http.StatusNotFound && !h.authenticated:
 		e.note = "resource may be private and require credentials"
 	case slices.Contains(h.conflicts, resp.StatusCode):
@@ -254,16 +312,9 @@ func (h forgeHTTP) unreadable(method, path string, resp *http.Response, cause er
 	}
 }
 
-// attempt sends the request once and reads its answer, under the deadline of
-// one request, which lasts until the body is read.
-func (h forgeHTTP) attempt(ctx context.Context, method, fullURL, path string, bodyBytes []byte) (*http.Response, []byte, error) {
-	reqCtx := ctx
-	if h.timeout > 0 {
-		var cancel context.CancelFunc
-		reqCtx, cancel = context.WithTimeout(ctx, h.timeout)
-		defer cancel()
-	}
-
+// attempt sends the request once under reqCtx, the request's deadline
+// derived from the caller's ctx, and reads its answer.
+func (h forgeHTTP) attempt(ctx, reqCtx context.Context, method, fullURL, path string, bodyBytes []byte) (*http.Response, []byte, error) {
 	var bodyReader io.Reader
 	if len(bodyBytes) > 0 {
 		bodyReader = bytes.NewReader(bodyBytes)
@@ -331,7 +382,7 @@ func (h forgeHTTP) attempt(ctx context.Context, method, fullURL, path string, bo
 // mistaken for the caller's deadline.
 func (h forgeHTTP) ended(ctx, reqCtx context.Context, method, path string, err error) error {
 	if ctx.Err() != nil {
-		return fmt.Errorf("%s %s: %w", method, path, ctx.Err())
+		return h.cancelled(ctx, method, path)
 	}
 	var ne net.Error
 	if reqCtx.Err() == nil && (!errors.As(err, &ne) || !ne.Timeout()) {

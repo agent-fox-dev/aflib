@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -23,7 +22,6 @@ type gitlabClient struct {
 	userAgent  string
 	httpClient *http.Client
 	repo       Repo
-	sleep      func(time.Duration)
 	// timeout is the deadline of one request; zero leaves it to httpClient.
 	timeout time.Duration
 	// maxBody is the body limit of one answer.
@@ -40,16 +38,12 @@ func NewGitLab(o Options) (Client, error) {
 // newGitLabClient is the GitLab adapter of a resolved Config, which it takes
 // as it is: nothing is read from the environment here. An API URL that lacks
 // /api/v4 gets it, whatever its source.
-//
-// The client does not carry PRIVATE-TOKEN across a redirect to another host:
-// it is a header of GitLab's own, which Go does not strip there the way it
-// strips Authorization.
 func newGitLabClient(cfg Config) (Client, error) {
 	baseURL := strings.TrimRight(cfg.APIURL, "/")
 	if !strings.HasSuffix(baseURL, "/api/v4") {
 		baseURL += "/api/v4"
 	}
-	hc, timeout := cfg.connection(dropTokenAcrossHosts)
+	hc, timeout := cfg.connection()
 	return &gitlabClient{
 		baseURL:    baseURL,
 		token:      cfg.Token,
@@ -74,21 +68,6 @@ func (c *gitlabClient) Close() error {
 	return nil
 }
 
-// SetSleep sets the rate-limit backoff sleep function on the client.
-// If fn is nil, the default wait is used, which ends when the run is cancelled.
-func (c *gitlabClient) SetSleep(fn func(time.Duration)) {
-	// nil restores the default: a wait that ends when the run is cancelled.
-	c.sleep = fn
-}
-
-// SetGitLabSleep sets the rate-limit sleep function on a GitLab Client.
-// It is intended for deterministic testing of rate-limit backoff without delays.
-func SetGitLabSleep(c Client, fn func(time.Duration)) {
-	if gc, ok := c.(*gitlabClient); ok {
-		gc.SetSleep(fn)
-	}
-}
-
 func (c *gitlabClient) do(ctx context.Context, method, path string, reqBody, respTarget any) error {
 	_, err := c.doWithResponse(ctx, method, path, reqBody, respTarget)
 	return err
@@ -107,8 +86,8 @@ func (c *gitlabClient) forge() forgeHTTP {
 	return forgeHTTP{
 		baseURL:       c.baseURL,
 		client:        c.httpClient,
-		sleep:         c.sleep,
 		wait:          c.wait,
+		now:           c.now,
 		timeout:       c.timeout,
 		maxBody:       c.maxBody,
 		authenticated: c.Authenticated(),
@@ -273,17 +252,4 @@ func (c *gitlabClient) GetRepository(ctx context.Context, repo Repo) (Repository
 		AllowSquashMerge: project.SquashOption != "never",
 		AllowRebaseMerge: project.MergeMethod == "rebase_merge" || project.MergeMethod == "ff",
 	}, nil
-}
-
-// dropTokenAcrossHosts is the default GitLab client's redirect policy: Go's
-// own, plus PRIVATE-TOKEN removed when the redirect leaves the host the
-// request was sent to.
-func dropTokenAcrossHosts(req *http.Request, via []*http.Request) error {
-	if len(via) >= 10 {
-		return errors.New("stopped after 10 redirects")
-	}
-	if len(via) > 0 && req.URL.Host != via[0].URL.Host {
-		req.Header.Del("PRIVATE-TOKEN")
-	}
-	return nil
 }

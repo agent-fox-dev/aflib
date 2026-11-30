@@ -3,7 +3,7 @@
   "spec_id": "02",
   "spec_name": "issuex_explicit_client",
   "schema_version": 3,
-  "updated_at": "2026-11-30T18:52:58Z",
+  "updated_at": "2026-11-30T19:03:02Z",
   "tasks": [
     {
       "id": 1,
@@ -265,7 +265,126 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "no_red": "Already delivered by task 1 (d48061f): New(Config) sends every request through Config.Transport with the configured user agent, each forge's own headers, and the credential header only when a token is configured; the extended test (both forges, with and without a token, GetRepository and ReadPullRequest through a recording transport) passes on 7b35b38 before any change.",
+          "tests": [
+            {
+              "test": "./issuex:TestAdaptersShareOneTransportContract",
+              "passed": {
+                "at": "2026-11-30T19:03:00Z",
+                "tree": "a38242c1f7c2683fd8f376f6b58657a0d20d3f05"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./issuex:TestRedirect_SameOriginIsFollowed",
+              "failed": {
+                "at": "2026-11-30T18:59:49Z",
+                "tree": "61e529630223bc8e6f4764f8e893b46081ad532c"
+              },
+              "passed": {
+                "at": "2026-11-30T19:03:00Z",
+                "tree": "a38242c1f7c2683fd8f376f6b58657a0d20d3f05"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "tests": [
+            {
+              "test": "./issuex:TestRedirect_ElsewhereIsRefusedUnrequested",
+              "failed": {
+                "at": "2026-11-30T18:59:49Z",
+                "tree": "61e529630223bc8e6f4764f8e893b46081ad532c"
+              },
+              "passed": {
+                "at": "2026-11-30T19:03:00Z",
+                "tree": "a38242c1f7c2683fd8f376f6b58657a0d20d3f05"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "tests": [
+            {
+              "test": "./issuex:TestRequest_FailsAtTheDeadline",
+              "failed": {
+                "at": "2026-11-30T18:59:49Z",
+                "tree": "61e529630223bc8e6f4764f8e893b46081ad532c"
+              },
+              "passed": {
+                "at": "2026-11-30T19:03:00Z",
+                "tree": "a38242c1f7c2683fd8f376f6b58657a0d20d3f05"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.5",
+          "tests": [
+            {
+              "test": "./issuex:TestRateLimit_WaitsTheStatedWaitAndSendsOnceMore",
+              "failed": {
+                "at": "2026-11-30T18:59:49Z",
+                "tree": "61e529630223bc8e6f4764f8e893b46081ad532c"
+              },
+              "passed": {
+                "at": "2026-11-30T19:03:00Z",
+                "tree": "a38242c1f7c2683fd8f376f6b58657a0d20d3f05"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.6",
+          "tests": [
+            {
+              "test": "./issuex:TestRateLimit_FailsWithoutWaitingWhenNoWaitFits",
+              "failed": {
+                "at": "2026-11-30T18:59:49Z",
+                "tree": "61e529630223bc8e6f4764f8e893b46081ad532c"
+              },
+              "passed": {
+                "at": "2026-11-30T19:03:00Z",
+                "tree": "a38242c1f7c2683fd8f376f6b58657a0d20d3f05"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.7",
+          "no_red": "TestTheRateLimitWaitEndsWithTheCallersContext: already delivered by task 1 (d48061f): the default Config.Wait is a timer that ends with the caller's context and the loop returns the context's error, not an *Error, after one request; it passes on 7b35b38. TestSharedRequestContextCancellation failed first on 7b35b38 (a call whose context was cancelled before it sent one request) and that failing run was recorded before this entry was extended.",
+          "tests": [
+            {
+              "test": "./issuex:TestSharedRequestContextCancellation",
+              "failed": {
+                "at": "2026-11-30T18:59:49Z",
+                "tree": "61e529630223bc8e6f4764f8e893b46081ad532c"
+              },
+              "passed": {
+                "at": "2026-11-30T19:03:00Z",
+                "tree": "a38242c1f7c2683fd8f376f6b58657a0d20d3f05"
+              }
+            },
+            {
+              "test": "./issuex:TestTheRateLimitWaitEndsWithTheCallersContext",
+              "passed": {
+                "at": "2026-11-30T19:03:00Z",
+                "tree": "a38242c1f7c2683fd8f376f6b58657a0d20d3f05"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 4,

@@ -18,7 +18,6 @@ type githubClient struct {
 	userAgent  string
 	httpClient *http.Client
 	repo       Repo
-	sleep      func(time.Duration)
 	// timeout is the deadline of one request; zero leaves it to httpClient.
 	timeout time.Duration
 	// maxBody is the body limit of one answer.
@@ -35,7 +34,7 @@ func NewGitHub(o Options) (Client, error) {
 // newGitHubClient is the GitHub adapter of a resolved Config, which it takes
 // as it is: nothing is read from the environment here.
 func newGitHubClient(cfg Config) (Client, error) {
-	hc, timeout := cfg.connection(nil)
+	hc, timeout := cfg.connection()
 	return &githubClient{
 		baseURL:    strings.TrimRight(cfg.APIURL, "/"),
 		token:      cfg.Token,
@@ -60,21 +59,6 @@ func (c *githubClient) Close() error {
 	return nil
 }
 
-// SetSleep sets the rate-limit backoff sleep function on the client.
-// If fn is nil, the default wait is used, which ends when the run is cancelled.
-func (c *githubClient) SetSleep(fn func(time.Duration)) {
-	// nil restores the default: a wait that ends when the run is cancelled.
-	c.sleep = fn
-}
-
-// SetGitHubSleep sets the rate-limit sleep function on a GitHub Client.
-// It is intended for deterministic testing of rate-limit backoff without delays.
-func SetGitHubSleep(c Client, fn func(time.Duration)) {
-	if gc, ok := c.(*githubClient); ok {
-		gc.SetSleep(fn)
-	}
-}
-
 func (c *githubClient) do(ctx context.Context, method, path string, reqBody, respTarget any) error {
 	_, err := c.doWithResponse(ctx, method, path, reqBody, respTarget)
 	return err
@@ -92,8 +76,8 @@ func (c *githubClient) forge() forgeHTTP {
 	return forgeHTTP{
 		baseURL:       c.baseURL,
 		client:        c.httpClient,
-		sleep:         c.sleep,
 		wait:          c.wait,
+		now:           c.now,
 		timeout:       c.timeout,
 		maxBody:       c.maxBody,
 		authenticated: c.Authenticated(),

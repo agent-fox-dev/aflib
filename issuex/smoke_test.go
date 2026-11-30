@@ -681,18 +681,19 @@ func TestSmoke_RateLimitBackoffAndRetry_TS_02_27(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := issuex.NewGitHub(issuex.Options{
-		BaseURL: srv.URL,
-		Token:   "ghp_mocktoken",
+	c, err := issuex.New(issuex.Config{
+		Forge:  issuex.ForgeTypeGitHub,
+		APIURL: srv.URL,
+		Token:  "ghp_mocktoken",
+		Wait: func(_ context.Context, d time.Duration) error {
+			slept = d
+			sleepCalls++
+			return nil
+		},
 	})
 	if err != nil {
-		t.Fatalf("NewGitHub failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
-
-	issuex.SetGitHubSleep(c, func(d time.Duration) {
-		slept = d
-		sleepCalls++
-	})
 
 	ctx := context.Background()
 	repo, err := c.GetRepository(ctx, issuex.Repo{Owner: "agentfox", Name: "agent-fox"})

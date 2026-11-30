@@ -513,18 +513,19 @@ func TestSmoke_GitLabRateLimitBackoffAndRetry_TS_03_31(t *testing.T) {
 	defer srv.Close()
 
 	// Step 1: caller calls GetRepository on an authenticated GitLab client
-	c, err := issuex.NewGitLab(issuex.Options{
-		BaseURL: srv.URL,
-		Token:   "glpat-tok",
+	// The configured wait records the wait instead of waiting 3 seconds.
+	c, err := issuex.New(issuex.Config{
+		Forge:  issuex.ForgeTypeGitLab,
+		APIURL: srv.URL,
+		Token:  "glpat-tok",
+		Wait: func(_ context.Context, d time.Duration) error {
+			slept = d
+			return nil
+		},
 	})
 	if err != nil {
-		t.Fatalf("NewGitLab failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
-
-	// Inject sleep function to avoid sleeping for real 3 seconds
-	issuex.SetGitLabSleep(c, func(d time.Duration) {
-		slept = d
-	})
 
 	// Step 2-5: GetRepository encounters HTTP 429 with Retry-After 2, sleeps 3s
 	// (the header plus the one second the stated wait adds; see

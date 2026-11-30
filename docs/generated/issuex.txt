@@ -90,14 +90,6 @@ func RegisterAdapter(forge ForgeType, factory func(Config) (Client, error))
     resolved Config: its forge decided and every empty setting filled with its
     default.
 
-func SetGitHubSleep(c Client, fn func(time.Duration))
-    SetGitHubSleep sets the rate-limit sleep function on a GitHub Client. It is
-    intended for deterministic testing of rate-limit backoff without delays.
-
-func SetGitLabSleep(c Client, fn func(time.Duration))
-    SetGitLabSleep sets the rate-limit sleep function on a GitLab Client. It is
-    intended for deterministic testing of rate-limit backoff without delays.
-
 
 TYPES
 
@@ -209,12 +201,15 @@ type Config struct {
 	UserAgent string
 	// Transport sends every request; nil means http.DefaultTransport.
 	Transport http.RoundTripper
-	// Now is the clock; nil means time.Now.
+	// Now is the clock a rate limit's reset instant is read against; nil
+	// means time.Now.
 	Now func() time.Time
 	// Wait waits d, returning the context's error if the context ends first;
 	// nil means a timer that ends with the context.
 	Wait func(ctx context.Context, d time.Duration) error
-	// Timeout is the deadline of one request; zero means 30 seconds.
+	// Timeout is the one deadline of a request's whole answer, connecting,
+	// reading the body, a rate-limit wait and its retry included; zero means
+	// 30 seconds.
 	Timeout time.Duration
 	// MaxResponseBytes is the body limit of one answer; zero means 8 MiB.
 	MaxResponseBytes int64

@@ -86,8 +86,8 @@ func TestGitHub_Constructor_TS_02_2(t *testing.T) {
 	if gh2.userAgent != "agent-fox" {
 		t.Errorf("expected userAgent agent-fox, got %s", gh2.userAgent)
 	}
-	if gh2.httpClient == nil || gh2.httpClient.Timeout != 30*time.Second {
-		t.Errorf("expected httpClient timeout 30s, got %v", gh2.httpClient)
+	if gh2.timeout != 30*time.Second {
+		t.Errorf("expected a 30s request deadline, got %v", gh2.timeout)
 	}
 
 	// GH_TOKEN is the token fallback and api.github.com the base URL fallback.
@@ -216,7 +216,7 @@ func TestGitHub_Headers_TS_02_4(t *testing.T) {
 // Verifies: 02-REQ-7.2, 02-REQ-7.3, 02-REQ-7.6
 func TestGitHub_Transport_RateLimit_TS_02_22(t *testing.T) {
 	var slept time.Duration
-	sleepFn := func(d time.Duration) { slept = d }
+	waitFn := func(_ context.Context, d time.Duration) error { slept = d; return nil }
 
 	// Case 1: 429 with 5-second backoff succeeds on retry
 	attempts := 0
@@ -233,7 +233,7 @@ func TestGitHub_Transport_RateLimit_TS_02_22(t *testing.T) {
 	defer srv1.Close()
 
 	c1 := newTestGitHubClient(Options{BaseURL: srv1.URL, Token: "tok"})
-	c1.sleep = sleepFn
+	c1.wait = waitFn
 	_, err1 := c1.GetRepository(context.Background(), Repo{Owner: "o", Name: "r"})
 	if err1 != nil {
 		t.Errorf("expected err1 == nil, got %v", err1)
@@ -245,7 +245,7 @@ func TestGitHub_Transport_RateLimit_TS_02_22(t *testing.T) {
 		t.Errorf("expected slept around 5s-6s, got %v", slept)
 	}
 
-	// Case 2: 403 quota exhaustion with > 120s backoff aborts immediately
+	// Case 2: 403 quota exhaustion with a reset beyond the deadline aborts immediately
 	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Remaining", "0")
 		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(200*time.Second).Unix(), 10))
@@ -254,7 +254,7 @@ func TestGitHub_Transport_RateLimit_TS_02_22(t *testing.T) {
 	defer srv2.Close()
 
 	c2 := newTestGitHubClient(Options{BaseURL: srv2.URL, Token: "tok"})
-	c2.sleep = sleepFn
+	c2.wait = waitFn
 	_, err2 := c2.GetRepository(context.Background(), Repo{Owner: "o", Name: "r"})
 	if !IsRateLimited(err2) {
 		t.Errorf("expected IsRateLimited(err2) == true, got %v", err2)
@@ -299,7 +299,7 @@ func TestGitHub_Transport_ErrorFormat_TS_02_23(t *testing.T) {
 		}
 
 		resp := &http.Response{StatusCode: http.StatusUnprocessableEntity, Header: http.Header{}}
-		httpErr := forgeHTTP{readAnswer: readGitHubAnswer, authenticated: true}.answerError("POST", "/repos/o/r/labels", resp, payload)
+		httpErr := forgeHTTP{readAnswer: readGitHubAnswer, authenticated: true}.answerError("POST", "/repos/o/r/labels", resp, payload, time.Now())
 		expectedPrefix := msg
 		if !strings.Contains(httpErr.Error(), expectedPrefix) {
 			return false
