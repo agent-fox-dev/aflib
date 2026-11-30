@@ -1,7 +1,10 @@
 package issuex
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -219,10 +222,157 @@ func validDeliveryID(id string) bool {
 }
 
 // Reduce reduces a delivery's body to the repository, the sender and
-// forge-neutral events. Until the forges' events are mapped, every body
-// reduces to no events.
+// forge-neutral events.
+//
+// A body that is not exactly one JSON object, with nothing but whitespace
+// after it, is refused whatever the event name, with a *DeliveryError of
+// ErrDeliveryMalformed whose Field is "body". The repository is the string at
+// RepositoryField and the sender the first string among SenderFields; either
+// is empty when the body does not give it, which is no error. The events are
+// what Events makes of the body, none when Events is nil; an event or action
+// the forge does not map gives none. A body Events refuses, for a required
+// field that is absent or of another JSON type, gives its error. Every
+// refusal gives the zero Reduction. No text is cut and no event dropped:
+// size limits are the consumer's (ADR 05).
 func (s *WebhookScheme) Reduce(event string, body []byte) (Reduction, error) {
-	return Reduction{}, nil
+	p, err := decodePayload(body)
+	if err != nil || s == nil {
+		return Reduction{}, err
+	}
+	r := Reduction{Repository: p.optionalString(s.RepositoryField)}
+	for _, field := range s.SenderFields {
+		if sender, ok := p.stringAt(field); ok {
+			r.Sender = sender
+			break
+		}
+	}
+	if s.Events != nil {
+		events, err := s.Events(event, body)
+		if err != nil {
+			return Reduction{}, err
+		}
+		r.Events = events
+	}
+	return r, nil
+}
+
+// payload is a delivery body read as one JSON object, its numbers kept as
+// json.Number so an integer is told from a fraction.
+type payload map[string]any
+
+// malformed is the refusal of a body for field.
+func malformed(field string) error {
+	return &DeliveryError{Field: field, Err: ErrDeliveryMalformed}
+}
+
+// decodePayload reads body as exactly one JSON object, with nothing but
+// whitespace after it; anything else is malformed, naming "body". Every
+// scheme reads its bodies through it, so every forge refuses the same bodies.
+func decodePayload(body []byte) (payload, error) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, malformed("body")
+	}
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return nil, malformed("body")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, malformed("body")
+	}
+	return obj, nil
+}
+
+// lookup is the value at a dotted path ("issue.number") and whether it is
+// present; a JSON null is present, with a nil value.
+func (p payload) lookup(path string) (any, bool) {
+	if path == "" {
+		return nil, false
+	}
+	var v any = map[string]any(p)
+	for name := range strings.SplitSeq(path, ".") {
+		obj, ok := v.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		if v, ok = obj[name]; !ok {
+			return nil, false
+		}
+	}
+	return v, true
+}
+
+// stringAt is the string at path, and whether there is one.
+func (p payload) stringAt(path string) (string, bool) {
+	v, _ := p.lookup(path)
+	s, ok := v.(string)
+	return s, ok
+}
+
+// optionalString is the string at path; empty when the field is absent or
+// of another JSON type.
+func (p payload) optionalString(path string) string {
+	s, _ := p.stringAt(path)
+	return s
+}
+
+// optionalBool is the boolean at path; false when the field is absent or of
+// another JSON type.
+func (p payload) optionalBool(path string) bool {
+	b, _ := p.lookup(path)
+	v, ok := b.(bool)
+	return ok && v
+}
+
+// has reports whether the field at path is present and not null.
+func (p payload) has(path string) bool {
+	v, ok := p.lookup(path)
+	return ok && v != nil
+}
+
+// requiredString is the string at path; a field absent or of another JSON
+// type is malformed, naming path.
+func (p payload) requiredString(path string) (string, error) {
+	s, ok := p.stringAt(path)
+	if !ok {
+		return "", malformed(path)
+	}
+	return s, nil
+}
+
+// requiredInt is the integer at path; a field absent, of another JSON type
+// or a number that is not an integer ("42", 4.5) is malformed, naming path.
+func (p payload) requiredInt(path string) (int, error) {
+	v, _ := p.lookup(path)
+	n, ok := v.(json.Number)
+	if !ok {
+		return 0, malformed(path)
+	}
+	i, err := n.Int64()
+	if err != nil || int64(int(i)) != i {
+		return 0, malformed(path)
+	}
+	return int(i), nil
+}
+
+// names is the string member field of each object in the array at path
+// ("issue.labels", "name"), in the array's order. An array that is absent
+// or of another JSON type gives none, and an element without a string field
+// is passed over.
+func (p payload) names(path, field string) []string {
+	v, _ := p.lookup(path)
+	items, _ := v.([]any)
+	var out []string
+	for _, item := range items {
+		if obj, ok := item.(map[string]any); ok {
+			if name, ok := obj[field].(string); ok {
+				out = append(out, name)
+			}
+		}
+	}
+	return out
 }
 
 // clone is a copy of the scheme that shares no slice with it, so changing

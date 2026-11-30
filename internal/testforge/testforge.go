@@ -15,6 +15,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -100,6 +101,8 @@ func registration() issuex.Forge {
 // webhook is the test forge's webhook scheme, its own and none of GitHub's
 // or GitLab's: a delivery is the test forge's when it carries TokenHeader,
 // whose value is the secret itself, so the headers alone authenticate it.
+// Its bodies name the repository at repository.path and the sender at
+// sender.login.
 func webhook() *issuex.WebhookScheme {
 	return &issuex.WebhookScheme{
 		Header:   TokenHeader,
@@ -107,9 +110,59 @@ func webhook() *issuex.WebhookScheme {
 		Authenticates: func(token string, _ []byte, secret string) bool {
 			return subtle.ConstantTimeCompare([]byte(token), []byte(secret)) == 1
 		},
-		IDHeaders:   []string{DeliveryHeader},
-		EventHeader: EventHeader,
+		IDHeaders:       []string{DeliveryHeader},
+		EventHeader:     EventHeader,
+		RepositoryField: "repository.path",
+		SenderFields:    []string{"sender.login"},
+		Events:          events,
 	}
+}
+
+// ticketEvent is the event name of the one delivery the test forge maps: a
+// ticket's, whose body is
+//
+//	{"action": "opened", "ticket": {"number": 1, "url": "...", "title": "..."}, ...}
+const ticketEvent = "ticket"
+
+// ticketBody is what the test forge reads of a ticket delivery's body.
+type ticketBody struct {
+	Action string `json:"action"`
+	Ticket struct {
+		Number *int   `json:"number"`
+		URL    string `json:"url"`
+		Title  string `json:"title"`
+	} `json:"ticket"`
+}
+
+// events reduces a body issuex has already read as one JSON object: an
+// opened ticket is one issue opened event, which requires the ticket's
+// number; every other event or action is none. A field of another JSON type
+// is refused, naming it.
+func events(event string, body []byte) ([]issuex.Event, error) {
+	if event != ticketEvent {
+		return nil, nil
+	}
+	var b ticketBody
+	if err := json.Unmarshal(body, &b); err != nil {
+		var te *json.UnmarshalTypeError
+		if errors.As(err, &te) && te.Field != "" {
+			return nil, &issuex.DeliveryError{Field: te.Field, Err: issuex.ErrDeliveryMalformed}
+		}
+		return nil, &issuex.DeliveryError{Field: "body", Err: issuex.ErrDeliveryMalformed}
+	}
+	if b.Action != "opened" {
+		return nil, nil
+	}
+	if b.Ticket.Number == nil {
+		return nil, &issuex.DeliveryError{Field: "ticket.number", Err: issuex.ErrDeliveryMalformed}
+	}
+	return []issuex.Event{{
+		Kind:   issuex.EventIssue,
+		Action: b.Action,
+		Number: *b.Ticket.Number,
+		URL:    b.Ticket.URL,
+		Title:  b.Ticket.Title,
+	}}, nil
 }
 
 func namesTestForge(s string) bool {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -95,6 +96,59 @@ func TestDeliveryForge_AnswersTheFirstForgeWhoseSchemeRecognisesTheHeaders(t *te
 			f.Webhook.Header = "X-Changed"
 			if again, _ := issuex.DeliveryForge(tc.h); again.Name != tc.want {
 				t.Errorf("DeliveryForge(%v) = %q after a change to an earlier answer, want %q", tc.h, again.Name, tc.want)
+			}
+		})
+	}
+}
+
+// A forge registered outside issuex reduces its own payload by the rules
+// every forge shares: the body is read as one JSON object, the repository and
+// the sender come from the fields its scheme names, and a body its mapping
+// cannot read is refused naming the field.
+func TestWebhookScheme_ReducesTheTestForgesOwnPayloadByTheSharedRules(t *testing.T) {
+	f, ok := issuex.DeliveryForge(http.Header{testforge.TokenHeader: {"s"}})
+	if !ok || f.Name != testforge.Name {
+		t.Fatalf("DeliveryForge(the test forge's token header) = %q, %v; want testforge", f.Name, ok)
+	}
+	const ticket = `"ticket":{"number":1,"url":"https://testforge.example.com/o/r/tickets/1","title":"A bug"}`
+	const named = `"repository":{"path":"o/r"},"sender":{"login":"ada"}`
+	opened := issuex.Event{Kind: issuex.EventIssue, Action: "opened", Number: 1, URL: "https://testforge.example.com/o/r/tickets/1", Title: "A bug"}
+	for _, tc := range []struct {
+		name               string
+		event, body        string
+		events             []issuex.Event
+		repository, sender string
+		field              string // the field a refusal names; empty when the body reduces
+	}{
+		{"an opened ticket", "ticket", `{"action":"opened",` + ticket + `,` + named + `}`, []issuex.Event{opened}, "o/r", "ada", ""},
+		{"an opened ticket naming no repository or sender", "ticket", `{"action":"opened",` + ticket + `}`, []issuex.Event{opened}, "", "", ""},
+		{"a closed ticket", "ticket", `{"action":"closed",` + ticket + `,` + named + `}`, nil, "o/r", "ada", ""},
+		{"another event", "build", `{"action":"opened",` + ticket + `,` + named + `}`, nil, "o/r", "ada", ""},
+		{"an opened ticket without its number", "ticket", `{"action":"opened","ticket":{"title":"A bug"},` + named + `}`, nil, "", "", "ticket.number"},
+		{"an opened ticket whose number is a string", "ticket", `{"action":"opened","ticket":{"number":"1"},` + named + `}`, nil, "", "", "ticket.number"},
+		{"an array", "ticket", `[]`, nil, "", "", "body"},
+		{"two objects", "ticket", `{} {}`, nil, "", "", "body"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := f.Webhook.Reduce(tc.event, []byte(tc.body))
+			if tc.field != "" {
+				var e *issuex.DeliveryError
+				if !errors.As(err, &e) || !errors.Is(err, issuex.ErrDeliveryMalformed) || e.Field != tc.field {
+					t.Fatalf("Reduce(%s) error = %v, want a *DeliveryError of ErrDeliveryMalformed naming %s", tc.name, err, tc.field)
+				}
+				if r.Repository != "" || r.Sender != "" || r.Events != nil {
+					t.Errorf("Reduce(%s) = %+v, want the zero Reduction", tc.name, r)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Reduce(%s) error = %v, want nil", tc.name, err)
+			}
+			if r.Repository != tc.repository || r.Sender != tc.sender {
+				t.Errorf("Reduce(%s) gave repository %q, sender %q; want %q, %q", tc.name, r.Repository, r.Sender, tc.repository, tc.sender)
+			}
+			if len(r.Events) != len(tc.events) || (len(tc.events) == 1 && !reflect.DeepEqual(r.Events[0], tc.events[0])) {
+				t.Errorf("Reduce(%s) gave events %+v, want %+v", tc.name, r.Events, tc.events)
 			}
 		})
 	}

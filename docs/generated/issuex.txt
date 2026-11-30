@@ -944,8 +944,18 @@ func (s *WebhookScheme) Recognises(h http.Header) bool
 
 func (s *WebhookScheme) Reduce(event string, body []byte) (Reduction, error)
     Reduce reduces a delivery's body to the repository, the sender and
-    forge-neutral events. Until the forges' events are mapped, every body
-    reduces to no events.
+    forge-neutral events.
+
+    A body that is not exactly one JSON object, with nothing but whitespace
+    after it, is refused whatever the event name, with a *DeliveryError of
+    ErrDeliveryMalformed whose Field is "body". The repository is the string
+    at RepositoryField and the sender the first string among SenderFields;
+    either is empty when the body does not give it, which is no error. The
+    events are what Events makes of the body, none when Events is nil; an event
+    or action the forge does not map gives none. A body Events refuses, for a
+    required field that is absent or of another JSON type, gives its error.
+    Every refusal gives the zero Reduction. No text is cut and no event dropped:
+    size limits are the consumer's (ADR 05).
 
 func (s *WebhookScheme) Verify(h http.Header, body []byte, secret string) (Delivery, error)
     Verify authenticates a delivery under secret and gives its id and event

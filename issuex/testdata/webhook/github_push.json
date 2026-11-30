@@ -1,0 +1,13 @@
+{
+  "ref": "refs/heads/main",
+  "before": "aaa",
+  "after": "bbb",
+  "created": false,
+  "deleted": false,
+  "forced": false,
+  "commits": [
+    {"id": "bbb", "message": "Fix the bug", "author": {"name": "Ada", "username": "ada"}}
+  ],
+  "repository": {"id": 1296269, "name": "r", "full_name": "o/r", "private": false, "html_url": "https://github.com/o/r"},
+  "sender": {"login": "ada", "id": 1, "type": "User"}
+}

@@ -1,8 +1,11 @@
 package issuex
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -66,6 +69,59 @@ func assertIdentityRefused(t *testing.T, d Delivery, err error, field string) {
 	}
 }
 
+// webhookFixture is the payload fixture name under testdata/webhook.
+func webhookFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "webhook", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// editedBody is body, one JSON object, after edit has changed it; an edit
+// may set a member to any value, a json.RawMessage included, or delete it.
+func editedBody(t *testing.T, body []byte, edit func(map[string]any)) []byte {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatal(err)
+	}
+	edit(m)
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// object is the member name of m, which must be an object.
+func object(t *testing.T, m map[string]any, name string) map[string]any {
+	t.Helper()
+	o, ok := m[name].(map[string]any)
+	if !ok {
+		t.Fatalf("member %q is %T, want an object", name, m[name])
+	}
+	return o
+}
+
+// assertMalformed fails the test unless Reduce refused the body as
+// malformed: the zero Reduction and a *DeliveryError of ErrDeliveryMalformed
+// naming field.
+func assertMalformed(t *testing.T, r Reduction, err error, field string) {
+	t.Helper()
+	var e *DeliveryError
+	if !errors.As(err, &e) || !errors.Is(err, ErrDeliveryMalformed) {
+		t.Fatalf("Reduce error = %v, want a *DeliveryError of ErrDeliveryMalformed", err)
+	}
+	if e.Field != field {
+		t.Errorf("DeliveryError.Field = %q, want %q", e.Field, field)
+	}
+	if r.Repository != "" || r.Sender != "" || r.Events != nil {
+		t.Errorf("Reduce gave %+v, want the zero Reduction", r)
+	}
+}
+
 func TestWebhookScheme_RecognisesTheForgesHeaderInAnyLetterCase(t *testing.T) {
 	github, gitlab := webhookOf(t, ForgeTypeGitHub), webhookOf(t, ForgeTypeGitLab)
 	setLower := http.Header{}
@@ -112,5 +168,43 @@ func TestWebhookScheme_SaysWhetherHeadersAloneAuthenticate(t *testing.T) {
 	d, err := gitlab.Verify(h, nil, "s3cret")
 	if err != nil || d.ID == "" {
 		t.Errorf("GitLab's scheme Verify(valid headers, nil body) = %+v, %v; want a delivery with an id", d, err)
+	}
+}
+
+// Whatever the event name, and whether or not the forge maps it, a body that
+// is not exactly one JSON object is refused before anything is read from it.
+func TestWebhookScheme_RefusesABodyThatIsNotOneJSONObject(t *testing.T) {
+	github, gitlab := webhookOf(t, ForgeTypeGitHub), webhookOf(t, ForgeTypeGitLab)
+	events := []struct {
+		forge  string
+		scheme *WebhookScheme
+		event  string
+	}{
+		{"GitHub", github, "issues"},
+		{"GitLab", gitlab, "Issue Hook"},
+		{"GitHub", github, "ping"},
+	}
+	for _, body := range []struct{ name, body string }{
+		{"an empty body", ""},
+		{"only whitespace", " \n"},
+		{"an array", "[]"},
+		{"a string", `"x"`},
+		{"null", "null"},
+		{"a cut object", `{"action":`},
+		{"two objects", "{} {}"},
+		{"an object and a letter", "{}x"},
+	} {
+		for _, ev := range events {
+			t.Run(body.name+", "+ev.forge+" "+ev.event, func(t *testing.T) {
+				r, err := ev.scheme.Reduce(ev.event, []byte(body.body))
+				assertMalformed(t, r, err, "body")
+			})
+		}
+	}
+	for _, body := range []string{"{}", " {}\n"} {
+		r, err := github.Reduce("ping", []byte(body))
+		if err != nil || len(r.Events) != 0 {
+			t.Errorf("Reduce(ping, %q) = %+v, %v; want no events and no error", body, r, err)
+		}
 	}
 }

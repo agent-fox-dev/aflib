@@ -1,0 +1,21 @@
+{
+  "action": "created",
+  "issue": {
+    "number": 7,
+    "html_url": "https://github.com/o/r/pull/7",
+    "title": "Fix the bug",
+    "state": "open",
+    "pull_request": {
+      "url": "https://api.github.com/repos/o/r/pulls/7",
+      "html_url": "https://github.com/o/r/pull/7"
+    }
+  },
+  "comment": {
+    "id": 1002,
+    "html_url": "https://github.com/o/r/pull/7#issuecomment-1002",
+    "body": "Looks right.",
+    "user": {"login": "ada", "id": 1}
+  },
+  "repository": {"id": 1296269, "name": "r", "full_name": "o/r", "private": false, "html_url": "https://github.com/o/r"},
+  "sender": {"login": "ada", "id": 1, "type": "User"}
+}
