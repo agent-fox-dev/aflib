@@ -3,11 +3,147 @@
   "spec_id": "05",
   "spec_name": "issuex_webhook_deliveries",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-11-30T21:15:33Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./issuex:TestWebhookScheme_RecognisesTheForgesHeaderInAnyLetterCase",
+              "failed": {
+                "at": "2026-11-30T21:13:31Z",
+                "tree": "d207a5b8be01ed18d51bfdcaa4e1b030a187e474"
+              },
+              "passed": {
+                "at": "2026-11-30T21:15:33Z",
+                "tree": "f030fe94ed3d02d51cd150f8484264dc1ad609ef"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./issuex:TestWebhookScheme_SaysWhetherHeadersAloneAuthenticate",
+              "failed": {
+                "at": "2026-11-30T21:13:31Z",
+                "tree": "d207a5b8be01ed18d51bfdcaa4e1b030a187e474"
+              },
+              "passed": {
+                "at": "2026-11-30T21:15:33Z",
+                "tree": "f030fe94ed3d02d51cd150f8484264dc1ad609ef"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./issuex:TestDeliveryForge_AnswersTheFirstForgeWhoseSchemeRecognisesTheHeaders",
+              "failed": {
+                "at": "2026-11-30T21:13:31Z",
+                "tree": "d207a5b8be01ed18d51bfdcaa4e1b030a187e474"
+              },
+              "passed": {
+                "at": "2026-11-30T21:15:33Z",
+                "tree": "f030fe94ed3d02d51cd150f8484264dc1ad609ef"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubWebhook_VerifiesTheDocumentedTestVector",
+              "failed": {
+                "at": "2026-11-30T21:13:31Z",
+                "tree": "d207a5b8be01ed18d51bfdcaa4e1b030a187e474"
+              },
+              "passed": {
+                "at": "2026-11-30T21:15:33Z",
+                "tree": "f030fe94ed3d02d51cd150f8484264dc1ad609ef"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubWebhook_RefusesWhatDoesNotVerifyWithOneMessage",
+              "failed": {
+                "at": "2026-11-30T21:13:31Z",
+                "tree": "d207a5b8be01ed18d51bfdcaa4e1b030a187e474"
+              },
+              "passed": {
+                "at": "2026-11-30T21:15:33Z",
+                "tree": "f030fe94ed3d02d51cd150f8484264dc1ad609ef"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLabWebhook_RefusesWhatDoesNotVerifyWithOneMessage",
+              "failed": {
+                "at": "2026-11-30T21:13:31Z",
+                "tree": "d207a5b8be01ed18d51bfdcaa4e1b030a187e474"
+              },
+              "passed": {
+                "at": "2026-11-30T21:15:33Z",
+                "tree": "f030fe94ed3d02d51cd150f8484264dc1ad609ef"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabWebhook_VerifiesTheTokenAndPrefersTheIdempotencyKey",
+              "failed": {
+                "at": "2026-11-30T21:13:31Z",
+                "tree": "d207a5b8be01ed18d51bfdcaa4e1b030a187e474"
+              },
+              "passed": {
+                "at": "2026-11-30T21:15:33Z",
+                "tree": "f030fe94ed3d02d51cd150f8484264dc1ad609ef"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubWebhook_RefusesAVerifiedDeliveryWithoutIdentity",
+              "failed": {
+                "at": "2026-11-30T21:13:31Z",
+                "tree": "d207a5b8be01ed18d51bfdcaa4e1b030a187e474"
+              },
+              "passed": {
+                "at": "2026-11-30T21:15:33Z",
+                "tree": "f030fe94ed3d02d51cd150f8484264dc1ad609ef"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLabWebhook_RefusesAVerifiedDeliveryWithoutIdentity",
+              "failed": {
+                "at": "2026-11-30T21:13:31Z",
+                "tree": "d207a5b8be01ed18d51bfdcaa4e1b030a187e474"
+              },
+              "passed": {
+                "at": "2026-11-30T21:15:33Z",
+                "tree": "f030fe94ed3d02d51cd150f8484264dc1ad609ef"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,

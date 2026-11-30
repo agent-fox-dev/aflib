@@ -3,6 +3,7 @@ package issuex
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -55,13 +56,11 @@ type Forge struct {
 	// New builds the forge's client from a resolved Config: its forge
 	// decided and every empty setting filled with its default.
 	New func(cfg Config) (Client, error)
-	// Webhook is how the forge's webhook deliveries are recognised and read;
-	// nil when the forge has none.
+	// Webhook is the scheme of the forge's webhook deliveries: how they are
+	// recognised, verified and reduced to forge-neutral events. Nil when the
+	// forge has none; DeliveryForge passes over such a forge.
 	Webhook *WebhookScheme
 }
-
-// WebhookScheme is how a forge's webhook deliveries are recognised and read.
-type WebhookScheme struct{}
 
 // Operation is one operation of Client that sends a request to the forge,
 // named as the Client method is. Authenticated and Close send nothing and are
@@ -127,6 +126,7 @@ func Register(f Forge) {
 		panic(fmt.Sprintf("issuex: cannot register forge %q: the registration has no New", string(f.Name)))
 	}
 	f.Operations = slices.Clone(f.Operations)
+	f.Webhook = f.Webhook.clone()
 
 	registryMu.Lock()
 	defer registryMu.Unlock()
@@ -159,8 +159,32 @@ func Forges() []Forge {
 	out := slices.Clone(registry)
 	for i := range out {
 		out[i].Operations = slices.Clone(out[i].Operations)
+		out[i].Webhook = out[i].Webhook.clone()
 	}
 	return out
+}
+
+// DeliveryForge is the registration of the forge whose webhook scheme
+// recognises a delivery's headers: the first in registration order, so
+// headers carrying both GitHub's and GitLab's header are GitHub's. A forge
+// registered without a scheme is passed over. False, with the zero Forge,
+// when no scheme recognises the headers. The delivery still has to verify.
+//
+// The answer is a copy, like those of Forges: changing it changes no
+// registration. The schemes run outside the registry's lock, as the other
+// rules of a registration do.
+func DeliveryForge(h http.Header) (Forge, bool) {
+	registryMu.RLock()
+	all := slices.Clone(registry)
+	registryMu.RUnlock()
+	for _, f := range all {
+		if f.Webhook != nil && f.Webhook.Recognises(h) {
+			f.Operations = slices.Clone(f.Operations)
+			f.Webhook = f.Webhook.clone()
+			return f, true
+		}
+	}
+	return Forge{}, false
 }
 
 // registered is the registration of the forge named name; false when no

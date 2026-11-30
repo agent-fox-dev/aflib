@@ -48,11 +48,55 @@ func TestForges_ReturnsCopies(t *testing.T) {
 	if len(fs) == 0 || len(fs[0].Operations) == 0 {
 		t.Fatalf("Forges() = %v, want github first with its operations", fs)
 	}
+	if fs[0].Webhook == nil || len(fs[0].Webhook.IDHeaders) == 0 {
+		t.Fatalf("Forges()[0] has webhook scheme %v, want github's with its id headers", fs[0].Webhook)
+	}
 	fs[0].Name = "changed"
 	fs[0].Operations[0] = "Changed"
+	fs[0].Webhook.Header = "X-Changed"
+	fs[0].Webhook.IDHeaders[0] = "X-Changed"
 	again := issuex.Forges()
 	if again[0].Name != issuex.ForgeTypeGitHub || again[0].Operations[0] == "Changed" {
 		t.Errorf("Forges()[0] = %s with operations %v after a change to an earlier copy, want github's own", again[0].Name, again[0].Operations)
+	}
+	if w := again[0].Webhook; w.Header == "X-Changed" || w.IDHeaders[0] == "X-Changed" {
+		t.Errorf("Forges()[0] has webhook header %s and id headers %v after a change to an earlier copy, want github's own", w.Header, w.IDHeaders)
+	}
+}
+
+// The first forge in registration order whose scheme recognises the headers
+// is the delivery's, so a delivery carrying GitHub's and GitLab's headers is
+// GitHub's; a forge registered without a scheme is passed over.
+func TestDeliveryForge_AnswersTheFirstForgeWhoseSchemeRecognisesTheHeaders(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		h    http.Header
+		want issuex.ForgeType // empty for none
+	}{
+		{"GitHub's signature header", http.Header{"X-Hub-Signature-256": {"sha256=00"}}, issuex.ForgeTypeGitHub},
+		{"GitLab's token header", http.Header{"X-Gitlab-Token": {"s"}}, issuex.ForgeTypeGitLab},
+		{"the test forge's token header", http.Header{testforge.TokenHeader: {"s"}}, testforge.Name},
+		{"GitHub's and GitLab's headers", http.Header{"X-Hub-Signature-256": {"sha256=00"}, "X-Gitlab-Token": {"s"}}, issuex.ForgeTypeGitHub},
+		{"only an Authorization header", http.Header{"Authorization": {"Bearer t"}}, ""},
+		{"no headers", http.Header{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, ok := issuex.DeliveryForge(tc.h)
+			if ok != (tc.want != "") || f.Name != tc.want {
+				t.Fatalf("DeliveryForge(%v) = %q, %v; want %q, %v", tc.h, f.Name, ok, tc.want, tc.want != "")
+			}
+			if !ok {
+				if f.Webhook != nil || f.New != nil {
+					t.Errorf("DeliveryForge(%v) = %+v, want the zero Forge", tc.h, f)
+				}
+				return
+			}
+			// The answer is a copy: changing its scheme changes no registration.
+			f.Webhook.Header = "X-Changed"
+			if again, _ := issuex.DeliveryForge(tc.h); again.Name != tc.want {
+				t.Errorf("DeliveryForge(%v) = %q after a change to an earlier answer, want %q", tc.h, again.Name, tc.want)
+			}
+		})
 	}
 }
 

@@ -13,6 +13,7 @@ package testforge
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,6 +32,14 @@ const Name issuex.ForgeType = "testforge"
 // MaxBodyLength is the test forge's body limit, in code points: small, so a
 // test reaches it with a short text.
 const MaxBodyLength = 10
+
+// The headers of the test forge's webhook deliveries: the token that
+// authenticates a delivery, its id and its event name.
+const (
+	TokenHeader    = "X-Testforge-Token"
+	DeliveryHeader = "X-Testforge-Delivery"
+	EventHeader    = "X-Testforge-Event"
+)
 
 // publicHost is the host whose API is the default when no host is known.
 const publicHost = "testforge.example.com"
@@ -83,7 +92,23 @@ func registration() issuex.Forge {
 			issuex.OperationPostReviewComment,
 			issuex.OperationClosePullRequest,
 		},
-		New: newClient,
+		New:     newClient,
+		Webhook: webhook(),
+	}
+}
+
+// webhook is the test forge's webhook scheme, its own and none of GitHub's
+// or GitLab's: a delivery is the test forge's when it carries TokenHeader,
+// whose value is the secret itself, so the headers alone authenticate it.
+func webhook() *issuex.WebhookScheme {
+	return &issuex.WebhookScheme{
+		Header:   TokenHeader,
+		ByHeader: true,
+		Authenticates: func(token string, _ []byte, secret string) bool {
+			return subtle.ConstantTimeCompare([]byte(token), []byte(secret)) == 1
+		},
+		IDHeaders:   []string{DeliveryHeader},
+		EventHeader: EventHeader,
 	}
 }
 

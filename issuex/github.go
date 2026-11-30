@@ -44,6 +44,7 @@ func githubForge() Forge {
 		IssueURL:         githubIssueURL,
 		ParseIssueURL:    func(u *url.URL) (IssueRef, bool) { return parseThreadURL(u, true) },
 		New:              newGitHubClient,
+		Webhook:          githubWebhook(),
 	}
 }
 
