@@ -1,0 +1,474 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "05",
+  "spec_name": "issuex_webhook_deliveries",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "Recognition",
+      "rationale": "A server with one ingress for every forge has to learn from the headers alone whose delivery it holds, and whether it may refuse it before reading the body.",
+      "system": "forge adapter",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "event_driven",
+          "condition": "a caller gives a forge's webhook scheme the headers of a delivery",
+          "action": "say whether the delivery is in the forge's scheme: GitHub's when the header X-Hub-Signature-256 is present, GitLab's when the header X-Gitlab-Token is present, whatever the header name's letter case and the header's value",
+          "contract": "Recognises returns true exactly in those cases; it reads no body and needs no secret",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in a new issuex/webhook_test.go, a table over headers {X-Hub-Signature-256: sha256=00 -> github yes, gitlab no; x-hub-signature-256 set through http.Header.Set -> github yes; X-Gitlab-Token: s -> gitlab yes, github no; X-Hub-Signature (the SHA-1 header) only -> neither; X-GitHub-Event without a signature -> neither; no headers -> neither; both headers -> both}: assert github.Webhook.Recognises(h) and gitlab.Webhook.Recognises(h) equal the row"
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "ubiquitous",
+          "action": "say for each scheme whether it authenticates a delivery by its headers alone: GitLab's does, GitHub's, which signs the body, does not",
+          "contract": "HeaderOnly returns true for GitLab's scheme and false for GitHub's; a header-only scheme verifies with a nil body",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/webhook_test.go: assert gitlab.Webhook.HeaderOnly() and !github.Webhook.HeaderOnly(); d, err = gitlab.Webhook.Verify(validGitLabHeaders, nil, secret); assert err == nil and d.ID != ''"
+          }
+        },
+        {
+          "id": "REQ-1.3",
+          "pattern": "event_driven",
+          "condition": "a caller asks issuex.DeliveryForge for the forge of a delivery's headers",
+          "system": "issuex registry",
+          "action": "answer the first forge in registration order whose webhook scheme recognises the headers, passing over a forge registered without a scheme",
+          "contract": "the forge's registration and true; the zero registration and false when no scheme recognises the headers; headers carrying both GitHub's and GitLab's header answer github",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "the external test package issuex_test imports internal/testforge, registered with a scheme that recognises the header X-Testforge-Token"
+            ],
+            "pseudocode": "in the external test file of package issuex_test beside issuex/registry_test.go, a table over {X-Hub-Signature-256 -> github, X-Gitlab-Token -> gitlab, X-Testforge-Token -> testforge, both GitHub's and GitLab's -> github, Authorization only -> none}: f, ok = issuex.DeliveryForge(h); assert ok == (want != none) and f.Name == want"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "Verification and identity",
+      "rationale": "The delivery's signature or token is its only authentication; the check has to be exact, has to leak nothing, and has to be the same in every consumer.",
+      "system": "forge adapter",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "event_driven",
+          "condition": "GitHub's scheme is given headers in which X-Hub-Signature-256 appears exactly once and equals `sha256=` followed by the lower-case hex HMAC-SHA256 of the raw body under the secret, with X-GitHub-Delivery and X-GitHub-Event present",
+          "action": "verify the delivery and give its id and event name",
+          "contract": "Verify returns a Delivery whose ID is the value of X-GitHub-Delivery and whose Event is the value of X-GitHub-Event, and a nil error",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "the secret `It's a Secret to Everybody` and the body `Hello, World!`, whose HMAC-SHA256 is 757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17, GitHub's documented test vector"
+            ],
+            "pseudocode": "in a new issuex/github_webhook_test.go: h = {X-Hub-Signature-256: 'sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17', X-GitHub-Delivery: '72d3162e-cc78-11e3-81ab-4c9367dc0958', X-GitHub-Event: 'issues'}; d, err = github.Webhook.Verify(h, []byte('Hello, World!'), secret); assert err == nil; assert d.ID == '72d3162e-cc78-11e3-81ab-4c9367dc0958' and d.Event == 'issues'"
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "unwanted",
+          "condition": "GitHub's signature header is absent, appears more than once, or does not equal the expected value, or GitLab's token header is absent, appears more than once, or does not equal the secret, or the secret is empty",
+          "action": "refuse the delivery, comparing the given value with the expected one in constant time",
+          "contract": "Verify returns the zero Delivery and an error for which errors.Is(err, ErrDeliveryUnverified) holds; Error() is the same string for every cause and contains neither the secret nor the header's value; the refusal comes before any check of the id or event name",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/github_webhook_test.go and a new issuex/gitlab_webhook_test.go, a table over GitHub {no signature header, the valid header twice, the hex in upper case, no 'sha256=' prefix, the signature of another secret, the valid signature with one body byte changed, a valid signature with an empty secret, a wrong signature and no X-GitHub-Delivery} and GitLab {no token header, the token twice, another token, a prefix of the secret, the secret with a trailing space, an empty secret with an empty token}: d, err = scheme.Verify(h, body, secret); assert d == Delivery{}; assert errors.Is(err, ErrDeliveryUnverified); assert err.Error() equals the message of every other row; assert it contains neither the secret nor the header value"
+          }
+        },
+        {
+          "id": "REQ-2.3",
+          "pattern": "event_driven",
+          "condition": "GitLab's scheme is given headers in which X-Gitlab-Token appears exactly once and equals the secret, with X-Gitlab-Event present and Idempotency-Key or X-Gitlab-Event-UUID present",
+          "action": "verify the delivery and give its id, Idempotency-Key before X-Gitlab-Event-UUID, and its event name",
+          "contract": "Verify returns a Delivery whose ID is the value of Idempotency-Key when that header is present and of X-Gitlab-Event-UUID otherwise, and whose Event is the value of X-Gitlab-Event, and a nil error",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/gitlab_webhook_test.go, a table over {Idempotency-Key: 'k1' and X-Gitlab-Event-UUID: 'u1' -> 'k1'; only X-Gitlab-Event-UUID: 'u1' -> 'u1'; only Idempotency-Key: 'k1' -> 'k1'}: d, err = gitlab.Webhook.Verify(h with X-Gitlab-Token: secret and X-Gitlab-Event: 'Issue Hook', nil, secret); assert err == nil and d.ID == want and d.Event == 'Issue Hook'"
+          }
+        },
+        {
+          "id": "REQ-2.4",
+          "pattern": "unwanted",
+          "condition": "a delivery verifies but has no id header, an id that is empty, longer than 255 characters or holds a character outside the space to the tilde (0x20 to 0x7E), or no event name header",
+          "action": "refuse the delivery and say which of the two is wrong",
+          "contract": "Verify returns the zero Delivery and an *issuex.DeliveryError for which errors.Is(err, ErrDeliveryIdentity) holds and whose Field is `id` or `event`; an id of exactly 255 printable characters is accepted",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/github_webhook_test.go and issuex/gitlab_webhook_test.go, a table over validly signed deliveries with {no id header -> id, id '' -> id, id of 256 'a' -> id, id 'a\\tb' -> id, id 'é' -> id, id with 0x7F -> id, no event header -> event, an empty event header -> event}: _, err = scheme.Verify(h, body, secret); var e *DeliveryError; assert errors.As(err, &e) and errors.Is(err, ErrDeliveryIdentity) and e.Field == want; an id of 255 'a' and an id 'a b~' verify"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "Reduction of GitHub deliveries",
+      "rationale": "What an `issues` or `pull_request` payload means is GitHub's rule; a consumer should receive the event, not the payload.",
+      "system": "GitHub adapter",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "event_driven",
+          "condition": "the event name is `issues` and the body's action is opened, edited, closed, reopened, labeled or unlabeled",
+          "action": "reduce the body to one issue event with that action, the issue's number, web URL, title and label names, and for labeled and unlabeled the label of the action",
+          "contract": "Reduce returns one Event of kind issue whose Action is the body's action, Number is issue.number, URL is issue.html_url, Title is issue.title, Labels are the issue.labels names in payload order, and Label is label.name for the two label actions and empty otherwise",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "one payload fixture per action in issuex/testdata, cut down from GitHub's documented payloads"
+            ],
+            "pseudocode": "in issuex/github_webhook_test.go, a table over the six actions: r, err = github.Webhook.Reduce('issues', body); assert err == nil; assert len(r.Events) == 1; e = r.Events[0]; assert e.Kind == 'issue' and e.Action == action and e.Number == 42 and e.URL == 'https://github.com/o/r/issues/42' and e.Title == 'A bug' and e.Labels == ['bug', 'p1']; for labeled and unlabeled assert e.Label == 'p1', else ''"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "event_driven",
+          "condition": "the event name is `issue_comment` and the body's action is created",
+          "action": "reduce the body to one comment event with the number of the issue or pull request, the comment's web URL and whether the comment is on a pull request",
+          "contract": "one Event of kind comment with Action created, Number issue.number, URL comment.html_url, and OnPullRequest true exactly when the body's issue has a pull_request member",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/github_webhook_test.go, a table over {a comment on issue 42 -> OnPullRequest false, a comment on pull request 7 (issue.pull_request present) -> true}: r, err = github.Webhook.Reduce('issue_comment', body); assert err == nil and len(r.Events) == 1; assert kind, action, number, URL and OnPullRequest"
+          }
+        },
+        {
+          "id": "REQ-3.3",
+          "pattern": "event_driven",
+          "condition": "the event name is `pull_request` and the body's action is opened, reopened, synchronize or closed",
+          "action": "reduce the body to one pull request event with that action, reporting a closed pull request whose pull_request.merged is true as merged, with the number, web URL and head and base branch",
+          "contract": "one Event of kind pull_request whose Action is opened, reopened, synchronize, closed or merged, Number is pull_request.number, URL is pull_request.html_url, HeadBranch is pull_request.head.ref and BaseBranch is pull_request.base.ref",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/github_webhook_test.go, a table over {opened, reopened, synchronize, closed with merged false -> closed, closed with merged true -> merged, closed with no merged member -> closed}: r, err = github.Webhook.Reduce('pull_request', body); assert err == nil and len(r.Events) == 1; assert e.Kind == 'pull_request' and e.Action == want and e.Number == 7 and e.HeadBranch == 'feature/x' and e.BaseBranch == 'main'"
+          }
+        },
+        {
+          "id": "REQ-3.4",
+          "pattern": "event_driven",
+          "condition": "the event name is `push`",
+          "action": "reduce the body to one push event with the ref and the revisions before and after",
+          "contract": "one Event of kind push with an empty Action, Ref the body's ref, Before the body's before and After the body's after",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/github_webhook_test.go: r, err = github.Webhook.Reduce('push', body with ref 'refs/heads/main', before 'aaa', after 'bbb'); assert err == nil and len(r.Events) == 1; assert e.Kind == 'push' and e.Ref == 'refs/heads/main' and e.Before == 'aaa' and e.After == 'bbb'; a tag push with ref 'refs/tags/v1' reduces the same way"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "title": "Reduction of GitLab deliveries",
+      "rationale": "GitLab says the same things in other words, and says a label change as a difference between two lists; turning that into the same events is the adapter's work.",
+      "system": "GitLab adapter",
+      "criteria": [
+        {
+          "id": "REQ-4.1",
+          "pattern": "event_driven",
+          "condition": "the event name is `Issue Hook` and object_attributes.action is open, close or reopen",
+          "action": "reduce the body to one issue event with the action opened, closed or reopened, and the issue's number, web URL, title and label names",
+          "contract": "one Event of kind issue whose Number is object_attributes.iid, URL is object_attributes.url, Title is object_attributes.title and Labels are the titles of the body's labels in payload order",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "one payload fixture per action in issuex/testdata, cut down from GitLab's documented payloads"
+            ],
+            "pseudocode": "in issuex/gitlab_webhook_test.go, a table over {open -> opened, close -> closed, reopen -> reopened}: r, err = gitlab.Webhook.Reduce('Issue Hook', body); assert err == nil and len(r.Events) == 1; assert e.Kind == 'issue' and e.Action == want and e.Number == 23 and e.URL == 'https://gitlab.com/g/p/-/issues/23' and e.Title == 'A bug' and e.Labels == ['bug']"
+          }
+        },
+        {
+          "id": "REQ-4.2",
+          "pattern": "event_driven",
+          "condition": "the event name is `Issue Hook` and object_attributes.action is update",
+          "action": "reduce the body to an edited event when changes holds a title or a description, followed by one unlabeled event for each label in changes.labels.previous that is not in changes.labels.current and then one labeled event for each label in current that is not in previous, each group in ascending order of label name",
+          "contract": "the events in that order, each of kind issue with the issue's number, URL, title and current label names, the label events carrying their label in Label; an update that changes none of the three reduces to no events and a nil error",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/gitlab_webhook_test.go, a table over changes {title only -> [edited]; description only -> [edited]; labels previous [bug, zeta, alpha] current [bug, new, also] -> [unlabeled alpha, unlabeled zeta, labeled also, labeled new]; title + labels previous [a] current [b] -> [edited, unlabeled a, labeled b]; assignees only -> []; labels previous [a] current [a] -> []}: r, err = gitlab.Webhook.Reduce('Issue Hook', body); assert err == nil; assert the (Action, Label) pairs of r.Events equal the row; assert every event has Number 23"
+          }
+        },
+        {
+          "id": "REQ-4.3",
+          "pattern": "event_driven",
+          "condition": "the event name is `Note Hook` and object_attributes.noteable_type is Issue or MergeRequest",
+          "action": "reduce the body to one comment event with the number of the issue or merge request, the note's web URL and whether it is on a merge request",
+          "contract": "one Event of kind comment with Action created, Number issue.iid or merge_request.iid, URL object_attributes.url, and OnPullRequest true for a merge request",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/gitlab_webhook_test.go, a table over {noteable_type Issue with issue.iid 23 -> Number 23, OnPullRequest false; noteable_type MergeRequest with merge_request.iid 5 -> Number 5, OnPullRequest true}: r, err = gitlab.Webhook.Reduce('Note Hook', body); assert err == nil and len(r.Events) == 1; assert kind, action, number, URL and OnPullRequest"
+          }
+        },
+        {
+          "id": "REQ-4.4",
+          "pattern": "event_driven",
+          "condition": "the event name is `Merge Request Hook` and object_attributes.action is open, close, reopen or merge, or is update while object_attributes.oldrev is present",
+          "action": "reduce the body to one pull request event with the action opened, closed, reopened or merged, or synchronize for the update, and the merge request's number, web URL and source and target branch",
+          "contract": "one Event of kind pull_request whose Number is object_attributes.iid, URL is object_attributes.url, HeadBranch is object_attributes.source_branch and BaseBranch is object_attributes.target_branch",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/gitlab_webhook_test.go, a table over {open -> opened, close -> closed, reopen -> reopened, merge -> merged, update with oldrev 'aaa' -> synchronize}: r, err = gitlab.Webhook.Reduce('Merge Request Hook', body); assert err == nil and len(r.Events) == 1; assert e.Kind == 'pull_request' and e.Action == want and e.Number == 5 and e.HeadBranch == 'feature/x' and e.BaseBranch == 'main'"
+          }
+        },
+        {
+          "id": "REQ-4.5",
+          "pattern": "event_driven",
+          "condition": "the event name is `Push Hook` or `Tag Push Hook`",
+          "action": "reduce the body to one push event with the ref and the revisions before and after",
+          "contract": "one Event of kind push with an empty Action, Ref the body's ref, Before the body's before and After the body's after",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/gitlab_webhook_test.go, a table over {'Push Hook' with ref 'refs/heads/main', 'Tag Push Hook' with ref 'refs/tags/v1'}: r, err = gitlab.Webhook.Reduce(event, body); assert err == nil and len(r.Events) == 1; assert e.Kind == 'push' and e.Ref, e.Before and e.After are the body's"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "title": "Rules of every reduction",
+      "rationale": "A consumer decides what to do with a delivery from four facts: whose repository, who sent it, which events, and whether the body could be read at all. They have to mean the same for every forge.",
+      "system": "forge adapter",
+      "criteria": [
+        {
+          "id": "REQ-5.1",
+          "pattern": "event_driven",
+          "condition": "a body is reduced",
+          "action": "give the repository path the body names, GitHub's repository.full_name or GitLab's project.path_with_namespace, or none when the body names no repository, and the sender's login, GitHub's sender.login or GitLab's user.username (user_username in a push body)",
+          "contract": "Reduction.Repository is the path exactly as the body spells it, or empty; Reduction.Sender is the login, or empty when the body names no sender; neither absence is an error",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/github_webhook_test.go and issuex/gitlab_webhook_test.go, a table over {an issues opened body with repository.full_name 'Octo/Repo' and sender.login 'ada' -> 'Octo/Repo', 'ada'; the same body without the repository member -> '', 'ada', one event; an Issue Hook open body with project.path_with_namespace 'g/sub/p' and user.username 'ada' -> 'g/sub/p', 'ada'; a Push Hook body with user_username 'ada' -> sender 'ada'; the same without project and user -> '', '', one event}: r, err = scheme.Reduce(event, body); assert err == nil; assert r.Repository and r.Sender"
+          }
+        },
+        {
+          "id": "REQ-5.2",
+          "pattern": "event_driven",
+          "condition": "the event name, or the event name with the body's action, has no mapping",
+          "action": "reduce the body to no events without failing",
+          "contract": "a Reduction with zero events, the repository and sender the body names, and a nil error",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/github_webhook_test.go and issuex/gitlab_webhook_test.go, a table over GitHub {ping, issue_comment edited, issue_comment deleted, issues assigned, pull_request labeled, star created, an event name of ''} and GitLab {'Pipeline Hook', 'Confidential Issue Hook', 'Note Hook' with noteable_type Commit, 'Merge Request Hook' update without oldrev, 'Merge Request Hook' approved, 'Issue Hook' with no action}: r, err = scheme.Reduce(event, body); assert err == nil and len(r.Events) == 0"
+          }
+        },
+        {
+          "id": "REQ-5.3",
+          "pattern": "unwanted",
+          "condition": "a body is not exactly one JSON object",
+          "action": "refuse the body as malformed, whatever the event name",
+          "contract": "Reduce returns the zero Reduction and an *issuex.DeliveryError for which errors.Is(err, ErrDeliveryMalformed) holds and whose Field is `body`",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/webhook_test.go, a table over bodies {empty, '[]', '\"x\"', 'null', '{\"action\":', '{} {}', '{}x'} x {github 'issues', gitlab 'Issue Hook', github 'ping'}: r, err = scheme.Reduce(event, body); var e *DeliveryError; assert errors.As(err, &e) and errors.Is(err, ErrDeliveryMalformed) and e.Field == 'body'; assert len(r.Events) == 0; '{}' with event ping reduces to no events and no error"
+          }
+        },
+        {
+          "id": "REQ-5.4",
+          "pattern": "unwanted",
+          "condition": "a body of a mapped event and action lacks a field its mapping requires, or has that field with another JSON type",
+          "action": "refuse the body as malformed and name the field",
+          "contract": "Reduce returns the zero Reduction and an *issuex.DeliveryError for which errors.Is(err, ErrDeliveryMalformed) holds and whose Field is the required field's dotted path: issue.number, label.name, pull_request.number, ref, object_attributes.iid, issue.iid or merge_request.iid",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/github_webhook_test.go and issuex/gitlab_webhook_test.go, a table over {issues opened without issue -> issue.number; issues opened with issue.number '42' (a string) -> issue.number; issues opened with issue.number 4.5 -> issue.number; issues labeled without label -> label.name; issues labeled with label.name 7 -> label.name; issue_comment created without issue.number -> issue.number; pull_request opened without pull_request.number -> pull_request.number; push without ref -> ref; push with ref 5 -> ref; Issue Hook open without object_attributes.iid -> object_attributes.iid; Note Hook on an issue without issue.iid -> issue.iid; Note Hook on a merge request without merge_request.iid -> merge_request.iid; Merge Request Hook merge with iid 'five' -> object_attributes.iid; Push Hook without ref -> ref}: _, err = scheme.Reduce(event, body); assert errors.As(err, &e) and errors.Is(err, ErrDeliveryMalformed) and e.Field == want. A mapped body without a field the mapping does not require (no title, no html_url, no head) reduces with that field empty"
+          }
+        },
+        {
+          "id": "REQ-5.5",
+          "pattern": "ubiquitous",
+          "action": "for any body, pass every text and every event through whole: no title, label, URL or ref is cut and no event is dropped for number",
+          "contract": "an event's Title, Label, URL and Ref are byte for byte the body's values, and the number of label events equals the number of labels added and removed",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/gitlab_webhook_test.go and issuex/github_webhook_test.go: an Issue Hook update whose changes.labels adds 150 labels and whose title is 300 bytes: r = gitlab.Webhook.Reduce('Issue Hook', body); assert the labeled events number 150 and are in name order; assert r.Events[0].Title has 300 bytes; a GitHub issues labeled body with a label name of 2,000 bytes: assert len(e.Label) == 2000"
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "A server verifies a GitHub delivery and reduces it",
+      "steps": [
+        {
+          "actor": "forge",
+          "action": "GitHub sends a delivery of an `issues` `labeled` event, signed with the repository's webhook secret"
+        },
+        {
+          "actor": "server",
+          "action": "asks issuex.DeliveryForge for the forge of the delivery's headers"
+        },
+        {
+          "actor": "issuex registry",
+          "action": "asks the registered forges in order and answers github"
+        },
+        {
+          "actor": "server",
+          "action": "sees that GitHub's scheme does not authenticate by headers alone, reads the body and gives the scheme the headers, the body and the secret"
+        },
+        {
+          "actor": "forge adapter",
+          "action": "GitHub's scheme verifies the signature in constant time and gives the delivery's id and the event name `issues`"
+        },
+        {
+          "actor": "server",
+          "action": "gives the scheme the event name and the body to reduce"
+        },
+        {
+          "actor": "forge adapter",
+          "action": "GitHub's scheme returns the repository path, the sender and one issue labeled event"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "issuex.DeliveryForge and the registry",
+          "GitHub's webhook scheme: Recognises, HeaderOnly, Verify and Reduce",
+          "crypto/hmac"
+        ],
+        "setup": [
+          "an `issues` `labeled` payload fixture for issue 42 of o/r, labelled p1 by ada",
+          "the payload's HMAC-SHA256 under the secret computed in the test and set as X-Hub-Signature-256, with X-GitHub-Delivery and X-GitHub-Event: issues"
+        ],
+        "end_state": [
+          "DeliveryForge answered github",
+          "Verify returned the delivery id of the header and the event name issues",
+          "Reduce returned repository 'o/r', sender 'ada' and exactly one event: issue labeled, number 42, label p1",
+          "the same delivery with one body byte changed fails with ErrDeliveryUnverified"
+        ],
+        "pseudocode": "in the external test file of package issuex_test: f, ok = issuex.DeliveryForge(h); assert ok and f.Name == 'github' and !f.Webhook.HeaderOnly(); d, err = f.Webhook.Verify(h, body, secret); assert err == nil and d.Event == 'issues'; r, err = f.Webhook.Reduce(d.Event, body); assert r.Repository == 'o/r' and r.Sender == 'ada' and len(r.Events) == 1 and r.Events[0].Action == 'labeled' and r.Events[0].Label == 'p1'; _, err = f.Webhook.Verify(h, tampered, secret); assert errors.Is(err, issuex.ErrDeliveryUnverified)"
+      }
+    },
+    {
+      "id": "PATH-2",
+      "title": "A third forge's delivery is recognised, verified and reduced",
+      "steps": [
+        {
+          "actor": "test forge package",
+          "action": "registers testforge with a webhook scheme of its own when it is imported"
+        },
+        {
+          "actor": "forge",
+          "action": "the test forge sends a delivery carrying its own token header"
+        },
+        {
+          "actor": "server",
+          "action": "asks issuex.DeliveryForge for the forge of the headers and gets testforge"
+        },
+        {
+          "actor": "forge adapter",
+          "action": "the test forge's scheme verifies the delivery against the secret and gives its id and event name"
+        },
+        {
+          "actor": "server",
+          "action": "reduces the body through the scheme and receives the test forge's events in the forge-neutral shape"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "issuex.DeliveryForge and the registry",
+          "the webhook scheme of internal/testforge"
+        ],
+        "setup": [
+          "the external test package issuex_test imports internal/testforge"
+        ],
+        "end_state": [
+          "DeliveryForge answered testforge for its header and not for GitHub's or GitLab's",
+          "Verify returned an id and an event name, and ErrDeliveryUnverified for another secret",
+          "Reduce returned one issue opened event",
+          "`git grep -n testforge -- issuex ':!issuex/*_test.go'` prints nothing (a one-off command run by hand, not a committed test)"
+        ],
+        "pseudocode": "in the external test file of package issuex_test: h = {X-Testforge-Token: secret, X-Testforge-Delivery: 'd1', X-Testforge-Event: 'ticket'}; f, ok = issuex.DeliveryForge(h); assert ok and f.Name == 'testforge'; d, err = f.Webhook.Verify(h, body, secret); assert err == nil and d.ID == 'd1'; _, err = f.Webhook.Verify(h, body, 'other'); assert errors.Is(err, issuex.ErrDeliveryUnverified); r, err = f.Webhook.Reduce(d.Event, body); assert len(r.Events) == 1 and r.Events[0].Kind == 'issue' and r.Events[0].Action == 'opened'"
+      }
+    }
+  ],
+  "external_apis": [
+    {
+      "package": "go standard library",
+      "version": "go 1.27",
+      "verified": true,
+      "symbols": [
+        {
+          "name": "New",
+          "import_path": "crypto/hmac",
+          "signature": "func New(h func() hash.Hash, key []byte) hash.Hash"
+        },
+        {
+          "name": "Equal",
+          "import_path": "crypto/hmac",
+          "signature": "func Equal(mac1, mac2 []byte) bool"
+        },
+        {
+          "name": "ConstantTimeCompare",
+          "import_path": "crypto/subtle",
+          "signature": "func ConstantTimeCompare(x, y []byte) int"
+        }
+      ]
+    },
+    {
+      "package": "GitHub webhooks",
+      "version": "2022-11-28",
+      "verified": false,
+      "symbols": [
+        {
+          "name": "delivery headers",
+          "import_path": "X-Hub-Signature-256, X-GitHub-Delivery, X-GitHub-Event",
+          "signature": "X-Hub-Signature-256: sha256=<lower-case hex HMAC-SHA256 of the raw body under the secret>"
+        },
+        {
+          "name": "issues payload",
+          "import_path": "event issues",
+          "signature": "{action, issue: {number: int, html_url, title, labels: [{name}], pull_request?}, label?: {name}, repository: {full_name}, sender: {login}}"
+        },
+        {
+          "name": "issue_comment payload",
+          "import_path": "event issue_comment",
+          "signature": "{action, issue: {number: int, pull_request?}, comment: {html_url}, repository: {full_name}, sender: {login}}"
+        },
+        {
+          "name": "pull_request payload",
+          "import_path": "event pull_request",
+          "signature": "{action, pull_request: {number: int, html_url, merged: bool, head: {ref}, base: {ref}}, repository: {full_name}, sender: {login}}"
+        },
+        {
+          "name": "push payload",
+          "import_path": "event push",
+          "signature": "{ref, before, after, repository: {full_name}, sender: {login}}"
+        }
+      ]
+    },
+    {
+      "package": "GitLab webhooks",
+      "version": "v4",
+      "verified": false,
+      "symbols": [
+        {
+          "name": "delivery headers",
+          "import_path": "X-Gitlab-Token, X-Gitlab-Event, Idempotency-Key, X-Gitlab-Event-UUID",
+          "signature": "X-Gitlab-Token: <the secret token>; X-Gitlab-Event: Issue Hook | Note Hook | Merge Request Hook | Push Hook | Tag Push Hook"
+        },
+        {
+          "name": "Issue Hook payload",
+          "import_path": "event Issue Hook",
+          "signature": "{user: {username}, project: {path_with_namespace}, object_attributes: {iid: int, url, title, action}, labels: [{title}], changes: {title?, description?, labels?: {previous: [{title}], current: [{title}]}}}"
+        },
+        {
+          "name": "Note Hook payload",
+          "import_path": "event Note Hook",
+          "signature": "{user: {username}, project: {path_with_namespace}, object_attributes: {noteable_type: Issue | MergeRequest | Commit | Snippet, url}, issue?: {iid: int}, merge_request?: {iid: int}}"
+        },
+        {
+          "name": "Merge Request Hook payload",
+          "import_path": "event Merge Request Hook",
+          "signature": "{user: {username}, project: {path_with_namespace}, object_attributes: {iid: int, url, action, oldrev?, source_branch, target_branch}}"
+        },
+        {
+          "name": "Push Hook payload",
+          "import_path": "events Push Hook and Tag Push Hook",
+          "signature": "{ref, before, after, user_username, project: {path_with_namespace}}"
+        }
+      ]
+    }
+  ]
+}

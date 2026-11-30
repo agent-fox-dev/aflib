@@ -1,0 +1,156 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "02",
+  "spec_name": "issuex_explicit_client",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "make check",
+    "linter": "go vet ./...",
+    "spec_tests": "go test -short ./issuex/... ./cmd/issue/..."
+  },
+  "dependencies": [
+    {
+      "spec": "01",
+      "reason": "changes the issuex package it imported and regenerates the exported-API golden and the generated docs its guard tests and Makefile targets keep"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Build a client from a Config with issuex.New",
+      "criteria": [
+        "REQ-1"
+      ],
+      "steps": [
+        "Add the task's behaviours to issuex/options_test.go and issuex/registry_test.go, on a recording http.RoundTripper test helper kept in the package's one helpers file, and confirm they fail",
+        "Add the exported Config in issuex/options.go: Forge, APIURL, Token, UserAgent, Transport (http.RoundTripper), Now (the clock), Wait (a wait that takes a context and a duration and returns the context's error), Timeout (the deadline of one request), MaxResponseBytes (the body limit), Repo and RemoteURL; and the sentinel ErrInvalidConfig in issuex/errors.go",
+        "Change issuex.New to take a Config and remove the one-argument New; Options, NewWithOptions, NewGitHub and NewGitLab stay until task 4 and keep their behaviour",
+        "Validate the API URL before anything else: absolute, scheme https or http, a host, no userinfo, no query, no fragment; the ErrInvalidConfig message names the URL with its userinfo removed",
+        "Decide the forge: a named forge must be github or gitlab, else ErrUnsupportedForge naming it; unnamed, the API URL naming exactly one forge decides, else the remote URL's host naming exactly one, else ErrAmbiguousForge naming the host. This detection reads no environment variable and runs no git",
+        "Fill the defaults: the forge's default API URL for the host of Repo or RemoteURL, user agent agent-fox, 30 seconds, 8 MiB, http.DefaultTransport, time.Now and a wait that ends with the context; an empty Token means no credential and is never replaced",
+        "Build the GitHub and GitLab adapters from the resolved Config so that neither reads an environment variable on this path; the adapters hold the transport, deadline, body limit, clock and wait for the request loop of tasks 2 and 3 to use",
+        "Run `make api-golden` and `make doc`, then `make check`"
+      ],
+      "touches": [
+        "issuex/options.go",
+        "issuex/client.go",
+        "issuex/factory.go",
+        "issuex/detect.go",
+        "issuex/errors.go",
+        "issuex/github.go",
+        "issuex/gitlab.go",
+        "issuex/options_test.go",
+        "issuex/registry_test.go",
+        "testdata/api/issuex.golden",
+        "docs/generated/issuex.txt"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Report every failed request as one of six kinds",
+      "criteria": [
+        "REQ-4",
+        "REQ-5.2"
+      ],
+      "steps": [
+        "Add the task's behaviours to issuex/errors_test.go, issuex/transport_test.go and issuex/issue222_test.go and to the error-category table of cmd/issue/github_test.go, and confirm they fail",
+        "Add the exported Error and Kind in issuex/errors.go: the six kinds redirect, timeout, rate limited, status, unreadable and unreachable; Status, Header, Body, RetryAfter (the stated wait, when there was one), the method and path for the message, and the cause through Unwrap",
+        "Replace HTTPError: remove HTTPError, HTTPErrorFromResponse, HandleResponse and HandleResponseStatus, and make the request loop of issuex/transport.go return an *Error for every failure that is not the caller's context ending",
+        "Classify an answer of 400 or more: 429, and a 403 that reports no remaining requests or names a secondary rate limit, are rate limits; every other one is kind status with the body cut at the body limit",
+        "Classify a failure without a usable answer: a body over the limit or a short body on an answer below 400 is unreadable, with nothing returned; a DNS, connection or TLS failure is unreachable",
+        "Keep IsNotFound, IsConflict and IsRateLimited and the sentinels ErrNotFound, ErrConflict and ErrRateLimited answering for an *Error as they answered for the same forge answer, GitLab's 406 conflict and the note on an unauthenticated 404 included",
+        "Keep the configured token out of every error message: redact it from a transport error's text and never put the forge's body or a redirect's Location into Error()",
+        "Change classify in cmd/issue/forge.go from *issuex.HTTPError to *issuex.Error, keeping each category of today and giving the kinds timeout, unreachable, unreadable and redirect the category api",
+        "Run `make api-golden` and `make doc`, then `make check`"
+      ],
+      "touches": [
+        "issuex/errors.go",
+        "issuex/transport.go",
+        "issuex/github.go",
+        "issuex/gitlab.go",
+        "issuex/errors_test.go",
+        "issuex/transport_test.go",
+        "issuex/issue222_test.go",
+        "cmd/issue/forge.go",
+        "cmd/issue/github_test.go",
+        "testdata/api/issuex.golden",
+        "docs/generated/issuex.txt"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Send every request under the shared request rules",
+      "criteria": [
+        "REQ-3"
+      ],
+      "steps": [
+        "Add the task's behaviours to issuex/request_test.go, issuex/issue222_test.go and issuex/contract_test.go and confirm they fail",
+        "Build one http.Client per issuex client around Config.Transport, the same for both forges, and remove the per-adapter clients and GitLab's dropTokenAcrossHosts",
+        "Follow a redirect only to the scheme, host and port of the request it answers, at most 10 for one request; a refused redirect is kind redirect and its target is never requested",
+        "Bound each request, connecting and reading the body included, by Config.Timeout through the request's context; the deadline passing is kind timeout, the caller's own context ending is returned as that context's error",
+        "Compute the stated wait of a rate limit from Retry-After, else from the forge's reset header against Config.Now, plus one second; retry once through Config.Wait when the wait fits in what is left of the deadline; otherwise, and when the retry is limited again, return kind rate limited with the stated wait",
+        "End a wait when the context is cancelled and return the cancellation; remove SetGitHubSleep, SetGitLabSleep and the 120-second cap",
+        "Send the user agent and each forge's own headers on every request, and the credential header only when a token is configured",
+        "Run `make api-golden` and `make doc`, then `make check`"
+      ],
+      "touches": [
+        "issuex/transport.go",
+        "issuex/github.go",
+        "issuex/gitlab.go",
+        "issuex/request_test.go",
+        "issuex/issue222_test.go",
+        "issuex/contract_test.go",
+        "issuex/httpclient_test.go",
+        "issuex/smoke_test.go",
+        "testdata/api/issuex.golden",
+        "docs/generated/issuex.txt"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Read the environment in one step and move the issue command onto it",
+      "criteria": [
+        "REQ-2",
+        "REQ-5.1"
+      ],
+      "steps": [
+        "Add the task's behaviours to issuex/options_test.go, issuex/issue222_test.go, issuex/parse_test.go and issuex/contract_test.go, and confirm they fail",
+        "Add issuex.ReadEnv in a new file issuex/env.go: it reads GITHUB_API_URL, GITHUB_TOKEN, GH_TOKEN, GITLAB_API_URL and GITLAB_TOKEN once and returns an Env; Env.Config takes the repository, an optional forge, the remote URL, the directory and the user agent and returns a Config",
+        "Give Env.Config today's precedence, moved from detectForge, classifyHost, hostEndpoint and envToken of issuex/detect.go: a host an API URL variable names, then the host's own name, then the environment's forge, then the origin remote of the directory; the environment's token only for the host it is configured for, GITHUB_TOKEN before GH_TOKEN",
+        "Move DetectRepo to Env.DetectRepo, the only place git is run, and add Env.ParseRemote and Env.ParseIssueURL, which also accept a self-hosted host an API URL variable names; the package functions ParseRemote and ParseIssueURL recognise a host by github or gitlab in its name only",
+        "Remove Options, NewWithOptions, NewGitHub, NewGitLab, DetectForge, DetectRepo and every os.Getenv and exec.Command outside issuex/env.go; move their tests onto New and ReadEnv",
+        "Change connect in cmd/issue/forge.go and the reference parsing in cmd/issue/ref.go to ReadEnv, Env.Config and issuex.New, with `--forge` passed as the request's forge and still refused when it disagrees with the host",
+        "Write docs/adr/02-build-the-forge-client-from-explicit-configuration.md: the explicit Config, the environment step, the request rules, the six kinds, and that ADR 01's command now reads the environment through the step",
+        "Update docs/configuration.md (the environment is read by ReadEnv only, the precedence unchanged), docs/api.md and docs/architecture.md (Config, New, Env, Error, the request rules, the removed declarations)",
+        "Run `make api-golden` and `make doc`, then `make check`"
+      ],
+      "touches": [
+        "issuex/env.go",
+        "issuex/detect.go",
+        "issuex/parse.go",
+        "issuex/options.go",
+        "issuex/factory.go",
+        "issuex/client.go",
+        "issuex/github.go",
+        "issuex/gitlab.go",
+        "issuex/options_test.go",
+        "issuex/issue222_test.go",
+        "issuex/parse_test.go",
+        "issuex/contract_test.go",
+        "issuex/host_repo_test.go",
+        "issuex/smoke_test.go",
+        "cmd/issue/forge.go",
+        "cmd/issue/ref.go",
+        "cmd/issue/call.go",
+        "cmd/issue/github_test.go",
+        "cmd/issue/helpers_test.go",
+        "docs/adr/02-build-the-forge-client-from-explicit-configuration.md",
+        "docs/configuration.md",
+        "docs/api.md",
+        "docs/architecture.md",
+        "testdata/api/issuex.golden",
+        "docs/generated/issuex.txt"
+      ]
+    }
+  ]
+}

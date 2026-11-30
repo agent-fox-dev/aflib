@@ -1,0 +1,119 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "04",
+  "spec_name": "issuex_forge_registry",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "make check",
+    "linter": "go vet ./...",
+    "spec_tests": "go test -short ./issuex/... ./internal/... ./cmd/issue/..."
+  },
+  "dependencies": [
+    {
+      "spec": "02",
+      "reason": "turns the detection and the forge lookup of issuex.New into detection and lookup by the registry"
+    },
+    {
+      "spec": "03",
+      "reason": "a registration lists the paged operations, and the body limit check and the assignee rule move behind it"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Register forges with issuex.Register and build clients through the registry",
+      "criteria": [
+        "REQ-1"
+      ],
+      "steps": [
+        "Create the package internal/testforge: an adapter implementing issuex.Client against an httptest server it provides, with a recorder of the requests it received, registering the forge testforge in init. Its host rule recognises a host whose name holds testforge; its body limit is 10, it does not take assignees by name, and it supports every operation except merging a pull request",
+        "Add the task's behaviours to issuex/registry_test.go and to a new external test file of package issuex_test beside it that imports internal/testforge, and confirm they fail",
+        "Add the exported Forge (the registration: name, host rule, API URL rule, default API URL for a host, body limit, assignees by name, supported operations, web URL shapes, the constructor taking a Config, and the webhook scheme left for package 05), Operation with one constant per Client operation, Register and Forges, in a new file issuex/registry.go",
+        "Make Register panic, naming the forge, for a name already registered and for a name that is empty or holds a character outside a to z, 0 to 9 and the hyphen; a registration lasts for the process",
+        "Register github and gitlab through Register in init, in that order, and remove RegisterAdapter and the adapters map; issuex.New looks a named forge up in the registry and answers ErrUnsupportedForge for a name it does not hold",
+        "Remove the withAdapter test helper and move its tests onto the registry",
+        "Run `make api-golden` and `make doc`, then `make check`"
+      ],
+      "touches": [
+        "internal/testforge",
+        "issuex/registry.go",
+        "issuex/factory.go",
+        "issuex/detect.go",
+        "issuex/client.go",
+        "issuex/github.go",
+        "issuex/gitlab.go",
+        "issuex/registry_test.go",
+        "issuex/registry_external_test.go",
+        "testdata/api/issuex.golden",
+        "docs/generated/issuex.txt"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Detect the forge, its default API URL and its web URLs from the registry",
+      "criteria": [
+        "REQ-2"
+      ],
+      "steps": [
+        "Add the task's behaviours to the external test file of package issuex_test, issuex/types_test.go and issuex/parse_test.go, and confirm they fail",
+        "Detect an unnamed forge by asking every registration: the API URL recognised by exactly one forge decides, else the remote URL's host recognised by exactly one, else ErrAmbiguousForge naming the host; a value two forges recognise is ambiguous, whatever their order",
+        "Take the default API URL of an empty Config.APIURL from the registration of the forge, for the host of Config.Repo or Config.RemoteURL",
+        "Move GitHub's and GitLab's host rules, default API URLs and web URL shapes out of forgeNamedIn, the default-URL switch, isSupportedHost, IssueRef.URL and ParseIssueURL into their registrations; ParseRemote, ParseIssueURL and IssueRef.URL ask the registry which forge recognises the host, and a reference with an empty host stays GitHub's",
+        "Keep the environment step's own recognition of a host an API URL variable names, on top of the registry",
+        "Give the test forge a web URL shape of its own and a default API URL of its own, so that the tests tell it from GitHub's and GitLab's",
+        "Run `make api-golden` and `make doc`, then `make check`"
+      ],
+      "touches": [
+        "issuex/registry.go",
+        "issuex/detect.go",
+        "issuex/parse.go",
+        "issuex/types.go",
+        "issuex/env.go",
+        "issuex/github.go",
+        "issuex/gitlab.go",
+        "internal/testforge",
+        "issuex/registry_external_test.go",
+        "issuex/types_test.go",
+        "issuex/parse_test.go",
+        "issuex/options_test.go",
+        "testdata/api/issuex.golden",
+        "docs/generated/issuex.txt"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Apply the registered limit, assignee rule and operations for every forge",
+      "criteria": [
+        "REQ-3"
+      ],
+      "steps": [
+        "Add the task's behaviours to the external test file of package issuex_test and confirm they fail",
+        "Wrap the client a registration's constructor returns in one shared layer that issuex.New returns: it holds the registration and passes every call on",
+        "Move the body limit check into that layer, on the registered limit, and make MaxBodyLength report the registered limit; remove the check and BodyLimiter from the GitHub and GitLab adapters",
+        "Move the assignee rule into that layer: for a forge registered as not taking assignees by name, drop them from an update with other set fields and refuse one that sets only assignees with ErrUnsupportedForge naming the forge; remove the rule from the GitLab adapter",
+        "Refuse in that layer, before the adapter is called, an operation the registration does not list, with ErrUnsupportedForge naming the forge and the operation; github and gitlab list every operation",
+        "Write docs/adr/04-register-every-forge-with-its-rules.md: what a registration holds, detection without order, the shared layer, and the internal test forge",
+        "Update docs/api.md and docs/architecture.md (Forge, Register, Forges, Operation, the new internal/testforge package, the removed RegisterAdapter), and README.md where it lists the packages",
+        "Run `make api-golden` and `make doc`, then `make check`"
+      ],
+      "touches": [
+        "issuex/registry.go",
+        "issuex/client.go",
+        "issuex/bodylimit.go",
+        "issuex/github.go",
+        "issuex/gitlab.go",
+        "issuex/gitlab_issues.go",
+        "internal/testforge",
+        "issuex/registry_external_test.go",
+        "issuex/bodylimit_test.go",
+        "issuex/gitlab_issues_test.go",
+        "docs/adr/04-register-every-forge-with-its-rules.md",
+        "docs/api.md",
+        "docs/architecture.md",
+        "README.md",
+        "testdata/api/issuex.golden",
+        "docs/generated/issuex.txt"
+      ]
+    }
+  ]
+}

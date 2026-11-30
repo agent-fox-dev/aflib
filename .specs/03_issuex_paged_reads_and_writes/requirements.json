@@ -1,0 +1,531 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "03",
+  "spec_name": "issuex_paged_reads_and_writes",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "Paged issue and comment reads",
+      "rationale": "A server pages its own answers; it needs the forge's list one page at a time, with a value it can hand to its caller to continue.",
+      "system": "issuex client",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "event_driven",
+          "condition": "a caller calls ListIssues or ListComments with a page size from 1 to 100 and no position",
+          "action": "send one list request for the first page of that size and return its items with the position of the next page, or with no position when the forge reports no further page",
+          "contract": "a List whose Items hold at most Size items in the forge's order and whose Next is a non-empty string exactly when the forge reported a further page (a rel=\"next\" Link on GitHub, a non-empty X-Next-Page on GitLab); the request carries per_page=<size>",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an httptest forge holding 5 issues and 5 comments, answering pages with the forge's own next-page header"
+            ],
+            "pseudocode": "in issuex/pagination_test.go, replacing TestListIssues_IncompleteMeansMoreRemain and TestListComments_TruncatedMeansMoreRemain, a table over {github, gitlab} x {ListIssues, ListComments} x {size 2 -> 2 items, Next != ''; size 5 -> 5 items, Next == ''; size 100 -> 5 items, Next == ''}: l, err = op(ctx, target, Page{Size: n}); assert err == nil; assert len(l.Items) and (l.Next != '') ; assert the forge saw per_page=n and exactly one list request"
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "event_driven",
+          "condition": "a caller calls a paged read with the position a page of the same operation, repository, number and filter returned",
+          "action": "return the page that follows that one, so that following every position yields each item of the list once and in order",
+          "contract": "the concatenation of the pages' Items equals the whole list; the last page's Next is empty",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/pagination_test.go, the same table as the first-page test: all = []; p = Page{Size: 2}; loop { l = op(ctx, target, p); all += l.Items; if l.Next == '' break; p.Position = l.Next }; assert all equals the forge's 5 items in order; assert 3 list requests"
+          }
+        },
+        {
+          "id": "REQ-1.3",
+          "pattern": "unwanted",
+          "condition": "a caller calls any of the five paged reads with a page size below 1 or above 100",
+          "action": "refuse the call and send nothing",
+          "contract": "the zero List and an error for which errors.Is(err, ErrInvalidRequest) holds, naming the size; the forge receives no request",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/pagination_test.go, a table over {ListIssues, ListComments, ListChangedFiles, ListCheckRuns, ListReviews} x sizes {0, -1, 101}: l, err = op(ctx, target, Page{Size: n}); assert errors.Is(err, ErrInvalidRequest); assert len(l.Items) == 0; assert forge.count == 0; sizes 1 and 100 are accepted"
+          }
+        },
+        {
+          "id": "REQ-1.4",
+          "pattern": "unwanted",
+          "condition": "a caller calls a paged read with a position that the same operation did not return for the same repository, number and filter, or with a string that is no position",
+          "action": "refuse the call and send nothing",
+          "contract": "the zero List and an error for which errors.Is(err, ErrInvalidRequest) holds; the forge receives no request",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a position p taken from ListIssues of o/r with the filter state=open"
+            ],
+            "pseudocode": "in issuex/pagination_test.go, a table over the misuses of p {ListComments of o/r#1, ListIssues of o/other, ListIssues of o/r with state=closed, ListIssues of o/r with labels [bug], ListComments position of #1 used for #2, 'garbage', p with its last character changed}: before = forge.count; _, err = op(ctx, target, Page{Size: 2, Position: bad}); assert errors.Is(err, ErrInvalidRequest); assert forge.count == before"
+          }
+        },
+        {
+          "id": "REQ-1.5",
+          "pattern": "ubiquitous",
+          "action": "for any page of ListIssues, leave out every pull request the forge's issue list holds",
+          "contract": "no item of the page has IsPR true; a page of a GitHub list whose entries are all pull requests has no items and still carries the next position",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a GitHub httptest forge whose first page of 2 holds one issue and one entry with a pull_request field, and whose second page holds one issue"
+            ],
+            "pseudocode": "in issuex/github_issues_test.go, extending TestGitHub_Issue_List: l = c.ListIssues(ctx, repo, IssueFilter{}, Page{Size: 2}); assert len(l.Items) == 1 and !l.Items[0].IsPR and l.Next != ''; l2 = c.ListIssues(ctx, repo, IssueFilter{}, Page{Size: 2, Position: l.Next}); assert len(l2.Items) == 1 and l2.Next == ''"
+          }
+        },
+        {
+          "id": "REQ-1.6",
+          "pattern": "event_driven",
+          "condition": "a caller calls ListIssues with a filter",
+          "action": "ask the forge for the issues in the filter's state (open, closed or all; open when empty), sorted by created or updated (created when empty), in direction asc or desc (desc when empty), carrying all of the filter's labels and assigned to the filter's login",
+          "contract": "the request's query is state, sort, direction, labels (comma-joined) and assignee on GitHub, and state (opened for open), order_by (created_at or updated_at), sort (the direction), labels and assignee_username on GitLab",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/github_issues_test.go extending TestGitHub_Issue_List and in issuex/gitlab_issues_test.go extending TestGitLab_ListIssues, a table over {IssueFilter{} -> open/created/desc; {State: 'all', Sort: 'updated', Direction: 'asc', Labels: ['bug','p1'], Assignee: 'ada'}; {State: 'closed'}}: c.ListIssues(ctx, repo, f, Page{Size: 10}); assert the recorded query equals the forge's expected parameters"
+          }
+        },
+        {
+          "id": "REQ-1.7",
+          "pattern": "unwanted",
+          "condition": "the filter of ListIssues has a state other than open, closed or all, a sort other than created or updated, or a direction other than asc or desc",
+          "action": "refuse the call and send nothing",
+          "contract": "an error for which errors.Is(err, ErrInvalidRequest) holds, naming the field and its value; the forge receives no request",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/pagination_test.go, a table over {State: 'opened', Sort: 'comments', Direction: 'up'} x {github, gitlab}: _, err = c.ListIssues(ctx, repo, f, Page{Size: 10}); assert errors.Is(err, ErrInvalidRequest); assert strings.Contains(err.Error(), the value); assert forge.count == 0"
+          }
+        },
+        {
+          "id": "REQ-1.8",
+          "pattern": "event_driven",
+          "condition": "a caller calls ListComments for an issue or a pull request, or ReadIssue",
+          "action": "return the comments oldest first, GitLab's system notes left out, ReadIssue with the issue, its first page of 100 comments and the position that continues them",
+          "contract": "ListComments' Items are in ascending creation order; ReadIssue returns an IssueThread whose Comments are the first page and whose CommentsNext is the position ListComments accepts for that thread, empty when there is no further page; a failed comment read still returns the issue with CommentsErr set",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a forge holding 150 comments for issue 7, on GitLab with 3 system notes among the first 100"
+            ],
+            "pseudocode": "in issuex/github_issues_test.go extending TestGitHub_Issue_Read and TestGitHub_Comment_Operations, and in issuex/gitlab_issues_test.go extending TestGitLab_ReadIssue, TestGitLab_ReadIssue_CommentsErrAndUnauth404 and TestGitLab_Comments: th = c.ReadIssue(ctx, ref); assert len(th.Comments) == 100 (97 on GitLab) and th.CommentsNext != ''; l = c.ListComments(ctx, ref, Page{Size: 100, Position: th.CommentsNext}); assert len(l.Items) == 50 and l.Next == ''; assert creation times ascend across both; with the comments endpoint answering 500: th.Issue.Number == 7 and th.CommentsErr != nil"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "Paged pull request reads",
+      "rationale": "A pull request's files, checks and reviews are lists like any other; the checks also need to stay those of one revision while a caller pages through them.",
+      "system": "issuex client",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "event_driven",
+          "condition": "a caller calls ListChangedFiles or ListReviews with a page size from 1 to 100, with or without the position an earlier page returned",
+          "action": "return one page of the pull request's changed files, or of its reviews oldest first, with the position of the next page or none on the last",
+          "contract": "following every position yields each file, or each review in ascending submission order, once; each page holds at most Size items; the last page's Next is empty",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a forge holding a pull request with 5 changed files and 5 reviews"
+            ],
+            "pseudocode": "in issuex/github_pr_test.go extending TestGitHub_PR_Files_State_Close and TestGitHub_PR_CI_Reviews_Comment, in issuex/gitlab_mr_test.go extending TestGitLab_MR_ReadChangedFiles and TestGitLab_Review_GetPRReviews_PostReviewComment, and replacing TestPullRequestListsArePaginated in issuex/issue222_test.go: page through with Size 2; assert pages of 2, 2, 1; assert the concatenation equals the forge's list; assert Next == '' on the last page; assert the reviews' SubmittedAt ascend"
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "event_driven",
+          "condition": "a caller calls ListCheckRuns with no position",
+          "action": "read the pull request's head revision and return the first page of that revision's check runs",
+          "contract": "the items are the check runs of the head revision at the time of the call (on GitLab the jobs of the merge request's latest pipeline); a pull request with no check runs, or on GitLab with no pipeline, returns no items, an empty Next and a nil error",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/github_pr_test.go extending TestGitHub_PR_CI_Reviews_Comment and in issuex/gitlab_mr_test.go extending TestGitLab_CI_GetCIChecks: forge head = 'aaa' with 3 check runs; l = c.ListCheckRuns(ctx, ref, Page{Size: 2}); assert len(l.Items) == 2 and l.Next != ''; assert the forge was asked for the check runs of 'aaa'; with no runs or no pipeline: assert len(l.Items) == 0 and l.Next == '' and err == nil"
+          }
+        },
+        {
+          "id": "REQ-2.3",
+          "pattern": "state_driven",
+          "condition": "the pull request's head has moved since the first page of its check runs was read",
+          "action": "read a later page, asked for with the position the earlier page returned, from the revision the first page read",
+          "contract": "the later page's items are check runs of the first revision; the forge receives no request for the new head's check runs and none that reads the pull request's head again",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/github_pr_test.go and issuex/gitlab_mr_test.go beside the first-page test: l = c.ListCheckRuns(ctx, ref, Page{Size: 2}); forge.head = 'bbb' (on GitLab a newer pipeline); l2 = c.ListCheckRuns(ctx, ref, Page{Size: 2, Position: l.Next}); assert l2.Items is the third run of 'aaa'; assert no request named 'bbb' or the newer pipeline"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "Read-all forms",
+      "rationale": "A command line and a batch job want the whole list; a bound the caller gives keeps that from being an unbounded read of someone else's repository.",
+      "system": "issuex",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "event_driven",
+          "condition": "a caller calls ReadAllIssues, ReadAllComments, ReadAllChangedFiles, ReadAllCheckRuns or ReadAllReviews with a maximum at least as large as the list",
+          "action": "follow the positions of the paged read until the last page and return every item",
+          "contract": "the items in list order, false for \"items remained\", and a nil error",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a forge holding 250 issues, 250 comments, 250 files, 250 check runs and 250 reviews"
+            ],
+            "pseudocode": "in issuex/pagination_test.go, a table over the five forms x {github, gitlab} x maximum {250, 1000}: items, more, err = form(ctx, c, target, max); assert err == nil; assert len(items) == 250 and !more; assert the items are in the forge's order"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "event_driven",
+          "condition": "the list holds more items than the maximum the caller gives",
+          "action": "stop at the maximum and say that items remained, reading on only until one further item or the last page is seen",
+          "contract": "exactly the maximum number of items, the first ones of the list, and true for \"items remained\"; with a list of exactly the maximum the answer is false",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/pagination_test.go, the same table with maximum {1, 100, 249}: items, more, err = form(ctx, c, target, max); assert len(items) == max and more and err == nil; a GitHub issue list of 3 issues followed only by pull requests with max 3: assert len(items) == 3 and !more"
+          }
+        },
+        {
+          "id": "REQ-3.3",
+          "pattern": "unwanted",
+          "condition": "a page after the first fails while a read-all form is following positions",
+          "action": "stop and return what was read together with the failure",
+          "contract": "the items of every page read before the failing one, false for \"items remained\", and the failing page's error, an *issuex.Error of its kind",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a forge answering the first page of 100 and 500 for the second"
+            ],
+            "pseudocode": "in issuex/pagination_test.go, a table over the five forms: items, more, err = form(ctx, c, target, 1000); assert len(items) == 100; var e *Error; assert errors.As(err, &e) and e.Kind == KindStatus and e.Status == 500; a failure on the first page returns no items and the error"
+          }
+        },
+        {
+          "id": "REQ-3.4",
+          "pattern": "unwanted",
+          "condition": "a read-all form is called with a maximum below 1",
+          "action": "refuse the call and send nothing",
+          "contract": "no items and an error for which errors.Is(err, ErrInvalidRequest) holds; the forge receives no request",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/pagination_test.go, a table over the five forms x maximum {0, -5}: items, _, err = form(ctx, c, target, max); assert errors.Is(err, ErrInvalidRequest); assert len(items) == 0; assert forge.count == 0"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "title": "Issue updates that set or leave each field",
+      "rationale": "An update that cannot say \"empty\" cannot clear a body or remove the last label, and a caller cannot tell an unset field from an empty one.",
+      "system": "issuex client",
+      "criteria": [
+        {
+          "id": "REQ-4.1",
+          "pattern": "event_driven",
+          "condition": "a caller calls UpdateIssue with one or more of title, body, state, labels and assignees set",
+          "action": "send one update that carries exactly the set fields and return the issue as the forge answers it",
+          "contract": "the request body holds the set fields and no other of the five; a field left unset is absent from it",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/github_issues_test.go extending TestGitHub_Issue_UpdateAndClose and in issuex/gitlab_issues_test.go extending TestGitLab_UpdateAndCloseIssue, a table over {only Title, only State 'closed', Title + Labels ['bug']}: iss, err = c.UpdateIssue(ctx, ref, req); assert err == nil; assert the keys of the recorded body are exactly the forge's names of the set fields (GitLab: description, state_event, labels comma-joined)"
+          }
+        },
+        {
+          "id": "REQ-4.2",
+          "pattern": "event_driven",
+          "condition": "a caller sets the body to the empty string, the labels to an empty list or the assignees to an empty list",
+          "action": "send the empty value, so that the forge clears the body, removes every label or removes every assignee",
+          "contract": "the request body carries body \"\" , labels [] and assignees [] on GitHub, and description \"\" and labels \"\" on GitLab",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in the same two tests, a table over {Body set to '', Labels set to [], Assignees set to [] (GitHub only)}: c.UpdateIssue(ctx, ref, req); assert the recorded body has the key with the empty value, not a missing key"
+          }
+        },
+        {
+          "id": "REQ-4.3",
+          "pattern": "unwanted",
+          "condition": "a caller calls UpdateIssue with none of the five fields set",
+          "action": "refuse the update and send nothing",
+          "contract": "the zero Issue and an error for which errors.Is(err, ErrInvalidRequest) holds; the forge receives no request",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/github_issues_test.go and issuex/gitlab_issues_test.go beside the update tests: _, err = c.UpdateIssue(ctx, ref, UpdateIssueRequest{}); assert errors.Is(err, ErrInvalidRequest); assert forge.count == 0"
+          }
+        },
+        {
+          "id": "REQ-4.4",
+          "pattern": "optional",
+          "condition": "the forge does not take assignees by name, as GitLab",
+          "action": "leave the assignees out of an update that sets them together with another field, and send the other fields",
+          "contract": "the request body holds the other set fields and no assignee field; the update succeeds",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/gitlab_issues_test.go beside TestGitLab_UpdateAndCloseIssue: c.UpdateIssue(ctx, ref, req with Title 't' and Assignees ['ada']); assert the recorded body has title and neither assignees, assignee_ids nor assignee_id"
+          }
+        },
+        {
+          "id": "REQ-4.5",
+          "pattern": "unwanted",
+          "condition": "a caller calls UpdateIssue with only the assignees set on a forge that does not take assignees by name",
+          "action": "refuse the update and send nothing",
+          "contract": "the zero Issue and an error for which errors.Is(err, ErrUnsupportedForge) holds, naming the forge and assignees; the forge receives no request",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/gitlab_issues_test.go: _, err = c.UpdateIssue(ctx, ref, req with only Assignees ['ada']); assert errors.Is(err, ErrUnsupportedForge); assert strings.Contains(err.Error(), 'gitlab'); assert forge.count == 0; the same with Assignees [] is refused the same way"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "title": "Paths, body limits and labels",
+      "rationale": "A value a user typed must not be able to address another resource, a write the forge will refuse should not be sent, and creating what exists should say so instead of hiding it.",
+      "system": "issuex client",
+      "criteria": [
+        {
+          "id": "REQ-5.1",
+          "pattern": "ubiquitous",
+          "action": "for any owner, repository name and label placed in a request path, escape the value so that the path has the same number of segments as for a plain value and the forge reads the value back unchanged",
+          "contract": "the request URI the forge receives holds `.` as %2E, `..` as %2E%2E and `/` inside a GitHub owner, name or label as %2F; a GitLab project path keeps its group separators as %2F",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/github_issues_test.go extending TestGitHub_Label_Idempotent, a table over labels {'.', '..', 'type/bug', 'needs triage', 'a?b', 'a#b', '100%'}: c.RemoveLabel(ctx, ref, label); assert the recorded RequestURI is '/repos/o/r/issues/1/labels/' + the escaped label and has exactly 7 segments; assert url.PathUnescape of the last segment == label. A table over repos {Owner '..', Name 'r'}, {Owner 'o', Name '..'}, {Owner 'o', Name 'a/b'}: c.GetRepository(ctx, repo); assert the RequestURI has exactly 3 segments after the API prefix. In issuex/gitlab_issues_test.go: Repo{Owner: 'g/..', Name: 'p'} -> the project segment is one segment"
+          }
+        },
+        {
+          "id": "REQ-5.2",
+          "pattern": "unwanted",
+          "condition": "the body of CreateIssue, UpdateIssue or CreatePullRequest, or the comment of AddComment, CloseIssue or PostReviewComment, holds more Unicode code points than the forge's limit, 65,536 on GitHub and 1,000,000 on GitLab",
+          "action": "refuse the write and send nothing",
+          "contract": "an *issuex.BodyLimitError whose Field is body or comment, whose Length is the count of code points and whose Limit is the forge's; the forge receives no request; a text of exactly the limit is sent",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/bodylimit_test.go, extending TestMaxBodyLengthPerForge, a table over {github 65536, gitlab 1000000} x the six writes x {limit code points of 'é' (two bytes each) -> sent; limit + 1 -> refused}: err = write(text); for the refused case: var e *BodyLimitError; assert errors.As(err, &e) and e.Field == want and e.Length == limit + 1 and e.Limit == limit; assert forge.count == 0. MaxBodyLength(c) returns the same limits"
+          }
+        },
+        {
+          "id": "REQ-5.3",
+          "pattern": "event_driven",
+          "condition": "a caller calls EnsureLabel with a label the repository does not have",
+          "action": "create the label and return it as the forge stored it",
+          "contract": "the Label with the forge's name, colour and description, false for \"existed\", and a nil error; exactly one create request",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/github_issues_test.go extending TestGitHub_Label_Idempotent and in issuex/gitlab_issues_test.go extending TestGitLab_CreateLabel: l, existed, err = c.EnsureLabel(ctx, repo, Label{Name: 'bug', Color: 'ff0000'}); assert err == nil and !existed and l.Name == 'bug' and l.Color is the forge's answer"
+          }
+        },
+        {
+          "id": "REQ-5.4",
+          "pattern": "event_driven",
+          "condition": "a caller calls EnsureLabel with a label the repository already has, also when another caller created it between this caller's check and its create",
+          "action": "read the existing label and return it without changing its colour or description",
+          "contract": "the Label as the forge holds it, true for \"existed\", and a nil error; the forge receives no request that changes a label; two concurrent callers return the same Label, one with false and one with true",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a forge holding label bug with colour 00ff00, answering a create of an existing label 422 already_exists on GitHub and 409 on GitLab, and the label by name on a read"
+            ],
+            "pseudocode": "in the same two tests: l, existed, err = c.EnsureLabel(ctx, repo, Label{Name: 'bug', Color: 'ff0000'}); assert err == nil and existed and l.Color == '00ff00'; assert no PATCH or PUT reached the forge. Concurrent: two goroutines call EnsureLabel for a new label 'p1' against a forge that creates it once; assert both return the same Label and exactly one existed == false"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-6",
+      "title": "The issue command on the paged reads and exact writes",
+      "rationale": "The command is the client with a shell around it; it changes with the methods it calls, in the same release, and gains the one thing ADR 01 named as missing.",
+      "system": "issue command",
+      "criteria": [
+        {
+          "id": "REQ-6.1",
+          "pattern": "event_driven",
+          "condition": "the operator runs the list form with `--limit N`",
+          "action": "list through ReadAllIssues with N as the maximum and write the envelope of today, `incomplete` true exactly when issues remained",
+          "contract": "exit code 0; result.issues holds at most N issues; result.incomplete, the summary's \"more match than --limit N\" and the `next` entry with twice the limit appear exactly when more than N issues match",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "the fake forge of cmd/issue/helpers_test.go holding 3 issues"
+            ],
+            "pseudocode": "in cmd/issue/github_test.go extending TestList and TestListEmptyIsAnEmptyArray, and in cmd/issue/gitlab_test.go extending TestGitLabList, a table over --limit {2 -> 2 issues, incomplete, next with --limit 4; 3 -> 3 issues, not incomplete; 10 -> 3 issues}: o = runIssue(t, '', 'o/r', '--list', '--limit', n); assert o.code == 0; assert len(o.env.Result.Issues), o.env.Result.Incomplete and o.env.Next as expected"
+          }
+        },
+        {
+          "id": "REQ-6.2",
+          "pattern": "event_driven",
+          "condition": "the operator reads a thread, or a pull request with its checks, reviews and files",
+          "action": "read the comments beyond the thread's first page through ReadAllComments with a maximum of 500, and the checks, reviews and files through their read-all forms with a maximum of 3,000, and write the envelope of today",
+          "contract": "exit code 0; result.comments holds at most 500 comments, with comments_truncated true and the comments-truncated warning exactly when more than 500 exist; the checks, reviews and files of the envelope are those of today",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in cmd/issue/github_test.go extending TestReadIssue and TestReadPullRequestWithChecksReviewsFiles, and in cmd/issue/gitlab_test.go extending TestGitLabReadMergeRequest: a fake forge with 120 comments -> 120 comments, not truncated; with 501 comments -> 500 comments, comments_truncated and the warning; the pull request read lists its 3 checks, 2 reviews and 4 files as today"
+          }
+        },
+        {
+          "id": "REQ-6.3",
+          "pattern": "event_driven",
+          "condition": "the operator runs the edit form with `--body \"\"`",
+          "action": "send an update that sets the body to the empty string, and send no body field when `--body` and `--body-file` are absent",
+          "contract": "exit code 0; the update request the forge receives carries body \"\" in the first case and no body key in the second; the side effect and the summary name the edit as today",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in cmd/issue/github_test.go extending TestEdit: o = runIssue(t, '', 'o/r#42', '--edit', '--body', ''); assert o.code == 0; p = f.find(t, 'PATCH', '/repos/o/r/issues/42').Body; assert p has key 'body' with value ''; the existing case with only --title still asserts p['body'] == nil"
+          }
+        },
+        {
+          "id": "REQ-6.4",
+          "pattern": "event_driven",
+          "condition": "the operator runs the create-label form for a label that exists or does not",
+          "action": "call EnsureLabel and write the envelope of today in both cases",
+          "contract": "exit code 0 and the envelope, side effect and summary TestCreateLabelAndPR and TestGitLabCreateLabelDefaultsTheColour assert today; a body over the forge's limit is still refused by the command before anything is sent, as TestBodyTooLong asserts",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in cmd/issue/github_test.go extending TestCreateLabelAndPR and in cmd/issue/gitlab_test.go extending TestGitLabCreateLabelDefaultsTheColour: against a fake forge answering the create 201, and against one answering 422 already_exists and the label on a read: o = runIssue(t, '', 'o/r', '--create-label', 'bug'); assert o.code == 0 and the envelope equals today's in both; TestBodyTooLong passes unchanged"
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "A server reads a repository's issues page by page",
+      "steps": [
+        {
+          "actor": "server",
+          "action": "builds a GitHub client with issuex.New and calls ListIssues with a page size of 2 and no position"
+        },
+        {
+          "actor": "issuex client",
+          "action": "sends one list request with per_page=2"
+        },
+        {
+          "actor": "forge",
+          "action": "answers two issues and a next-page link"
+        },
+        {
+          "actor": "issuex client",
+          "action": "returns the two issues and a position"
+        },
+        {
+          "actor": "server",
+          "action": "calls ListIssues again with that position"
+        },
+        {
+          "actor": "forge",
+          "action": "answers the remaining issue and no next-page link"
+        },
+        {
+          "actor": "issuex client",
+          "action": "returns the issue and no position"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "issuex.New",
+          "the GitHub adapter's ListIssues",
+          "the shared request loop",
+          "net/http against an httptest server"
+        ],
+        "setup": [
+          "an httptest forge holding 3 open issues of o/r, paging by per_page and page with a Link header",
+          "GITHUB_TOKEN set in the environment and no token in the Config"
+        ],
+        "end_state": [
+          "the two calls returned 2 and 1 issues, the three issues of the forge in order",
+          "the first call returned a non-empty position and the second an empty one",
+          "the forge received exactly two list requests, neither with an Authorization header"
+        ],
+        "pseudocode": "in issuex/smoke_test.go, beside TestSmoke_GitHubIssueLifecycle: c = New(Config{Forge: 'github', APIURL: srv.URL}); a = c.ListIssues(ctx, repo, IssueFilter{}, Page{Size: 2}); b = c.ListIssues(ctx, repo, IssueFilter{}, Page{Size: 2, Position: a.Next}); assert numbers(a.Items + b.Items) == [3, 2, 1]; assert a.Next != '' and b.Next == ''; assert srv.listRequests == 2 and none carried Authorization"
+      }
+    },
+    {
+      "id": "PATH-2",
+      "title": "An operator clears an issue's body and lists issues with the command",
+      "steps": [
+        {
+          "actor": "operator",
+          "action": "runs `issue o/r#42 --edit --body \"\"` with GITHUB_TOKEN set"
+        },
+        {
+          "actor": "issue command",
+          "action": "builds the client through the environment step and calls UpdateIssue with the body set to the empty string"
+        },
+        {
+          "actor": "issuex client",
+          "action": "sends the update with body \"\""
+        },
+        {
+          "actor": "forge",
+          "action": "clears the body and answers the issue"
+        },
+        {
+          "actor": "issue command",
+          "action": "writes the envelope with the edit as a side effect and exits 0"
+        },
+        {
+          "actor": "operator",
+          "action": "runs `issue o/r --list --limit 2`"
+        },
+        {
+          "actor": "issue command",
+          "action": "calls ReadAllIssues with a maximum of 2 and writes the envelope with two issues and incomplete true"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "the issue command's run function",
+          "issuex.ReadEnv and issuex.New",
+          "the GitHub adapter",
+          "net/http against the fake forge"
+        ],
+        "setup": [
+          "the fake forge of cmd/issue/helpers_test.go with githubEnv(t, f, 'tok'), holding issue 42 and 3 open issues"
+        ],
+        "end_state": [
+          "the first run exits 0 and the forge received PATCH /repos/o/r/issues/42 with body \"\"",
+          "the second run exits 0 with 2 issues, incomplete true and a `next` entry"
+        ],
+        "pseudocode": "in cmd/issue/github_test.go, extending TestEdit and TestList: o = runIssue(t, '', 'o/r#42', '--edit', '--body', ''); assert o.code == 0 and the PATCH body's 'body' == ''; o = runIssue(t, '', 'o/r', '--list', '--limit', '2'); assert o.code == 0 and len(o.env.Result.Issues) == 2 and o.env.Result.Incomplete"
+      }
+    }
+  ],
+  "external_apis": [
+    {
+      "package": "go standard library",
+      "version": "go 1.27",
+      "verified": true,
+      "symbols": [
+        {
+          "name": "PathEscape",
+          "import_path": "net/url",
+          "signature": "func PathEscape(s string) string"
+        }
+      ]
+    },
+    {
+      "package": "GitHub REST API",
+      "version": "2022-11-28",
+      "verified": false,
+      "symbols": [
+        {
+          "name": "Get a label",
+          "import_path": "GET /repos/{owner}/{repo}/labels/{name}",
+          "signature": "200 {name: string, color: string, description: string|null}; 404 when the label does not exist"
+        }
+      ]
+    },
+    {
+      "package": "GitLab REST API",
+      "version": "v4",
+      "verified": false,
+      "symbols": [
+        {
+          "name": "Get a single project label",
+          "import_path": "GET /projects/:id/labels/:label_id",
+          "signature": "label_id is the label's id or its URL-encoded title; 200 {name: string, color: string, description: string|null}; 404 when the label does not exist"
+        }
+      ]
+    }
+  ]
+}

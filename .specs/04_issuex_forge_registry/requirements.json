@@ -1,0 +1,257 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "04",
+  "spec_name": "issuex_forge_registry",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "Forge registry",
+      "rationale": "A forge added to aflib reaches every consumer only if everything a consumer needs to know about it is something the forge's own package said once.",
+      "system": "issuex registry",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "event_driven",
+          "condition": "an adapter package calls issuex.Register with a registration under a lower-case name that is not registered",
+          "action": "add the forge to the registry and list it after every forge registered before it",
+          "contract": "issuex.Forges() returns the registrations in registration order, github first and gitlab second, then the forges other packages registered; each entry carries its name, body limit, whether assignees are given by name, and supported operations",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "the external test package issuex_test imports internal/testforge, whose init registers testforge"
+            ],
+            "pseudocode": "in an external test file of package issuex_test beside issuex/registry_test.go: fs = issuex.Forges(); assert names(fs)[0:2] == ['github', 'gitlab']; assert 'testforge' is in names(fs) after them; assert the github entry has MaxBodyLength 65536 and AssigneesByName true, and the gitlab entry 1000000 and false"
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "unwanted",
+          "condition": "a package calls issuex.Register with a name that is already registered",
+          "action": "panic at the call and leave the registry as it was",
+          "contract": "a panic whose value's text contains the forge's name; issuex.Forges() is the same list before and after",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/registry_test.go, replacing TestNewWithOptions_BuildsThroughTheRegisteredAdapter's use of withAdapter: before = Forges(); v = recover from Register(a second registration named 'github'); assert v != nil and strings.Contains(fmt.Sprint(v), 'github'); assert names(Forges()) == names(before)"
+          }
+        },
+        {
+          "id": "REQ-1.3",
+          "pattern": "unwanted",
+          "condition": "a package calls issuex.Register with a name that is empty or holds a character outside a to z, 0 to 9 and the hyphen",
+          "action": "panic at the call and leave the registry as it was",
+          "contract": "a panic whose value's text contains the name given; issuex.Forges() is unchanged",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/registry_test.go beside the duplicate test, a table over names {'', 'GitHub', 'my forge', 'forge/x'}: v = recover from Register(registration named n); assert v != nil; assert names(Forges()) unchanged"
+          }
+        },
+        {
+          "id": "REQ-1.4",
+          "pattern": "event_driven",
+          "condition": "a caller calls issuex.New with a Config that names a registered forge",
+          "action": "build the client through that forge's registration, and refuse a name that is not registered",
+          "contract": "for testforge the returned client's requests reach the test forge's server; for an unregistered name New returns a nil Client and an error for which errors.Is(err, ErrUnsupportedForge) holds, naming it",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "the test forge's httptest server from internal/testforge"
+            ],
+            "pseudocode": "in the external test file of package issuex_test: c, err = issuex.New(issuex.Config{Forge: 'testforge', APIURL: srv.URL}); assert err == nil; c.GetRepository(ctx, repo); assert srv.count == 1; _, err = issuex.New(issuex.Config{Forge: 'nosuchforge', APIURL: srv.URL}); assert errors.Is(err, issuex.ErrUnsupportedForge) and strings.Contains(err.Error(), 'nosuchforge')"
+          }
+        },
+        {
+          "id": "REQ-1.5",
+          "pattern": "ubiquitous",
+          "action": "for any operation of a GitHub or GitLab client, send the requests and return the results it sent and returned before the forges were registered through issuex.Register",
+          "contract": "the requests the forge receives and the values and errors each operation returns are unchanged",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "the existing end-to-end tests pass with their assertions unchanged: TestSmoke_GitHubIssueLifecycle and TestSmoke_PullRequestWorkflowAndDefaultMerge in issuex/smoke_test.go, the tests of issuex/gitlab_smoke_test.go, and TestAdaptersShareOneTransportContract in issuex/request_test.go"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "Detection by the registry",
+      "rationale": "A consumer that passes a remote URL must get the right forge for a forge it has never heard of, and must never get the wrong one because of the order two packages were imported in.",
+      "system": "issuex registry",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "event_driven",
+          "condition": "a Config names no forge and its API URL is recognised by exactly one registered forge, or by none while the host of its remote URL is recognised by exactly one",
+          "action": "build the client of that forge, the API URL deciding before the remote URL",
+          "contract": "New returns a client of the recognised forge: its requests reach that forge's adapter",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "a Config.Transport that sends every request to the test forge's httptest server whatever host the URL names"
+            ],
+            "pseudocode": "in the external test file of package issuex_test, a table over {APIURL 'https://api.testforge.example.com' -> testforge; APIURL 'https://code.example.com/api' + RemoteURL 'git@testforge.example.com:o/r.git' -> testforge; APIURL 'https://api.testforge.example.com' + RemoteURL naming github -> testforge; APIURL 'https://api.github.com' -> github}: c, err = issuex.New(issuex.Config{APIURL, RemoteURL, Transport}); assert err == nil; c.GetRepository(ctx, repo); assert the request has the expected forge's shape (the test forge's path prefix, or GitHub's headers)"
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "unwanted",
+          "condition": "a Config names no forge and its API URL and remote URL are recognised by no registered forge, or one of them is recognised by two",
+          "action": "refuse to build the client and send nothing, whatever the order the forges were registered in",
+          "contract": "New returns a nil Client and an error for which errors.Is(err, ErrAmbiguousForge) holds, naming the host; the transport receives no request",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in the external test file of package issuex_test, a table over {APIURL 'https://github-testforge.example.com/api', RemoteURL 'git@gitlab-testforge.example.com:o/r.git' with no API URL, APIURL 'https://code.example.com/api' with no remote}: c, err = issuex.New(issuex.Config{APIURL, RemoteURL, Transport: rec}); assert c == nil; assert errors.Is(err, issuex.ErrAmbiguousForge); assert strings.Contains(err.Error(), host); assert rec.count == 0"
+          }
+        },
+        {
+          "id": "REQ-2.3",
+          "pattern": "event_driven",
+          "condition": "a Config leaves the API URL empty and names a forge, or a remote URL or repository host a registered forge recognises",
+          "action": "send the client's requests to the default API URL that forge's registration gives for the host",
+          "contract": "the request URL the transport receives starts with the registered default: https://api.github.com for github.com, https://<host>/api/v3 for another GitHub host, https://gitlab.com/api/v4 and https://<host>/api/v4 for GitLab, and the test forge's own default for a testforge host",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "a recording Config.Transport answering from memory"
+            ],
+            "pseudocode": "in the external test file of package issuex_test, a table over {Forge 'testforge' + Repo.Host 'testforge.example.com' -> the test forge's default for that host; RemoteURL 'https://testforge.example.com/o/r.git' and no forge -> the same; Forge 'github' + Repo.Host 'github.example.com' -> https://github.example.com/api/v3; Forge 'gitlab' and no host -> https://gitlab.com/api/v4}: c = issuex.New(cfg); c.GetRepository(ctx, repo); assert strings.HasPrefix(rec.last.URL.String(), want)"
+          }
+        },
+        {
+          "id": "REQ-2.4",
+          "pattern": "ubiquitous",
+          "action": "for any registered forge, build an issue's and a pull request's web URL with IssueRef.URL and read it back with ParseIssueURL in that forge's URL shape, and recognise the forge's hosts in ParseRemote",
+          "contract": "for a reference whose Repo.Host a registered forge recognises, ParseIssueURL(ref.URL()) returns that reference and true; ParseRemote returns the Repo of a remote on that host; a host no forge recognises gives false from both parsers; a reference with an empty host builds a github.com URL",
+          "check": {
+            "kind": "property",
+            "setup": [
+              "the domain: every forge of issuex.Forges() x hosts that forge recognises x owners {'o', 'g/sub' where the forge allows nested owners} x numbers {1, 42, 100000} x {issue, pull request}"
+            ],
+            "pseudocode": "in the external test file of package issuex_test, and extending TestIssueRefURL in issuex/types_test.go and TestParseIssueURL in issuex/parse_test.go: for each ref in the domain: got, ok = issuex.ParseIssueURL(ref.URL()); assert ok and got == ref; r, ok = issuex.ParseRemote('git@' + host + ':' + owner + '/r.git'); assert ok and r.Host == host; for 'https://code.example.com/o/r/issues/1': assert !ok from both; IssueRef{Repo{'o','r',''}, 7, false}.URL() == 'https://github.com/o/r/issues/7'"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "Registered facts and operations",
+      "rationale": "A limit or a missing capability that lives in an adapter's code is one a new adapter can forget; applied from the registration, it holds for every forge.",
+      "system": "issuex client",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "ubiquitous",
+          "action": "for any forge, refuse a body or comment longer than the body limit of the forge's registration before anything is sent, and report that limit from MaxBodyLength",
+          "contract": "MaxBodyLength(c) is the registered limit; a write over it returns an *issuex.BodyLimitError with that Limit and reaches no adapter; a write of exactly the limit reaches the adapter",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "the test forge, registered with a body limit of 10"
+            ],
+            "pseudocode": "in the external test file of package issuex_test: assert issuex.MaxBodyLength(c) == 10; _, err = c.AddComment(ctx, ref, 'éééééééééé') (10 code points); assert err == nil and srv.count == 1; _, err = c.AddComment(ctx, ref, 11 code points); var e *issuex.BodyLimitError; assert errors.As(err, &e) and e.Limit == 10 and e.Length == 11; assert srv.count == 1"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "optional",
+          "condition": "a forge is registered as not taking assignees by name",
+          "action": "remove the assignees from an update before it reaches the forge's adapter, and refuse an update that sets only assignees",
+          "contract": "the adapter receives the update with its other set fields and no assignees; an update that sets only assignees returns an error for which errors.Is(err, ErrUnsupportedForge) holds, naming the forge, and reaches no adapter",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "the test forge, registered as not taking assignees by name"
+            ],
+            "pseudocode": "in the external test file of package issuex_test: c.UpdateIssue(ctx, ref, req with Title 't' and Assignees ['ada']); assert the test forge's recorded update has the title and no assignees; _, err = c.UpdateIssue(ctx, ref, req with only Assignees ['ada']); assert errors.Is(err, issuex.ErrUnsupportedForge) and strings.Contains(err.Error(), 'testforge'); assert no second request"
+          }
+        },
+        {
+          "id": "REQ-3.3",
+          "pattern": "event_driven",
+          "condition": "a caller calls an operation the forge's registration lists as supported",
+          "action": "pass the call to the forge's adapter and return its result",
+          "contract": "for the test forge, each of the operations of Client it supports sends at least one request to its test server and returns that server's answer",
+          "check": {
+            "kind": "integration",
+            "pseudocode": "in the external test file of package issuex_test, a table over every operation of issuex.Client except the one the test forge leaves out: before = srv.count; call the operation with a valid argument; assert err == nil; assert srv.count > before"
+          }
+        },
+        {
+          "id": "REQ-3.4",
+          "pattern": "unwanted",
+          "condition": "a caller calls an operation the forge's registration does not list as supported",
+          "action": "refuse the call and send nothing",
+          "contract": "the operation's zero result and an error for which errors.Is(err, ErrUnsupportedForge) holds, whose message names the forge and the operation; the forge receives no request",
+          "check": {
+            "kind": "integration",
+            "setup": [
+              "the test forge, registered without the operation that merges a pull request"
+            ],
+            "pseudocode": "in the external test file of package issuex_test: before = srv.count; res, err = c.MergePullRequest(ctx, ref, issuex.MergeOptions{}); assert errors.Is(err, issuex.ErrUnsupportedForge); assert strings.Contains(err.Error(), 'testforge') and the operation's name; assert res == issuex.MergeResult{}; assert srv.count == before"
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "A third forge is registered and a server uses it without a change to issuex",
+      "steps": [
+        {
+          "actor": "test forge package",
+          "action": "registers testforge with issuex.Register when it is imported, giving its detection rule, default API URL, body limit, assignee rule, operations and constructor"
+        },
+        {
+          "actor": "server",
+          "action": "calls issuex.New with a Config whose API URL names the test forge and which names no forge"
+        },
+        {
+          "actor": "issuex registry",
+          "action": "finds that exactly one registered forge recognises the API URL and builds its client"
+        },
+        {
+          "actor": "server",
+          "action": "reads a repository, lists issues page by page and updates an issue"
+        },
+        {
+          "actor": "issuex client",
+          "action": "applies the registered body limit and assignee rule and passes each supported operation to the test forge's adapter"
+        },
+        {
+          "actor": "forge",
+          "action": "the test forge's server receives each request and answers"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "issuex.Register and the registry",
+          "issuex.New and detection",
+          "the shared request loop",
+          "the adapter and httptest server of internal/testforge"
+        ],
+        "setup": [
+          "the external test package issuex_test imports internal/testforge",
+          "a Config.Transport that sends requests for api.testforge.example.com to the test forge's server"
+        ],
+        "end_state": [
+          "New returned a client without a forge being named",
+          "GetRepository, two pages of ListIssues and one UpdateIssue returned the test server's answers",
+          "the test server received those requests and no other server received any",
+          "`git grep -n testforge -- issuex ':!issuex/*_test.go'` prints nothing (a one-off command run by hand, not a committed test)"
+        ],
+        "pseudocode": "in the external test file of package issuex_test: c, err = issuex.New(issuex.Config{APIURL: 'https://api.testforge.example.com', Transport: toTestForge}); assert err == nil; repo = c.GetRepository(ctx, r); a = c.ListIssues(ctx, r, issuex.IssueFilter{}, issuex.Page{Size: 2}); b = c.ListIssues(ctx, r, issuex.IssueFilter{}, issuex.Page{Size: 2, Position: a.Next}); _, err = c.UpdateIssue(ctx, ref, req with Body set to ''); assert err == nil; assert the test server saw 4 requests"
+      }
+    }
+  ],
+  "handoffs": [
+    {
+      "id": "H-1",
+      "what": "the webhook scheme of a forge's registration (the Webhook field of issuex.Forge), which this package leaves unset for github, gitlab and testforge",
+      "to": "05",
+      "criteria": [
+        "REQ-1.1"
+      ]
+    }
+  ]
+}
