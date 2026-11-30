@@ -32,10 +32,10 @@ func TestClientInterfaceDeclaration_TS_01_1(t *testing.T) {
 		CreateLabel(ctx context.Context, repo issuex.Repo, label issuex.Label) error
 		CreatePullRequest(ctx context.Context, repo issuex.Repo, req issuex.CreatePullRequestRequest) (issuex.PullRequest, error)
 		ReadPullRequest(ctx context.Context, ref issuex.IssueRef) (issuex.PullRequest, error)
-		ReadChangedFiles(ctx context.Context, ref issuex.IssueRef) ([]issuex.ChangedFile, error)
+		ListChangedFiles(ctx context.Context, ref issuex.IssueRef, page issuex.Page) (issuex.List[issuex.ChangedFile], error)
 		GetPRState(ctx context.Context, ref issuex.IssueRef) (issuex.PRState, error)
-		GetCIChecks(ctx context.Context, ref issuex.IssueRef) ([]issuex.CheckRun, error)
-		GetPRReviews(ctx context.Context, ref issuex.IssueRef) ([]issuex.Review, error)
+		ListCheckRuns(ctx context.Context, ref issuex.IssueRef, page issuex.Page) (issuex.List[issuex.CheckRun], error)
+		ListReviews(ctx context.Context, ref issuex.IssueRef, page issuex.Page) (issuex.List[issuex.Review], error)
 		PostReviewComment(ctx context.Context, ref issuex.IssueRef, body string) error
 		MergePullRequest(ctx context.Context, ref issuex.IssueRef, opts issuex.MergeOptions) (issuex.MergeResult, error)
 		ClosePullRequest(ctx context.Context, ref issuex.IssueRef) error

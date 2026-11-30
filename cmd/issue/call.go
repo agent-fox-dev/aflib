@@ -146,6 +146,10 @@ func (c *call) readRepository() *envelope.ErrorInfo {
 // maxComments is the most comments a read of a thread writes.
 const maxComments = 500
 
+// maxPullRequestItems is the most checks, reviews or changed files a read of
+// a pull request writes of each: the 30 pages of 100 it read before it paged.
+const maxPullRequestItems = 3000
+
 // readThread is the read of an issue or pull request: the thread, and for a
 // pull request its state and what the read flags ask for.
 func (c *call) readThread(ref issuex.IssueRef) *envelope.ErrorInfo {
@@ -197,7 +201,7 @@ func (c *call) readThread(ref issuex.IssueRef) *envelope.ErrorInfo {
 	res.PullRequest = &pr
 	var extra []string
 	if o.checks {
-		checks, err := c.client.GetCIChecks(c.ctx, ref)
+		checks, _, err := issuex.ReadAllCheckRuns(c.ctx, c.client, ref, maxPullRequestItems)
 		if err != nil {
 			return c.classify("read", "reading the CI checks of "+res.Ref, err)
 		}
@@ -205,7 +209,7 @@ func (c *call) readThread(ref issuex.IssueRef) *envelope.ErrorInfo {
 		extra = append(extra, "checks: "+checkCounts(checks))
 	}
 	if o.reviews {
-		reviews, err := c.client.GetPRReviews(c.ctx, ref)
+		reviews, _, err := issuex.ReadAllReviews(c.ctx, c.client, ref, maxPullRequestItems)
 		if err != nil {
 			return c.classify("read", "reading the reviews of "+res.Ref, err)
 		}
@@ -213,7 +217,7 @@ func (c *call) readThread(ref issuex.IssueRef) *envelope.ErrorInfo {
 		extra = append(extra, fmt.Sprintf("%d %s", len(reviews), plural(len(reviews), "review", "reviews")))
 	}
 	if o.files {
-		files, err := c.client.ReadChangedFiles(c.ctx, ref)
+		files, _, err := issuex.ReadAllChangedFiles(c.ctx, c.client, ref, maxPullRequestItems)
 		if err != nil {
 			return c.classify("read", "reading the changed files of "+res.Ref, err)
 		}

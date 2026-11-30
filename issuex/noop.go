@@ -95,9 +95,9 @@ func (c *NoOpClient) ReadPullRequest(ctx context.Context, ref IssueRef) (PullReq
 	return PullRequest{}, errNoOpPR
 }
 
-// ReadChangedFiles returns an error indicating that PR operations require an active forge client.
-func (c *NoOpClient) ReadChangedFiles(ctx context.Context, ref IssueRef) ([]ChangedFile, error) {
-	return nil, errNoOpPR
+// ListChangedFiles returns an error indicating that PR operations require an active forge client.
+func (c *NoOpClient) ListChangedFiles(ctx context.Context, ref IssueRef, page Page) (List[ChangedFile], error) {
+	return List[ChangedFile]{}, errNoOpPR
 }
 
 // GetPRState returns an error indicating that PR operations require an active forge client.
@@ -105,14 +105,14 @@ func (c *NoOpClient) GetPRState(ctx context.Context, ref IssueRef) (PRState, err
 	return PRState{}, errNoOpPR
 }
 
-// GetCIChecks returns an error indicating that PR operations require an active forge client.
-func (c *NoOpClient) GetCIChecks(ctx context.Context, ref IssueRef) ([]CheckRun, error) {
-	return nil, errNoOpPR
+// ListCheckRuns returns an error indicating that PR operations require an active forge client.
+func (c *NoOpClient) ListCheckRuns(ctx context.Context, ref IssueRef, page Page) (List[CheckRun], error) {
+	return List[CheckRun]{}, errNoOpPR
 }
 
-// GetPRReviews returns an error indicating that PR operations require an active forge client.
-func (c *NoOpClient) GetPRReviews(ctx context.Context, ref IssueRef) ([]Review, error) {
-	return nil, errNoOpPR
+// ListReviews returns an error indicating that PR operations require an active forge client.
+func (c *NoOpClient) ListReviews(ctx context.Context, ref IssueRef, page Page) (List[Review], error) {
+	return List[Review]{}, errNoOpPR
 }
 
 // PostReviewComment returns an error indicating that PR operations require an active forge client.

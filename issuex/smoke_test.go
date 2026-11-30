@@ -668,9 +668,9 @@ func TestSmoke_PullRequestWorkflowAndDefaultMerge_TS_02_26(t *testing.T) {
 	}
 
 	// 3. Get CI check runs
-	checks, err := c.GetCIChecks(ctx, ref)
+	checks, _, err := issuex.ReadAllCheckRuns(ctx, c, ref, 100)
 	if err != nil {
-		t.Fatalf("GetCIChecks failed: %v", err)
+		t.Fatalf("ReadAllCheckRuns failed: %v", err)
 	}
 	if len(checks) == 0 {
 		t.Fatalf("expected at least 1 check run, got 0")

@@ -3,9 +3,12 @@ package issuex
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -140,55 +143,37 @@ func TestGitLab_MR_ReadPullRequest_TS_03_19(t *testing.T) {
 	}
 }
 
-// TS-03-20 (unit): ReadChangedFiles parses file changes and computes additions and deletions from unified diff chunks
+// TS-03-20 (unit): ListChangedFiles pages the merge request's diffs and computes additions and deletions from unified diff chunks
 // Verifies: 03-REQ-5.4
 func TestGitLab_MR_ReadChangedFiles_TS_03_20(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{
-			"changes": [
-				{
-					"old_path": "old.go",
-					"new_path": "new.go",
-					"new_file": true,
-					"deleted_file": false,
-					"diff": "@@ -0,0 +1,5 @@\n+line1\n+line2\n+line3"
-				},
-				{
-					"old_path": "deleted.go",
-					"new_path": "deleted.go",
-					"new_file": false,
-					"deleted_file": true,
-					"diff": "@@ -1,3 +0,0 @@\n-line1\n-line2"
-				},
-				{
-					"old_path": "mod.go",
-					"new_path": "mod.go",
-					"new_file": false,
-					"deleted_file": false,
-					"diff": "--- a/mod.go\n+++ b/mod.go\n@@ -1,2 +1,3 @@\n-old\n+new1\n+new2"
-				}
-			]
-		}`))
-	}))
+	rec := &recorder{}
+	srv := httptest.NewServer(listHandler(ForgeTypeGitLab, []string{
+		`{"old_path": "old.go", "new_path": "new.go", "new_file": true, "deleted_file": false, "diff": "@@ -0,0 +1,5 @@\n+line1\n+line2\n+line3"}`,
+		`{"old_path": "deleted.go", "new_path": "deleted.go", "new_file": false, "deleted_file": true, "diff": "@@ -1,3 +0,0 @@\n-line1\n-line2"}`,
+		`{"old_path": "mod.go", "new_path": "mod.go", "new_file": false, "deleted_file": false, "diff": "--- a/mod.go\n+++ b/mod.go\n@@ -1,2 +1,3 @@\n-old\n+new1\n+new2"}`,
+		`{"old_path": "a.go", "new_path": "b.go", "renamed_file": true, "diff": ""}`,
+		`{"old_path": "", "new_path": "c.go", "diff": "+x"}`,
+	}, 0, rec))
 	defer srv.Close()
 
 	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
-	files, err := c.ReadChangedFiles(context.Background(), IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 1})
-	if err != nil {
-		t.Fatalf("ReadChangedFiles failed: %v", err)
+	ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 1}
+	pages := readPages(t, 2, func(p Page) (List[ChangedFile], error) { return c.ListChangedFiles(context.Background(), ref, p) })
+	if got := pageSizes(pages); !slices.Equal(got, []int{2, 2, 1}) {
+		t.Fatalf("pages of %v files, want 2, 2, 1", got)
 	}
-	if len(files) != 3 {
-		t.Fatalf("expected 3 files, got %d", len(files))
+	var got []string
+	for _, f := range slices.Concat(pages...) {
+		got = append(got, fmt.Sprintf("%s %s +%d -%d", f.Filename, f.Status, f.Additions, f.Deletions))
 	}
-	if files[0].Status != "added" || files[0].Additions != 3 || files[0].Deletions != 0 {
-		t.Errorf("files[0] expected added (+3,-0), got status=%s (+%d,-%d)", files[0].Status, files[0].Additions, files[0].Deletions)
+	want := []string{"new.go added +3 -0", "deleted.go deleted +0 -2", "mod.go modified +2 -1", "b.go modified +0 -0", "c.go modified +1 -0"}
+	if !slices.Equal(got, want) {
+		t.Errorf("files %q, want %q", got, want)
 	}
-	if files[1].Status != "deleted" || files[1].Additions != 0 || files[1].Deletions != 2 {
-		t.Errorf("files[1] expected deleted (+0,-2), got status=%s (+%d,-%d)", files[1].Status, files[1].Additions, files[1].Deletions)
-	}
-	if files[2].Status != "modified" || files[2].Additions != 2 || files[2].Deletions != 1 {
-		t.Errorf("files[2] expected modified (+2,-1), got status=%s (+%d,-%d)", files[2].Status, files[2].Additions, files[2].Deletions)
+	for _, q := range rec.all() {
+		if q.Path != "/api/v4/projects/org/repo/merge_requests/1/diffs" {
+			t.Errorf("sent %s %s, want only the merge request's diffs", q.Method, q.Path)
+		}
 	}
 }
 
@@ -246,118 +231,166 @@ func TestGitLab_MR_GetPRState_ClosePullRequest_TS_03_21(t *testing.T) {
 	}
 }
 
-// TS-03-22 (unit): GetCIChecks maps latest pipeline jobs to CheckRun records and returns empty slice when no pipelines exist
+// TS-03-22 (unit): ListCheckRuns pages the jobs of the pipeline that was latest when the first page was read, maps them to CheckRun records, and returns an empty list when no pipelines exist
 // Verifies: 03-REQ-6.1, 03-REQ-6.2
 func TestGitLab_CI_GetCIChecks_TS_03_22(t *testing.T) {
+	rec := &recorder{}
+	var latest atomic.Int64
+	latest.Store(101)
+	jobs101 := listHandler(ForgeTypeGitLab, []string{
+		`{"id": 1, "name": "lint", "stage": "test", "status": "success", "web_url": "https://gitlab.com/job/1"}`,
+		`{"id": 2, "name": "test", "stage": "test", "status": "running", "web_url": "https://gitlab.com/job/2"}`,
+		`{"id": 3, "name": "deploy", "stage": "deploy", "status": "failed", "failure_reason": "script_failure", "web_url": "https://gitlab.com/job/3"}`,
+	}, 0, rec)
+	jobs102 := listHandler(ForgeTypeGitLab, jsonItems(1, 3, glJobJSON), 0, rec)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/pipelines") {
-			if strings.Contains(r.URL.Path, "merge_requests/1/") {
-				w.WriteHeader(http.StatusOK)
-				w.Write([]byte(`[{"id": 101, "status": "running"}]`))
-				return
-			}
-			w.WriteHeader(http.StatusOK)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/merge_requests/1/pipelines"):
+			rec.record(request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query()})
+			fmt.Fprintf(w, `[{"id": %d, "status": "running"}]`, latest.Load())
+		case strings.HasSuffix(r.URL.Path, "/pipelines"):
 			w.Write([]byte(`[]`))
-			return
+		case strings.HasSuffix(r.URL.Path, "/pipelines/101/jobs"):
+			jobs101(w, r)
+		case strings.HasSuffix(r.URL.Path, "/pipelines/102/jobs"):
+			jobs102(w, r)
+		default:
+			http.NotFound(w, r)
 		}
-		if strings.HasSuffix(r.URL.Path, "/pipelines/101/jobs") {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`[
-				{"id": 1, "name": "lint", "stage": "test", "status": "success", "web_url": "https://gitlab.com/job/1"},
-				{"id": 2, "name": "test", "stage": "test", "status": "running", "web_url": "https://gitlab.com/job/2"},
-				{"id": 3, "name": "deploy", "stage": "deploy", "status": "failed", "failure_reason": "script_failure", "web_url": "https://gitlab.com/job/3"}
-			]`))
-			return
-		}
-		http.NotFound(w, r)
 	}))
 	defer srv.Close()
 
 	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+	ctx := context.Background()
 	repo := Repo{Owner: "org", Name: "repo"}
-	checks, err1 := c.GetCIChecks(context.Background(), IssueRef{Repo: repo, Number: 1})
-	if err1 != nil {
-		t.Fatalf("GetCIChecks failed: %v", err1)
+	ref := IssueRef{Repo: repo, Number: 1}
+
+	// The first page reads the latest pipeline, 101, and its jobs.
+	first, err := c.ListCheckRuns(ctx, ref, Page{Size: 2})
+	if err != nil || len(first.Items) != 2 || first.Next == "" {
+		t.Fatalf("ListCheckRuns = %+v, %v; want 2 checks and a next position", first, err)
 	}
-	if len(checks) != 3 {
-		t.Fatalf("expected 3 checks, got %d", len(checks))
+	if ch := first.Items[0]; ch.Name != "lint" || ch.Status != "completed" || ch.Conclusion != "success" {
+		t.Errorf("first check %+v, want lint, completed, success", ch)
 	}
-	if checks[0].Name != "lint" || checks[0].Status != "completed" || checks[0].Conclusion != "success" {
-		t.Errorf("checks[0] mismatch: %+v", checks[0])
+	if ch := first.Items[1]; ch.Name != "test" || ch.Status != "in_progress" {
+		t.Errorf("second check %+v, want test, in_progress", ch)
 	}
-	if checks[1].Name != "test" || checks[1].Status != "in_progress" {
-		t.Errorf("checks[1] mismatch: %+v", checks[1])
-	}
-	if checks[2].Name != "deploy" || checks[2].Status != "completed" || checks[2].Conclusion != "failure" {
-		t.Errorf("checks[2] mismatch: %+v", checks[2])
-	}
-	if !strings.Contains(checks[2].Summary, "script_failure") {
-		t.Errorf("checks[2].Summary expected to contain 'script_failure', got %q", checks[2].Summary)
+	if n := len(rec.find(http.MethodGet, "/api/v4/projects/org/repo/pipelines/101/jobs")); n != 1 {
+		t.Errorf("the forge was asked %d times for the jobs of pipeline 101, want 1", n)
 	}
 
-	emptyChecks, err2 := c.GetCIChecks(context.Background(), IssueRef{Repo: repo, Number: 2})
-	if err2 != nil {
-		t.Fatalf("GetCIChecks empty pipeline failed: %v", err2)
+	// A newer pipeline, 102, starts: the next page is still 101's, and the
+	// merge request's pipelines are not read again.
+	latest.Store(102)
+	before := len(rec.all())
+	second, err := c.ListCheckRuns(ctx, ref, Page{Size: 2, Position: first.Next})
+	if err != nil || len(second.Items) != 1 || second.Next != "" {
+		t.Fatalf("the next page = %+v, %v; want one check and no next position", second, err)
 	}
-	if len(emptyChecks) != 0 {
-		t.Errorf("expected 0 checks for empty pipeline, got %d", len(emptyChecks))
+	if ch := second.Items[0]; ch.Name != "deploy" || ch.Status != "completed" || ch.Conclusion != "failure" || !strings.Contains(ch.Summary, "script_failure") {
+		t.Errorf("third check %+v, want deploy, completed, failure, script_failure", ch)
+	}
+	for _, q := range rec.all()[before:] {
+		if q.Path != "/api/v4/projects/org/repo/pipelines/101/jobs" {
+			t.Errorf("the next page sent %s %s, want only the jobs of pipeline 101", q.Method, q.Path)
+		}
+	}
+
+	none, err := c.ListCheckRuns(ctx, IssueRef{Repo: repo, Number: 2}, Page{Size: 2})
+	if err != nil || len(none.Items) != 0 || none.Next != "" {
+		t.Errorf("a merge request without a pipeline = %+v, %v; want no items, no next position, no error", none, err)
 	}
 }
 
-// TS-03-23 (unit): GetPRReviews aggregates approvals and non-system notes chronologically and PostReviewComment records a review note
+// TS-03-23 (unit): ListReviews pages the approvals and then the non-system notes, oldest first, and PostReviewComment records a review note
 // Verifies: 03-REQ-6.3, 03-REQ-6.4
 func TestGitLab_Review_GetPRReviews_PostReviewComment_TS_03_23(t *testing.T) {
-	var postedReview string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/approvals") {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{"approved_by": [{"user": {"username": "reviewer1"}}]}`))
-			return
-		}
-		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/notes") {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`[
-				{"id": 1, "body": "Looks good", "system": false, "author": {"username": "reviewer2"}, "created_at": "2025-01-02T00:00:00Z"},
-				{"id": 2, "body": "audit event", "system": true, "author": {"username": "bot"}, "created_at": "2025-01-01T00:00:00Z"}
-			]`))
-			return
-		}
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/notes") {
-			var req map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Fatalf("failed to decode body: %v", err)
+	note := func(id int, body string, system bool) string {
+		return fmt.Sprintf(`{"id": %d, "body": %q, "system": %t, "author": {"username": "reviewer2"}, "created_at": "2025-01-0%dT00:00:00Z"}`, id, body, system, id)
+	}
+	cases := []struct {
+		name      string
+		approvers []string
+		notes     []string
+		pages     []int
+		want      []string
+	}{
+		{"approvals fill a page", []string{"reviewer1", "reviewer3"},
+			[]string{note(1, "Looks good", false), note(2, "One nit", false), note(3, "audit event", true), note(4, "Done", false)},
+			[]int{2, 2, 1},
+			[]string{"approved reviewer1", "approved reviewer3", "commented Looks good", "commented One nit", "commented Done"}},
+		{"more approvals than a page", []string{"a", "b", "c"},
+			[]string{note(1, "Looks good", false)},
+			[]int{2, 1, 1},
+			[]string{"approved a", "approved b", "approved c", "commented Looks good"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var postedReview string
+			rec := &recorder{}
+			notes := listHandler(ForgeTypeGitLab, tc.notes, 0, rec)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/approvals") {
+					var by []string
+					for _, a := range tc.approvers {
+						by = append(by, fmt.Sprintf(`{"user": {"username": %q}}`, a))
+					}
+					fmt.Fprintf(w, `{"approved_by": [%s]}`, strings.Join(by, ","))
+					return
+				}
+				if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/notes") {
+					notes(w, r)
+					return
+				}
+				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/notes") {
+					var req map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						t.Errorf("failed to decode body: %v", err)
+					}
+					postedReview, _ = req["body"].(string)
+					w.WriteHeader(http.StatusCreated)
+					w.Write([]byte(`{"id": 3}`))
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			defer srv.Close()
+
+			c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 1}
+			pages := readPages(t, 2, func(p Page) (List[Review], error) { return c.ListReviews(context.Background(), ref, p) })
+			if got := pageSizes(pages); !slices.Equal(got, tc.pages) {
+				t.Fatalf("pages of %v reviews, want %v", got, tc.pages)
 			}
-			postedReview = req["body"].(string)
-			w.WriteHeader(http.StatusCreated)
-			w.Write([]byte(`{"id": 3}`))
-			return
-		}
-		http.NotFound(w, r)
-	}))
-	defer srv.Close()
+			all := slices.Concat(pages...)
+			var got []string
+			for i, r := range all {
+				what := r.Author.Login
+				if r.State == "commented" {
+					what = r.Body
+				}
+				got = append(got, r.State+" "+what)
+				if i > 0 && r.SubmittedAt.Before(all[i-1].SubmittedAt) {
+					t.Errorf("review %d was submitted at %v, before %v", i+1, r.SubmittedAt, all[i-1].SubmittedAt)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("reviews %q, want %q", got, tc.want)
+			}
+			for _, q := range rec.all() {
+				if q.Query.Get("sort") != "asc" {
+					t.Errorf("notes read with sort %q, want asc", q.Query.Get("sort"))
+				}
+			}
 
-	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
-	ref := IssueRef{Repo: Repo{Owner: "org", Name: "repo"}, Number: 1}
-	reviews, err := c.GetPRReviews(context.Background(), ref)
-	if err != nil {
-		t.Fatalf("GetPRReviews failed: %v", err)
-	}
-	if len(reviews) != 2 {
-		t.Fatalf("expected 2 reviews, got %d", len(reviews))
-	}
-	if reviews[0].State != "approved" || reviews[0].Author.Login != "reviewer1" {
-		t.Errorf("reviews[0] expected approved by reviewer1, got %+v", reviews[0])
-	}
-	if reviews[1].State != "commented" || reviews[1].Author.Login != "reviewer2" {
-		t.Errorf("reviews[1] expected commented by reviewer2, got %+v", reviews[1])
-	}
-
-	errPost := c.PostReviewComment(context.Background(), ref, "LGTM")
-	if errPost != nil {
-		t.Fatalf("PostReviewComment failed: %v", errPost)
-	}
-	if postedReview != "LGTM" {
-		t.Errorf("expected posted review 'LGTM', got %q", postedReview)
+			if err := c.PostReviewComment(context.Background(), ref, "LGTM"); err != nil {
+				t.Fatalf("PostReviewComment failed: %v", err)
+			}
+			if postedReview != "LGTM" {
+				t.Errorf("expected posted review 'LGTM', got %q", postedReview)
+			}
+		})
 	}
 }
 

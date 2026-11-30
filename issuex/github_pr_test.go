@@ -3,9 +3,12 @@ package issuex
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -107,17 +110,19 @@ func TestGitHub_PR_Read_UnauthenticatedNotFound_TS_02_17(t *testing.T) {
 }
 
 // TestGitHub_PR_Files_State_Close_TS_02_18 tests TS-02-18:
-// ReadChangedFiles normalizes file statuses, GetPRState inspects merge status, and ClosePullRequest closes PR.
+// ListChangedFiles pages the changed files and normalizes their statuses, GetPRState inspects merge status, and ClosePullRequest closes PR.
 // Verifies: 02-REQ-5.4, 02-REQ-5.5, 02-REQ-5.6
 func TestGitHub_PR_Files_State_Close_TS_02_18(t *testing.T) {
+	files := listHandler(ForgeTypeGitHub, []string{
+		`{"filename": "a.go", "status": "added", "additions": 10, "deletions": 0}`,
+		`{"filename": "b.go", "status": "modified", "additions": 2, "deletions": 1}`,
+		`{"filename": "c.go", "status": "removed", "additions": 0, "deletions": 5}`,
+		`{"filename": "d.go", "status": "renamed", "additions": 1, "deletions": 1}`,
+		`{"filename": "e.go", "status": "modified", "additions": 4, "deletions": 0}`,
+	}, 0, &recorder{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/files") {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`[
-				{"filename": "a.go", "status": "added", "additions": 10, "deletions": 0},
-				{"filename": "b.go", "status": "modified", "additions": 2, "deletions": 1},
-				{"filename": "c.go", "status": "removed", "additions": 0, "deletions": 5}
-			]`))
+			files(w, r)
 			return
 		}
 		if r.Method == http.MethodPatch {
@@ -141,21 +146,19 @@ func TestGitHub_PR_Files_State_Close_TS_02_18(t *testing.T) {
 	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 5}
 
-	files, errFiles := c.ReadChangedFiles(context.Background(), ref)
-	if errFiles != nil {
-		t.Fatalf("ReadChangedFiles failed: %v", errFiles)
+	pages := readPages(t, 2, func(p Page) (List[ChangedFile], error) { return c.ListChangedFiles(context.Background(), ref, p) })
+	if got := pageSizes(pages); !slices.Equal(got, []int{2, 2, 1}) {
+		t.Fatalf("pages of %v files, want 2, 2, 1", got)
 	}
-	if len(files) != 3 {
-		t.Fatalf("expected 3 files, got %d", len(files))
+	var got []string
+	for _, f := range slices.Concat(pages...) {
+		got = append(got, f.Filename+" "+f.Status)
 	}
-	if files[0].Status != "added" {
-		t.Errorf("expected files[0].Status == added, got %s", files[0].Status)
-	}
-	if files[1].Status != "modified" {
-		t.Errorf("expected files[1].Status == modified, got %s", files[1].Status)
-	}
-	if files[2].Status != "deleted" {
-		t.Errorf("expected files[2].Status == deleted (mapped from removed), got %s", files[2].Status)
+	// GitHub's removed is deleted, and any status but added and removed is
+	// modified.
+	want := []string{"a.go added", "b.go modified", "c.go deleted", "d.go modified", "e.go modified"}
+	if !slices.Equal(got, want) {
+		t.Errorf("files %q, want %q", got, want)
 	}
 
 	st, errSt := c.GetPRState(context.Background(), ref)
@@ -176,78 +179,100 @@ func TestGitHub_PR_Files_State_Close_TS_02_18(t *testing.T) {
 }
 
 // TestGitHub_PR_CI_Reviews_Comment_TS_02_19 tests TS-02-19:
-// GetCIChecks retrieves commit check runs, GetPRReviews normalizes reviews, and PostReviewComment submits review.
+// ListCheckRuns pages the check runs of the head the first page read, ListReviews pages
+// the reviews oldest first and normalizes them, and PostReviewComment submits review.
 // Verifies: 02-REQ-6.1, 02-REQ-6.2, 02-REQ-6.3
 func TestGitHub_PR_CI_Reviews_Comment_TS_02_19(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/repos/o/r/pulls/7" && r.Method == http.MethodGet {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{"number": 7, "head": {"sha": "commit_sha_123"}}`))
-			return
+	rec := &recorder{}
+	var head atomic.Value
+	head.Store("aaa")
+	runs := func(sha string, n int) http.Handler {
+		return listHandler(ForgeTypeGitHub, jsonItems(1, n, `{"name": "`+sha+` %d", "status": "completed", "conclusion": "success", "output": {"summary": "Passed"}, "html_url": "https://ci/1"}`), 0, rec)
+	}
+	// Five reviews, submitted a day apart; GitHub lists them oldest first.
+	reviews := jsonItems(1, 5, `{"user": {"login": "eve"}, "state": "CHANGES_REQUESTED", "body": "review %[1]d", "submitted_at": "2025-01-0%[1]dT00:00:00Z"}`)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/o/r/pulls/{n}", func(w http.ResponseWriter, r *http.Request) {
+		rec.record(request{Method: r.Method, Path: r.URL.Path})
+		sha := "none" // pull request 8 has no check runs
+		if r.PathValue("n") == "7" {
+			sha = head.Load().(string)
 		}
-		if r.URL.Path == "/repos/o/r/commits/commit_sha_123/check-runs" {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{"check_runs": [{"name": "ci/test", "status": "completed", "conclusion": "success", "output": {"summary": "Passed"}, "html_url": "https://ci/1"}]}`))
-			return
+		fmt.Fprintf(w, `{"number": %s, "head": {"sha": %q}}`, r.PathValue("n"), sha)
+	})
+	mux.Handle("GET /repos/o/r/commits/aaa/check-runs", runs("aaa", 3))
+	mux.Handle("GET /repos/o/r/commits/bbb/check-runs", runs("bbb", 3))
+	mux.Handle("GET /repos/o/r/commits/none/check-runs", runs("none", 0))
+	mux.Handle("GET /repos/o/r/pulls/7/reviews", listHandler(ForgeTypeGitHub, reviews, 0, rec))
+	mux.HandleFunc("POST /repos/o/r/pulls/7/reviews", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("failed to decode post body: %v", err)
 		}
-		if r.URL.Path == "/repos/o/r/pulls/7/reviews" && r.Method == http.MethodGet {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`[{"user": {"login": "eve"}, "state": "CHANGES_REQUESTED", "body": "Needs fixes", "submitted_at": "2025-01-01T00:00:00Z"}]`))
-			return
+		if body["event"] != "COMMENT" {
+			t.Errorf("expected event=COMMENT, got %v", body["event"])
 		}
-		if r.URL.Path == "/repos/o/r/pulls/7/reviews" && r.Method == http.MethodPost {
-			var body map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Errorf("failed to decode post body: %v", err)
-			}
-			if body["event"] != "COMMENT" {
-				t.Errorf("expected event=COMMENT, got %v", body["event"])
-			}
-			if body["body"] != "Looks promising" {
-				t.Errorf("expected body='Looks promising', got %v", body["body"])
-			}
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{}`))
-			return
+		if body["body"] != "Looks promising" {
+			t.Errorf("expected body='Looks promising', got %v", body["body"])
 		}
-	}))
+		w.Write([]byte(`{}`))
+	})
+	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
 	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+	ctx := context.Background()
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 7}
 
-	checks, errChecks := c.GetCIChecks(context.Background(), ref)
-	if errChecks != nil {
-		t.Fatalf("GetCIChecks failed: %v", errChecks)
+	// The first page reads the head, aaa, and its check runs.
+	first, err := c.ListCheckRuns(ctx, ref, Page{Size: 2})
+	if err != nil || len(first.Items) != 2 || first.Next == "" {
+		t.Fatalf("ListCheckRuns = %+v, %v; want 2 check runs and a next position", first, err)
 	}
-	if len(checks) != 1 {
-		t.Fatalf("expected 1 check run, got %d", len(checks))
+	if ch := first.Items[0]; ch.Name != "aaa 1" || ch.Conclusion != "success" || ch.Summary != "Passed" || ch.URL != "https://ci/1" {
+		t.Errorf("first check run %+v, want aaa 1, success, Passed", ch)
 	}
-	if checks[0].Name != "ci/test" {
-		t.Errorf("expected Name == ci/test, got %s", checks[0].Name)
-	}
-	if checks[0].Conclusion != "success" {
-		t.Errorf("expected Conclusion == success, got %s", checks[0].Conclusion)
-	}
-	if checks[0].Summary != "Passed" {
-		t.Errorf("expected Summary == Passed, got %s", checks[0].Summary)
+	if n := len(rec.find(http.MethodGet, "/repos/o/r/commits/aaa/check-runs")); n != 1 {
+		t.Errorf("the forge was asked %d times for the check runs of aaa, want 1", n)
 	}
 
-	reviews, errReviews := c.GetPRReviews(context.Background(), ref)
-	if errReviews != nil {
-		t.Fatalf("GetPRReviews failed: %v", errReviews)
+	// The head moves to bbb: the next page is still aaa's, and the head is
+	// not read again.
+	head.Store("bbb")
+	before := len(rec.all())
+	second, err := c.ListCheckRuns(ctx, ref, Page{Size: 2, Position: first.Next})
+	if err != nil || len(second.Items) != 1 || second.Items[0].Name != "aaa 3" || second.Next != "" {
+		t.Errorf("the next page = %+v, %v; want aaa 3 and no next position", second, err)
 	}
-	if len(reviews) != 1 {
-		t.Fatalf("expected 1 review, got %d", len(reviews))
-	}
-	if reviews[0].State != "changes_requested" {
-		t.Errorf("expected State == changes_requested (normalized to lowercase), got %s", reviews[0].State)
-	}
-	if reviews[0].Author.Login != "eve" {
-		t.Errorf("expected Author.Login == eve, got %s", reviews[0].Author.Login)
+	for _, q := range rec.all()[before:] {
+		if q.Path != "/repos/o/r/commits/aaa/check-runs" {
+			t.Errorf("the next page sent %s %s, want only the check runs of aaa", q.Method, q.Path)
+		}
 	}
 
-	errComment := c.PostReviewComment(context.Background(), ref, "Looks promising")
+	none, err := c.ListCheckRuns(ctx, IssueRef{Repo: ref.Repo, Number: 8}, Page{Size: 2})
+	if err != nil || len(none.Items) != 0 || none.Next != "" {
+		t.Errorf("a pull request without check runs = %+v, %v; want no items, no next position, no error", none, err)
+	}
+
+	pages := readPages(t, 2, func(p Page) (List[Review], error) { return c.ListReviews(ctx, ref, p) })
+	if got := pageSizes(pages); !slices.Equal(got, []int{2, 2, 1}) {
+		t.Fatalf("pages of %v reviews, want 2, 2, 1", got)
+	}
+	all := slices.Concat(pages...)
+	if got := numbered(all, func(r Review) string { return r.Body }); !slices.Equal(got, upTo(5)) {
+		t.Errorf("reviews %v, want 1 to 5", got)
+	}
+	for i := 1; i < len(all); i++ {
+		if !all[i].SubmittedAt.After(all[i-1].SubmittedAt) {
+			t.Errorf("review %d was submitted at %v, not after %v", i+1, all[i].SubmittedAt, all[i-1].SubmittedAt)
+		}
+	}
+	if all[0].State != "changes_requested" || all[0].Author.Login != "eve" {
+		t.Errorf("review %+v, want changes_requested (lower-cased) by eve", all[0])
+	}
+
+	errComment := c.PostReviewComment(ctx, ref, "Looks promising")
 	if errComment != nil {
 		t.Fatalf("PostReviewComment failed: %v", errComment)
 	}

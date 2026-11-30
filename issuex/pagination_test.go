@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,10 +16,16 @@ import (
 
 // listHandler answers every request with a page of items the way forge pages
 // a list: the page and per_page of the query, a next-page header while items
-// remain, and 500 for the page failAt. It records every request in rec.
+// remain, and 500 for the page failAt. A pull request read's side reads are
+// answered as sideRead says. It records every request in rec.
 func listHandler(forge ForgeType, items []string, failAt int, rec *recorder) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		rec.record(request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query()})
+		if side := sideRead(r.URL.Path); side != "" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(side))
+			return
+		}
 		page, err := strconv.Atoi(r.URL.Query().Get("page"))
 		if err != nil || page < 1 {
 			page = 1
@@ -42,8 +49,33 @@ func listHandler(forge ForgeType, items []string, failAt int, rec *recorder) htt
 				githubNext(w, r, page+1)
 			}
 		}
-		_, _ = w.Write([]byte("[" + strings.Join(items[start:end], ",") + "]"))
+		body := "[" + strings.Join(items[start:end], ",") + "]"
+		if strings.HasSuffix(r.URL.Path, "/check-runs") {
+			body = fmt.Sprintf(`{"total_count": %d, "check_runs": %s}`, len(items), body)
+		}
+		_, _ = w.Write([]byte(body))
 	}
+}
+
+// sideRead is the answer to a request a pull request read sends beside its
+// list, or "" for any other: GitHub's read of the pull request, whose head is
+// aaa, and GitLab's of the merge request's latest pipeline, 7, and of its
+// approvals, none.
+func sideRead(p string) string {
+	switch {
+	case strings.HasSuffix(p, "/approvals"):
+		return `{"approved_by": []}`
+	case strings.HasSuffix(p, "/pipelines"):
+		return `[{"id": 7, "status": "success"}]`
+	case path.Base(path.Dir(p)) == "pulls":
+		return `{"number": 1, "head": {"sha": "aaa"}}`
+	}
+	return ""
+}
+
+// listRequests is reqs without the side reads.
+func listRequests(reqs []request) []request {
+	return slices.DeleteFunc(reqs, func(q request) bool { return sideRead(q.Path) != "" })
 }
 
 // listServer is a forge holding items, served by listHandler.
@@ -77,6 +109,13 @@ const (
 	ghIssueJSON = `{"number": %d, "title": "issue"}`
 	ghPullJSON  = `{"number": %d, "title": "pull", "pull_request": {}}`
 	glIssueJSON = `{"iid": %d, "title": "issue", "state": "opened"}`
+
+	ghFileJSON     = `{"filename": "file %d", "status": "modified"}`
+	ghReviewJSON   = `{"body": "review %d", "state": "COMMENTED"}`
+	ghCheckRunJSON = `{"name": "check %d", "status": "completed", "conclusion": "success"}`
+	glDiffJSON     = `{"old_path": "file %[1]d", "new_path": "file %[1]d", "diff": "+a"}`
+	glNoteJSON     = `{"id": %[1]d, "body": "review %[1]d"}`
+	glJobJSON      = `{"id": %[1]d, "name": "check %[1]d", "status": "success"}`
 )
 
 // datedComments is n comments as the forge writes them, numbered from 1 and
@@ -125,6 +164,46 @@ func commentNumbers(comments []Comment) []int {
 	return out
 }
 
+// numbered is the number each item's label ends with.
+func numbered[T any](items []T, label func(T) string) []int {
+	out := make([]int, len(items))
+	for i, item := range items {
+		words := strings.Fields(label(item))
+		if len(words) > 0 {
+			out[i], _ = strconv.Atoi(words[len(words)-1])
+		}
+	}
+	return out
+}
+
+// readPages follows the positions of read from its first page of size items,
+// and returns the pages.
+func readPages[T any](t *testing.T, size int, read func(Page) (List[T], error)) [][]T {
+	t.Helper()
+	var pages [][]T
+	p := Page{Size: size}
+	for {
+		l, err := read(p)
+		if err != nil {
+			t.Fatalf("page %d: %v", len(pages)+1, err)
+		}
+		pages = append(pages, l.Items)
+		if l.Next == "" || len(pages) > 10 {
+			return pages
+		}
+		p.Position = l.Next
+	}
+}
+
+// pageSizes is how many items each page holds.
+func pageSizes[T any](pages [][]T) []int {
+	out := make([]int, len(pages))
+	for i, p := range pages {
+		out[i] = len(p)
+	}
+	return out
+}
+
 // upTo is 1 to n.
 func upTo(n int) []int {
 	out := make([]int, n)
@@ -158,6 +237,28 @@ type pagedRead struct {
 	all   func(c Client, max int) ([]int, bool, error)
 }
 
+// threadRead is the pagedRead of a list of listRef: list reads a page of it,
+// all reads it whole, and label is what an item's running number ends.
+func threadRead[T any](name string, forge ForgeType, format string,
+	list func(Client, context.Context, IssueRef, Page) (List[T], error),
+	all func(context.Context, Client, IssueRef, int) ([]T, bool, error),
+	label func(T) string) pagedRead {
+	ctx := context.Background()
+	return pagedRead{
+		name:  name,
+		forge: forge,
+		items: func(n int) []string { return jsonItems(1, n, format) },
+		page: func(c Client, p Page) ([]int, string, error) {
+			l, err := list(c, ctx, listRef, p)
+			return numbered(l.Items, label), l.Next, err
+		},
+		all: func(c Client, max int) ([]int, bool, error) {
+			items, more, err := all(ctx, c, listRef, max)
+			return numbered(items, label), more, err
+		},
+	}
+}
+
 func pagedReads() []pagedRead {
 	ctx := context.Background()
 	issues := func(c Client, p Page) ([]int, string, error) {
@@ -182,11 +283,20 @@ func pagedReads() []pagedRead {
 	dated := func(forge ForgeType) func(int) []string {
 		return func(n int) []string { return datedComments(forge, n) }
 	}
+	fileName := func(f ChangedFile) string { return f.Filename }
+	reviewBody := func(r Review) string { return r.Body }
+	checkName := func(r CheckRun) string { return r.Name }
 	return []pagedRead{
 		{"github issues", ForgeTypeGitHub, formatted(ghIssueJSON), issues, allIssues},
 		{"github comments", ForgeTypeGitHub, dated(ForgeTypeGitHub), comments, allComments},
 		{"gitlab issues", ForgeTypeGitLab, formatted(glIssueJSON), issues, allIssues},
 		{"gitlab comments", ForgeTypeGitLab, dated(ForgeTypeGitLab), comments, allComments},
+		threadRead("github changed files", ForgeTypeGitHub, ghFileJSON, Client.ListChangedFiles, ReadAllChangedFiles, fileName),
+		threadRead("github reviews", ForgeTypeGitHub, ghReviewJSON, Client.ListReviews, ReadAllReviews, reviewBody),
+		threadRead("github check runs", ForgeTypeGitHub, ghCheckRunJSON, Client.ListCheckRuns, ReadAllCheckRuns, checkName),
+		threadRead("gitlab changed files", ForgeTypeGitLab, glDiffJSON, Client.ListChangedFiles, ReadAllChangedFiles, fileName),
+		threadRead("gitlab reviews", ForgeTypeGitLab, glNoteJSON, Client.ListReviews, ReadAllReviews, reviewBody),
+		threadRead("gitlab check runs", ForgeTypeGitLab, glJobJSON, Client.ListCheckRuns, ReadAllCheckRuns, checkName),
 	}
 }
 
@@ -206,7 +316,7 @@ func TestPagedReads_FirstPage(t *testing.T) {
 				if !slices.Equal(got, upTo(tc.items)) || (next != "") != tc.next {
 					t.Errorf("items %v next %q, want %v and a next position %v", got, next, upTo(tc.items), tc.next)
 				}
-				reqs := rec.all()
+				reqs := listRequests(rec.all())
 				if len(reqs) != 1 || reqs[0].Query.Get("per_page") != strconv.Itoa(tc.size) {
 					t.Errorf("the forge saw %+v, want one request with per_page=%d", reqs, tc.size)
 				}
@@ -231,13 +341,16 @@ func TestPagedReads_FollowingPositionsReadsEachItemOnce(t *testing.T) {
 				if next == "" {
 					break
 				}
-				if len(rec.all()) > 5 {
+				if len(rec.all()) > 8 {
 					t.Fatalf("the positions do not end; read %v", all)
 				}
 				p.Position = next
 			}
-			if !slices.Equal(all, upTo(5)) || len(rec.all()) != 3 {
-				t.Errorf("read %v in %d requests, want %v in 3", all, len(rec.all()), upTo(5))
+			// A side read (the head, the pipeline, the approvals) is sent
+			// once, for the first page.
+			lists := len(listRequests(rec.all()))
+			if !slices.Equal(all, upTo(5)) || lists != 3 || len(rec.all())-lists > 1 {
+				t.Errorf("read %v in %d list requests and %d side reads, want %v in 3 and at most 1", all, lists, len(rec.all())-lists, upTo(5))
 			}
 		})
 	}
@@ -283,7 +396,15 @@ func TestPagedReads_RefuseAPositionOfAnotherList(t *testing.T) {
 			if err != nil || comments.Next == "" {
 				t.Fatalf("ListComments = %+v, %v; want a next position", comments, err)
 			}
-			p, cp := issues.Next, comments.Next
+			files, err := c.ListChangedFiles(ctx, listRef, Page{Size: 2})
+			if err != nil || files.Next == "" {
+				t.Fatalf("ListChangedFiles = %+v, %v; want a next position", files, err)
+			}
+			runs, err := c.ListCheckRuns(ctx, listRef, Page{Size: 2})
+			if err != nil || runs.Next == "" {
+				t.Fatalf("ListCheckRuns = %+v, %v; want a next position", runs, err)
+			}
+			p, cp, fp, kp := issues.Next, comments.Next, files.Next, runs.Next
 			edited := p[:len(p)-1] + "A"
 			if strings.HasSuffix(p, "A") {
 				edited = p[:len(p)-1] + "B"
@@ -293,6 +414,15 @@ func TestPagedReads_RefuseAPositionOfAnotherList(t *testing.T) {
 			}
 			listComments := func(ref IssueRef, page Page) func() error {
 				return func() error { _, err := c.ListComments(ctx, ref, page); return err }
+			}
+			listFiles := func(ref IssueRef, page Page) func() error {
+				return func() error { _, err := c.ListChangedFiles(ctx, ref, page); return err }
+			}
+			listReviews := func(ref IssueRef, page Page) func() error {
+				return func() error { _, err := c.ListReviews(ctx, ref, page); return err }
+			}
+			listChecks := func(ref IssueRef, page Page) func() error {
+				return func() error { _, err := c.ListCheckRuns(ctx, ref, page); return err }
 			}
 			misuses := []struct {
 				name string
@@ -306,6 +436,11 @@ func TestPagedReads_RefuseAPositionOfAnotherList(t *testing.T) {
 				{"another thread's comments", listComments(IssueRef{Repo: listRepo, Number: 2}, Page{Size: 2, Position: cp})},
 				{"a string that is no position", listIssues(listRepo, open, Page{Size: 2, Position: "garbage"})},
 				{"an edited position", listIssues(listRepo, open, Page{Size: 2, Position: edited})},
+				{"a comment list's position for changed files", listFiles(listRef, Page{Size: 2, Position: cp})},
+				{"a changed-files position for reviews", listReviews(listRef, Page{Size: 2, Position: fp})},
+				{"a check-run position for changed files", listFiles(listRef, Page{Size: 2, Position: kp})},
+				{"another pull request's check runs", listChecks(IssueRef{Repo: listRepo, Number: 2}, Page{Size: 2, Position: kp})},
+				{"a check-run position for another page size", listChecks(listRef, Page{Size: 3, Position: kp})},
 			}
 			for _, m := range misuses {
 				before := len(rec.all())

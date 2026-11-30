@@ -217,3 +217,22 @@ func ReadAllIssues(ctx context.Context, c Client, repo Repo, filter IssueFilter,
 func ReadAllComments(ctx context.Context, c Client, ref IssueRef, max int) ([]Comment, bool, error) {
 	return readAll(max, func(p Page) (List[Comment], error) { return c.ListComments(ctx, ref, p) })
 }
+
+// ReadAllChangedFiles reads the files a pull request changes, through
+// ListChangedFiles, as ReadAllIssues reads issues.
+func ReadAllChangedFiles(ctx context.Context, c Client, ref IssueRef, max int) ([]ChangedFile, bool, error) {
+	return readAll(max, func(p Page) (List[ChangedFile], error) { return c.ListChangedFiles(ctx, ref, p) })
+}
+
+// ReadAllCheckRuns reads the check runs of a pull request's head revision,
+// through ListCheckRuns, as ReadAllIssues reads issues. Every page is of the
+// revision the first page read, however the head moves meanwhile.
+func ReadAllCheckRuns(ctx context.Context, c Client, ref IssueRef, max int) ([]CheckRun, bool, error) {
+	return readAll(max, func(p Page) (List[CheckRun], error) { return c.ListCheckRuns(ctx, ref, p) })
+}
+
+// ReadAllReviews reads the reviews of a pull request, oldest first, through
+// ListReviews, as ReadAllIssues reads issues.
+func ReadAllReviews(ctx context.Context, c Client, ref IssueRef, max int) ([]Review, bool, error) {
+	return readAll(max, func(p Page) (List[Review], error) { return c.ListReviews(ctx, ref, p) })
+}

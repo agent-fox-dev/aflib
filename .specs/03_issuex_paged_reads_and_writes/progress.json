@@ -3,7 +3,7 @@
   "spec_id": "03",
   "spec_name": "issuex_paged_reads_and_writes",
   "schema_version": 3,
-  "updated_at": "2026-11-30T19:47:53Z",
+  "updated_at": "2026-11-30T19:58:45Z",
   "tasks": [
     {
       "id": 1,
@@ -325,7 +325,123 @@
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_PR_Files_State_Close_TS_02_18",
+              "failed": {
+                "at": "2026-11-30T19:55:39Z",
+                "tree": "3c3ca78c9feff6d21cab1d5aa91e72471e2f66cb"
+              },
+              "passed": {
+                "at": "2026-11-30T19:58:44Z",
+                "tree": "5cbf550bf2deebee2ff0c5bf90906878d27f0342"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHub_PR_CI_Reviews_Comment_TS_02_19",
+              "failed": {
+                "at": "2026-11-30T19:55:39Z",
+                "tree": "3c3ca78c9feff6d21cab1d5aa91e72471e2f66cb"
+              },
+              "passed": {
+                "at": "2026-11-30T19:58:44Z",
+                "tree": "5cbf550bf2deebee2ff0c5bf90906878d27f0342"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_MR_ReadChangedFiles_TS_03_20",
+              "failed": {
+                "at": "2026-11-30T19:55:39Z",
+                "tree": "3c3ca78c9feff6d21cab1d5aa91e72471e2f66cb"
+              },
+              "passed": {
+                "at": "2026-11-30T19:58:44Z",
+                "tree": "5cbf550bf2deebee2ff0c5bf90906878d27f0342"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_Review_GetPRReviews_PostReviewComment_TS_03_23",
+              "failed": {
+                "at": "2026-11-30T19:55:39Z",
+                "tree": "3c3ca78c9feff6d21cab1d5aa91e72471e2f66cb"
+              },
+              "passed": {
+                "at": "2026-11-30T19:58:44Z",
+                "tree": "5cbf550bf2deebee2ff0c5bf90906878d27f0342"
+              }
+            },
+            {
+              "test": "./issuex:TestPagedReads_FollowingPositionsReadsEachItemOnce",
+              "failed": {
+                "at": "2026-11-30T19:55:39Z",
+                "tree": "3c3ca78c9feff6d21cab1d5aa91e72471e2f66cb"
+              },
+              "passed": {
+                "at": "2026-11-30T19:58:44Z",
+                "tree": "5cbf550bf2deebee2ff0c5bf90906878d27f0342"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_PR_CI_Reviews_Comment_TS_02_19",
+              "failed": {
+                "at": "2026-11-30T19:55:39Z",
+                "tree": "3c3ca78c9feff6d21cab1d5aa91e72471e2f66cb"
+              },
+              "passed": {
+                "at": "2026-11-30T19:58:44Z",
+                "tree": "5cbf550bf2deebee2ff0c5bf90906878d27f0342"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_CI_GetCIChecks_TS_03_22",
+              "failed": {
+                "at": "2026-11-30T19:55:39Z",
+                "tree": "3c3ca78c9feff6d21cab1d5aa91e72471e2f66cb"
+              },
+              "passed": {
+                "at": "2026-11-30T19:58:44Z",
+                "tree": "5cbf550bf2deebee2ff0c5bf90906878d27f0342"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_PR_CI_Reviews_Comment_TS_02_19",
+              "failed": {
+                "at": "2026-11-30T19:55:39Z",
+                "tree": "3c3ca78c9feff6d21cab1d5aa91e72471e2f66cb"
+              },
+              "passed": {
+                "at": "2026-11-30T19:58:44Z",
+                "tree": "5cbf550bf2deebee2ff0c5bf90906878d27f0342"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLab_CI_GetCIChecks_TS_03_22",
+              "failed": {
+                "at": "2026-11-30T19:55:39Z",
+                "tree": "3c3ca78c9feff6d21cab1d5aa91e72471e2f66cb"
+              },
+              "passed": {
+                "at": "2026-11-30T19:58:44Z",
+                "tree": "5cbf550bf2deebee2ff0c5bf90906878d27f0342"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 3,

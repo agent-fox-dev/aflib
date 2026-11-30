@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -57,14 +57,49 @@ func (g gitlabMergeRequest) toPullRequest() PullRequest {
 	}
 }
 
-type gitlabChangesResponse struct {
-	Changes []struct {
-		OldPath     string `json:"old_path"`
-		NewPath     string `json:"new_path"`
-		NewFile     bool   `json:"new_file"`
-		DeletedFile bool   `json:"deleted_file"`
-		Diff        string `json:"diff"`
-	} `json:"changes"`
+type gitlabDiff struct {
+	OldPath     string `json:"old_path"`
+	NewPath     string `json:"new_path"`
+	NewFile     bool   `json:"new_file"`
+	DeletedFile bool   `json:"deleted_file"`
+	Diff        string `json:"diff"`
+}
+
+// toChangedFile names the file by its path after the change (before it, for
+// a deleted file) and counts the diff's added and removed lines.
+func (d gitlabDiff) toChangedFile() ChangedFile {
+	filename := d.NewPath
+	if d.DeletedFile && d.OldPath != "" {
+		filename = d.OldPath
+	} else if filename == "" {
+		filename = d.OldPath
+	}
+
+	status := "modified"
+	if d.NewFile {
+		status = "added"
+	} else if d.DeletedFile {
+		status = "deleted"
+	}
+
+	var additions, deletions int
+	for _, line := range strings.Split(d.Diff, "\n") {
+		if strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---") {
+			continue
+		}
+		if strings.HasPrefix(line, "+") {
+			additions++
+		} else if strings.HasPrefix(line, "-") {
+			deletions++
+		}
+	}
+
+	return ChangedFile{
+		Filename:  filename,
+		Status:    status,
+		Additions: additions,
+		Deletions: deletions,
+	}
 }
 
 type gitlabPipeline struct {
@@ -79,6 +114,43 @@ type gitlabJob struct {
 	Status        string `json:"status"`
 	FailureReason string `json:"failure_reason"`
 	WebURL        string `json:"web_url"`
+}
+
+// toCheckRun maps the job's status to a check run's status and conclusion.
+func (job gitlabJob) toCheckRun() CheckRun {
+	var status string
+	var conclusion string
+	switch strings.ToLower(strings.TrimSpace(job.Status)) {
+	case "running", "pending", "created":
+		status = "in_progress"
+	case "success":
+		status = "completed"
+		conclusion = "success"
+	case "failed":
+		status = "completed"
+		conclusion = "failure"
+	case "canceled":
+		status = "completed"
+		conclusion = "cancelled"
+	case "skipped":
+		status = "completed"
+		conclusion = "skipped"
+	default:
+		status = "in_progress"
+	}
+
+	summary := fmt.Sprintf("%s: %s", job.Stage, job.Status)
+	if job.FailureReason != "" {
+		summary = fmt.Sprintf("%s: %s (%s)", job.Stage, job.Status, job.FailureReason)
+	}
+
+	return CheckRun{
+		Name:       job.Name,
+		Status:     status,
+		Conclusion: conclusion,
+		Summary:    summary,
+		URL:        job.WebURL,
+	}
 }
 
 type gitlabApprovalsResponse struct {
@@ -138,53 +210,25 @@ func (c *gitlabClient) ReadPullRequest(ctx context.Context, ref IssueRef) (PullR
 	return raw.toPullRequest(), nil
 }
 
-// ReadChangedFiles lists files modified by a merge request and computes additions/deletions.
-func (c *gitlabClient) ReadChangedFiles(ctx context.Context, ref IssueRef) ([]ChangedFile, error) {
+// ListChangedFiles reads one page of the files a merge request changes,
+// from its diffs.
+func (c *gitlabClient) ListChangedFiles(ctx context.Context, ref IssueRef, page Page) (List[ChangedFile], error) {
 	ref.Repo = ref.Repo.or(c.repo)
-
-	path := fmt.Sprintf("/projects/%s/merge_requests/%d/changes", projectPath(ref.Repo), ref.Number)
-	var resp gitlabChangesResponse
-	if err := c.do(ctx, http.MethodGet, path, nil, &resp); err != nil {
-		return nil, err
+	pos, err := startPage(threadScope("files", ref), page)
+	if err != nil {
+		return List[ChangedFile]{}, err
 	}
-
-	files := make([]ChangedFile, len(resp.Changes))
-	for i, ch := range resp.Changes {
-		filename := ch.NewPath
-		if ch.DeletedFile && ch.OldPath != "" {
-			filename = ch.OldPath
-		} else if filename == "" {
-			filename = ch.OldPath
-		}
-
-		status := "modified"
-		if ch.NewFile {
-			status = "added"
-		} else if ch.DeletedFile {
-			status = "deleted"
-		}
-
-		var additions, deletions int
-		lines := strings.Split(ch.Diff, "\n")
-		for _, line := range lines {
-			if strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---") {
-				continue
-			}
-			if strings.HasPrefix(line, "+") {
-				additions++
-			} else if strings.HasPrefix(line, "-") {
-				deletions++
-			}
-		}
-
-		files[i] = ChangedFile{
-			Filename:  filename,
-			Status:    status,
-			Additions: additions,
-			Deletions: deletions,
-		}
+	path := fmt.Sprintf("/projects/%s/merge_requests/%d/diffs?per_page=%d&page=%d", projectPath(ref.Repo), ref.Number, pos.Size, pos.Page)
+	var batch []gitlabDiff
+	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &batch)
+	if err != nil {
+		return List[ChangedFile]{}, err
 	}
-	return files, nil
+	files := make([]ChangedFile, len(batch))
+	for i, d := range batch {
+		files[i] = d.toChangedFile()
+	}
+	return List[ChangedFile]{Items: files, Next: pos.next(gitlabHasNextPage(resp))}, nil
 }
 
 // GetPRState retrieves lightweight state information for a merge request.
@@ -218,93 +262,84 @@ func (c *gitlabClient) ClosePullRequest(ctx context.Context, ref IssueRef) error
 	return err
 }
 
-// GetCIChecks retrieves CI pipeline job runs for the merge request.
-func (c *gitlabClient) GetCIChecks(ctx context.Context, ref IssueRef) ([]CheckRun, error) {
+// ListCheckRuns reads one page of the jobs of the merge request's latest
+// pipeline, as check runs. The first page reads which pipeline is the latest
+// and its position carries it, so a later page lists that pipeline's jobs
+// however many pipelines have started since, and never reads the merge
+// request's pipelines again. A merge request without a pipeline has no check
+// runs.
+func (c *gitlabClient) ListCheckRuns(ctx context.Context, ref IssueRef, page Page) (List[CheckRun], error) {
 	ref.Repo = ref.Repo.or(c.repo)
-
-	path := fmt.Sprintf("/projects/%s/merge_requests/%d/pipelines?per_page=1", projectPath(ref.Repo), ref.Number)
-	var pipelines []gitlabPipeline
-	if err := c.do(ctx, http.MethodGet, path, nil, &pipelines); err != nil {
-		return nil, err
+	pos, err := startPage(threadScope("check_runs", ref), page)
+	if err != nil {
+		return List[CheckRun]{}, err
 	}
-	if len(pipelines) == 0 {
-		return []CheckRun{}, nil
+	if pos.Extra == "" {
+		path := fmt.Sprintf("/projects/%s/merge_requests/%d/pipelines?per_page=1", projectPath(ref.Repo), ref.Number)
+		var pipelines []gitlabPipeline
+		if err := c.do(ctx, http.MethodGet, path, nil, &pipelines); err != nil {
+			return List[CheckRun]{}, err
+		}
+		if len(pipelines) == 0 {
+			return List[CheckRun]{Items: []CheckRun{}}, nil
+		}
+		pos.Extra = strconv.Itoa(pipelines[0].ID)
 	}
-
-	jobsPath := fmt.Sprintf("/projects/%s/pipelines/%d/jobs?per_page=100", projectPath(ref.Repo), pipelines[0].ID)
+	path := fmt.Sprintf("/projects/%s/pipelines/%s/jobs?per_page=%d&page=%d", projectPath(ref.Repo), pos.Extra, pos.Size, pos.Page)
 	var jobs []gitlabJob
-	if err := c.do(ctx, http.MethodGet, jobsPath, nil, &jobs); err != nil {
-		return nil, err
+	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &jobs)
+	if err != nil {
+		return List[CheckRun]{}, err
 	}
-
 	checks := make([]CheckRun, len(jobs))
 	for i, job := range jobs {
-		var status string
-		var conclusion string
-		switch strings.ToLower(strings.TrimSpace(job.Status)) {
-		case "running", "pending", "created":
-			status = "in_progress"
-		case "success":
-			status = "completed"
-			conclusion = "success"
-		case "failed":
-			status = "completed"
-			conclusion = "failure"
-		case "canceled":
-			status = "completed"
-			conclusion = "cancelled"
-		case "skipped":
-			status = "completed"
-			conclusion = "skipped"
-		default:
-			status = "in_progress"
-		}
-
-		summary := fmt.Sprintf("%s: %s", job.Stage, job.Status)
-		if job.FailureReason != "" {
-			summary = fmt.Sprintf("%s: %s (%s)", job.Stage, job.Status, job.FailureReason)
-		}
-
-		checks[i] = CheckRun{
-			Name:       job.Name,
-			Status:     status,
-			Conclusion: conclusion,
-			Summary:    summary,
-			URL:        job.WebURL,
-		}
+		checks[i] = job.toCheckRun()
 	}
-	return checks, nil
+	return List[CheckRun]{Items: checks, Next: pos.next(gitlabHasNextPage(resp))}, nil
 }
 
-// GetPRReviews retrieves approvals and discussion notes for a merge request.
-func (c *gitlabClient) GetPRReviews(ctx context.Context, ref IssueRef) ([]Review, error) {
+// reviewNotes is the Extra of a review position past the approvals. Before
+// it, Extra is how many approvals earlier pages listed.
+const reviewNotes = "notes"
+
+// ListReviews reads one page of a merge request's reviews: first its
+// approvals, which carry no time, then its notes that are not system notes,
+// oldest first. The approvals are one answer the forge does not page, so
+// their pages are cut from it and hold approvals only; the notes' pages are
+// the forge's, and hold fewer than the page's size where system notes are
+// left out.
+func (c *gitlabClient) ListReviews(ctx context.Context, ref IssueRef, page Page) (List[Review], error) {
 	ref.Repo = ref.Repo.or(c.repo)
-
-	approvalsPath := fmt.Sprintf("/projects/%s/merge_requests/%d/approvals", projectPath(ref.Repo), ref.Number)
-	var approvals gitlabApprovalsResponse
-	if err := c.do(ctx, http.MethodGet, approvalsPath, nil, &approvals); err != nil {
-		return nil, err
-	}
-
-	notes, err := fetchPages(func(page int) ([]gitlabNote, error) {
-		notesPath := fmt.Sprintf("/projects/%s/merge_requests/%d/notes?per_page=100&sort=asc&page=%d",
-			projectPath(ref.Repo), ref.Number, page)
-		var batch []gitlabNote
-		err := c.do(ctx, http.MethodGet, notesPath, nil, &batch)
-		return batch, err
-	})
+	pos, err := startPage(threadScope("reviews", ref), page)
 	if err != nil {
-		return nil, err
+		return List[Review]{}, err
+	}
+	if pos.Extra != reviewNotes {
+		approvals, err := c.approvals(ctx, ref)
+		if err != nil {
+			return List[Review]{}, err
+		}
+		listed, _ := strconv.Atoi(pos.Extra)
+		if rest := approvals[min(listed, len(approvals)):]; len(rest) > 0 {
+			n := min(len(rest), pos.Size)
+			next := pos
+			next.Extra = strconv.Itoa(listed + n)
+			if n == len(rest) {
+				next.Extra = reviewNotes
+			}
+			return List[Review]{Items: rest[:n], Next: next.String()}, nil
+		}
+		pos.Extra = reviewNotes
 	}
 
-	var reviews []Review
-	for _, app := range approvals.ApprovedBy {
-		reviews = append(reviews, Review{
-			Author: User{Login: app.User.Username},
-			State:  "approved",
-		})
+	path := fmt.Sprintf("/projects/%s/merge_requests/%d/notes?per_page=%d&page=%d&sort=asc&order_by=created_at",
+		projectPath(ref.Repo), ref.Number, pos.Size, pos.Page)
+	var notes []gitlabNote
+	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &notes)
+	if err != nil {
+		return List[Review]{}, err
 	}
-
+	reviews := make([]Review, 0, len(notes))
 	for _, n := range notes {
 		if n.System {
 			continue
@@ -316,11 +351,23 @@ func (c *gitlabClient) GetPRReviews(ctx context.Context, ref IssueRef) ([]Review
 			SubmittedAt: n.CreatedAt,
 		})
 	}
+	return List[Review]{Items: reviews, Next: pos.next(gitlabHasNextPage(resp))}, nil
+}
 
-	slices.SortStableFunc(reviews, func(a, b Review) int {
-		return a.SubmittedAt.Compare(b.SubmittedAt)
-	})
-
+// approvals reads who approved a merge request, as approved reviews.
+func (c *gitlabClient) approvals(ctx context.Context, ref IssueRef) ([]Review, error) {
+	path := fmt.Sprintf("/projects/%s/merge_requests/%d/approvals", projectPath(ref.Repo), ref.Number)
+	var approvals gitlabApprovalsResponse
+	if err := c.do(ctx, http.MethodGet, path, nil, &approvals); err != nil {
+		return nil, err
+	}
+	reviews := make([]Review, len(approvals.ApprovedBy))
+	for i, app := range approvals.ApprovedBy {
+		reviews[i] = Review{
+			Author: User{Login: app.User.Username},
+			State:  "approved",
+		}
+	}
 	return reviews, nil
 }
 

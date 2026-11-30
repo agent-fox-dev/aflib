@@ -30,10 +30,10 @@ type Client interface {
 	// Pull request operations
 	CreatePullRequest(ctx context.Context, repo Repo, req CreatePullRequestRequest) (PullRequest, error)
 	ReadPullRequest(ctx context.Context, ref IssueRef) (PullRequest, error)
-	ReadChangedFiles(ctx context.Context, ref IssueRef) ([]ChangedFile, error)
+	ListChangedFiles(ctx context.Context, ref IssueRef, page Page) (List[ChangedFile], error)
 	GetPRState(ctx context.Context, ref IssueRef) (PRState, error)
-	GetCIChecks(ctx context.Context, ref IssueRef) ([]CheckRun, error)
-	GetPRReviews(ctx context.Context, ref IssueRef) ([]Review, error)
+	ListCheckRuns(ctx context.Context, ref IssueRef, page Page) (List[CheckRun], error)
+	ListReviews(ctx context.Context, ref IssueRef, page Page) (List[Review], error)
 	PostReviewComment(ctx context.Context, ref IssueRef, body string) error
 	MergePullRequest(ctx context.Context, ref IssueRef, opts MergeOptions) (MergeResult, error)
 	ClosePullRequest(ctx context.Context, ref IssueRef) error

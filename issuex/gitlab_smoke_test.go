@@ -315,7 +315,7 @@ func TestSmoke_GitLabMergeRequestLifecycle_TS_03_30(t *testing.T) {
 			return
 		}
 
-		// Step 4a: GetCIChecks -> GET /projects/{project_path}/merge_requests/10/pipelines?per_page=1
+		// Step 4a: ListCheckRuns -> GET /projects/{project_path}/merge_requests/10/pipelines?per_page=1
 		if r.Method == http.MethodGet && strings.Contains(escapedPath, "/merge_requests/10/pipelines") {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`[
@@ -331,7 +331,7 @@ func TestSmoke_GitLabMergeRequestLifecycle_TS_03_30(t *testing.T) {
 			return
 		}
 
-		// Step 4b: GetCIChecks -> GET /projects/{project_path}/pipelines/999/jobs?per_page=100
+		// Step 4b: ListCheckRuns -> GET /projects/{project_path}/pipelines/999/jobs?per_page=100&page=1
 		if r.Method == http.MethodGet && strings.Contains(escapedPath, "/pipelines/999/jobs") {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`[
@@ -431,11 +431,11 @@ func TestSmoke_GitLabMergeRequestLifecycle_TS_03_30(t *testing.T) {
 		t.Errorf("pr.Number = %d, want 10", pr.Number)
 	}
 
-	// Step 3: caller calls GetCIChecks to verify MR CI pipeline job statuses
+	// Step 3: caller calls ReadAllCheckRuns to verify MR CI pipeline job statuses
 	// Step 4: GitLab client queries latest pipeline and its jobs, returning mapped CheckRun records
-	checks, err := c.GetCIChecks(ctx, ref)
+	checks, _, err := issuex.ReadAllCheckRuns(ctx, c, ref, 100)
 	if err != nil {
-		t.Fatalf("GetCIChecks failed: %v", err)
+		t.Fatalf("ReadAllCheckRuns failed: %v", err)
 	}
 	if len(checks) != 2 {
 		t.Fatalf("len(checks) = %d, want 2", len(checks))

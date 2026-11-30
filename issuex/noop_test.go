@@ -143,17 +143,17 @@ func TestNoOpClientPullRequestOperationsRejected_TS_01_29(t *testing.T) {
 	_, err2 := client.ReadPullRequest(ctx, ref)
 	checkErr("ReadPullRequest", err2)
 
-	_, err3 := client.ReadChangedFiles(ctx, ref)
-	checkErr("ReadChangedFiles", err3)
+	_, err3 := client.ListChangedFiles(ctx, ref, issuex.Page{Size: 10})
+	checkErr("ListChangedFiles", err3)
 
 	_, err4 := client.GetPRState(ctx, ref)
 	checkErr("GetPRState", err4)
 
-	_, err5 := client.GetCIChecks(ctx, ref)
-	checkErr("GetCIChecks", err5)
+	_, err5 := client.ListCheckRuns(ctx, ref, issuex.Page{Size: 10})
+	checkErr("ListCheckRuns", err5)
 
-	_, err6 := client.GetPRReviews(ctx, ref)
-	checkErr("GetPRReviews", err6)
+	_, err6 := client.ListReviews(ctx, ref, issuex.Page{Size: 10})
+	checkErr("ListReviews", err6)
 
 	err7 := client.PostReviewComment(ctx, ref, "")
 	checkErr("PostReviewComment", err7)
