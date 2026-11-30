@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/aflib/envelope"
+	"github.com/agent-fox-dev/aflib/issuex"
 )
 
 func TestReadIssue(t *testing.T) {
@@ -441,6 +443,25 @@ func TestErrorCategories(t *testing.T) {
 			e := o.env.Error
 			if o.code != 1 || e.Stage != "read" || e.Category != tc.category || e.Retryable != envelope.RetryableFor(tc.category) {
 				t.Errorf("exit %d, error %+v; want category %s", o.code, e, tc.category)
+			}
+		})
+	}
+}
+
+// A request that failed without an answer to judge it by (its own deadline
+// passed, the forge was unreachable, its answer could not be read, or it
+// redirected elsewhere) is the forge's failure, api, never aborted: only the
+// end of --timeout aborts the call. A request's deadline is issuex's 30
+// seconds, too long to reach through the command, so classify is asked
+// directly.
+func TestRequestFailuresWithoutAnAnswerAreAPI(t *testing.T) {
+	for _, kind := range []issuex.Kind{issuex.KindTimeout, issuex.KindUnreachable, issuex.KindUnreadable, issuex.KindRedirect} {
+		t.Run(string(kind), func(t *testing.T) {
+			c := &call{opts: &options{}, forge: issuex.ForgeTypeGitHub}
+			err := fmt.Errorf("reading o/r#42: %w", &issuex.Error{Kind: kind, Method: "GET", Path: "/repos/o/r/issues/42"})
+			info := c.classify("read", "reading o/r#42", err)
+			if info.Category != envelope.CategoryAPI || info.FixHint != nil {
+				t.Errorf("%s: category %q, fix hint %+v; want api and no hint", kind, info.Category, info.FixHint)
 			}
 		})
 	}
