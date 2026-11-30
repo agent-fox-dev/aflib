@@ -1,0 +1,14 @@
+{
+  "object_kind": "note",
+  "event_type": "note",
+  "user": {"id": 1, "name": "Ada", "username": "ada"},
+  "project_id": 15,
+  "project": {"id": 15, "name": "p", "web_url": "https://gitlab.com/g/p", "path_with_namespace": "g/p"},
+  "object_attributes": {
+    "id": 1242,
+    "note": "Looks right.",
+    "noteable_type": "MergeRequest",
+    "url": "https://gitlab.com/g/p/-/merge_requests/5#note_1242"
+  },
+  "merge_request": {"id": 99, "iid": 5, "title": "Fix the bug", "source_branch": "feature/x", "target_branch": "main", "state": "opened"}
+}

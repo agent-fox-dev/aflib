@@ -1,0 +1,24 @@
+{
+  "object_kind": "issue",
+  "event_type": "issue",
+  "user": {"id": 1, "name": "Ada", "username": "ada"},
+  "project": {"id": 15, "name": "p", "web_url": "https://gitlab.com/g/p", "path_with_namespace": "g/p"},
+  "object_attributes": {
+    "id": 301,
+    "iid": 23,
+    "title": "A bug",
+    "description": "It breaks.",
+    "state": "opened",
+    "url": "https://gitlab.com/g/p/-/issues/23",
+    "action": "update"
+  },
+  "labels": [
+    {"id": 206, "title": "bug", "color": "#dc143c", "project_id": 15, "type": "ProjectLabel"}
+  ],
+  "changes": {
+    "labels": {
+      "previous": [],
+      "current": [{"id": 206, "title": "bug", "color": "#dc143c", "project_id": 15, "type": "ProjectLabel"}]
+    }
+  }
+}

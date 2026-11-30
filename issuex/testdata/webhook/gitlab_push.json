@@ -1,0 +1,17 @@
+{
+  "object_kind": "push",
+  "event_name": "push",
+  "before": "aaa",
+  "after": "bbb",
+  "ref": "refs/heads/main",
+  "checkout_sha": "bbb",
+  "user_id": 1,
+  "user_name": "Ada",
+  "user_username": "ada",
+  "project_id": 15,
+  "project": {"id": 15, "name": "p", "web_url": "https://gitlab.com/g/p", "path_with_namespace": "g/p"},
+  "commits": [
+    {"id": "bbb", "message": "Fix the bug", "author": {"name": "Ada", "email": "ada@example.com"}}
+  ],
+  "total_commits_count": 1
+}
