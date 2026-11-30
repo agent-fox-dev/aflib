@@ -71,9 +71,9 @@ apart, so `#N` is always an issue there and a form that needs a merge request
 refuses it (`on GitLab g/s/p#5 is an issue: a merge request is g/s/p!5`).
 
 A URL or remote names its host. A host is classified the way `issuex` does it
-([configuration.md](configuration.md)): `github` or `gitlab` in its name, or
-the host of `GITHUB_API_URL` or `GITLAB_API_URL`. A host neither names is
-refused, and nothing is sent to it. An input without a host (`o/r#42`) goes to
+([configuration.md](configuration.md)): `github` or `gitlab` in its name (a
+name that holds both is neither's), or the host of `GITHUB_API_URL` or
+`GITLAB_API_URL`. A host neither names is refused, and nothing is sent to it. An input without a host (`o/r#42`) goes to
 the forge the environment configures, else to the origin remote's.
 
 `-`, an input with spaces, two inputs, and a reference that names nothing are

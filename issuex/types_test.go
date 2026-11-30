@@ -5,6 +5,8 @@ import (
 	"testing"
 	"testing/quick"
 
+	// The test forge registers itself: its hosts and URL shapes are cases here.
+	_ "github.com/agent-fox-dev/aflib/internal/testforge"
 	"github.com/agent-fox-dev/aflib/issuex"
 )
 

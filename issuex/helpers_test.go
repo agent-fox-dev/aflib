@@ -211,3 +211,12 @@ func newTestGitLabClient(cfg Config) *gitlabClient {
 	}
 	return adapterOf(c).(*gitlabClient)
 }
+
+// ForgeNames are the names of the registered forges, in registration order.
+func ForgeNames() []ForgeType {
+	var names []ForgeType
+	for _, f := range Forges() {
+		names = append(names, f.Name)
+	}
+	return names
+}

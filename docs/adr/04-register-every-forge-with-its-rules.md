@@ -97,6 +97,18 @@ of `issuex` import it; no file of `issuex` names it.
   `github-gitlab.example.com` is no forge's: `ParseRemote` and
   `ParseIssueURL` refuse it and `IssueRef.URL` gives GitHub's shape, where
   GitLab's shape was given before.
+- `New` hands out only the shared client: a registration's constructor that
+  fails gives its error, prefixed with the forge's name, and no client; one
+  that builds no client is `ErrUnsupportedForge`; a forge with no default API
+  URL, given none, is `ErrInvalidConfig`.
+- The shared client trusts an adapter's `Authenticated()`: a write from a
+  client that reports no token goes to the adapter unchecked, so that
+  GitHub's and GitLab's `ErrNoToken` stays the first refusal. An adapter that
+  reports no token must refuse writes itself, as GitHub's, GitLab's and the
+  test forge's do.
+- A host that both `GITHUB_API_URL` and `GITLAB_API_URL` name is a forge's
+  for `Env.ParseRemote` and `Env.ParseIssueURL`, which read its URLs in the
+  shape either forge writes, as before.
 - `issuex.Env` keeps its five GitHub and GitLab variables. For another forge
   it gives no API URL variable and no token, so no GitHub or GitLab credential
   goes to that forge's default API URL.

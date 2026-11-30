@@ -176,7 +176,10 @@ own package, with `Register(Forge)`
 `Register` panics, naming the forge and leaving the registry as it was, on a
 name that is empty, holds another character or is already registered, and on a
 registration without `New`; a registration can be neither removed nor
-replaced. `Forges()` returns copies of the registrations in order: `github`,
+replaced. `New` returns no client when the registration cannot give one it
+holds to its rules: a constructor's error is returned, prefixed with the
+forge's name; a constructor that builds no client is `ErrUnsupportedForge`;
+a forge with no `DefaultAPIURL`, given no `APIURL`, is `ErrInvalidConfig`. `Forges()` returns copies of the registrations in order: `github`,
 `gitlab`, then those of other packages.
 
 The client `New` returns applies the registration before the adapter sees a

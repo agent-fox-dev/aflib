@@ -2,6 +2,7 @@ package issuex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -58,13 +59,57 @@ func TestNew_BuildsThroughTheRegisteredAdapter(t *testing.T) {
 	}
 }
 
-// registeredNames are the names of the registered forges, in order.
-func registeredNames() []ForgeType {
-	var names []ForgeType
-	for _, f := range Forges() {
-		names = append(names, f.Name)
+// Forges the tests register once whose registration cannot give a client:
+// a constructor that fails, one that builds nothing, and no default API URL.
+// No rule of theirs recognises any host.
+const (
+	failingForge    ForgeType = "zz-failing-constructor"
+	clientlessForge ForgeType = "zz-no-client"
+	urllessForge    ForgeType = "zz-no-default-api-url"
+)
+
+var (
+	registerFaultyForgesOnce sync.Once
+	errConstructor           = errors.New("the constructor failed")
+)
+
+func registerFaultyForges() {
+	registerFaultyForgesOnce.Do(func() {
+		Register(Forge{Name: failingForge, New: func(Config) (Client, error) { return NewNoOp(), errConstructor }})
+		Register(Forge{Name: clientlessForge, New: func(Config) (Client, error) { return nil, nil }})
+		Register(Forge{Name: urllessForge, New: func(Config) (Client, error) { return NewNoOp(), nil }})
+	})
+}
+
+// New returns a client only when the registration built one it can hold to
+// the registration's rules: a failing constructor's error, a constructor that
+// builds nothing and a forge with no API URL to send to are refused, naming
+// the forge, and the caller never gets the adapter outside the shared client.
+func TestNew_RefusesWhatARegistrationCannotBuild(t *testing.T) {
+	registerFaultyForges()
+	for _, tc := range []struct {
+		name   string
+		forge  ForgeType
+		apiURL string
+		want   error
+	}{
+		{"a constructor that fails", failingForge, "https://forge.example.com/api", errConstructor},
+		{"a constructor that builds no client", clientlessForge, "https://forge.example.com/api", ErrUnsupportedForge},
+		{"no API URL named and no default registered", urllessForge, "", ErrInvalidConfig},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(Config{Forge: tc.forge, APIURL: tc.apiURL})
+			if c != nil {
+				t.Errorf("New() returned a client %T, want nil", c)
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("New() error = %v, want %v", err, tc.want)
+			}
+			if !strings.Contains(err.Error(), string(tc.forge)) {
+				t.Errorf("the error %q does not name the forge %q", err, tc.forge)
+			}
+		})
 	}
-	return names
 }
 
 // Register refuses, at the call, what it cannot hold, and the registry stays
@@ -83,7 +128,7 @@ func TestRegister_PanicsAndLeavesTheRegistryAsItWas(t *testing.T) {
 		{"no constructor", Forge{Name: "zz-no-constructor"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			before := registeredNames()
+			before := ForgeNames()
 			v := func() (v any) {
 				defer func() { v = recover() }()
 				Register(tc.forge)
@@ -95,7 +140,7 @@ func TestRegister_PanicsAndLeavesTheRegistryAsItWas(t *testing.T) {
 			if !strings.Contains(fmt.Sprint(v), fmt.Sprintf("%q", tc.forge.Name)) {
 				t.Errorf("the panic %q does not name the forge %q", fmt.Sprint(v), tc.forge.Name)
 			}
-			if after := registeredNames(); !slices.Equal(after, before) {
+			if after := ForgeNames(); !slices.Equal(after, before) {
 				t.Errorf("the registry holds %v after the panic, want %v", after, before)
 			}
 		})

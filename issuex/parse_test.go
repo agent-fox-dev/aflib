@@ -3,6 +3,8 @@ package issuex_test
 import (
 	"testing"
 
+	// The test forge registers itself: its hosts and URL shapes are cases here.
+	_ "github.com/agent-fox-dev/aflib/internal/testforge"
 	"github.com/agent-fox-dev/aflib/issuex"
 )
 
@@ -244,6 +246,17 @@ func TestParseIssueURL(t *testing.T) {
 		if ref, ok := e.ParseIssueURL(raw); ok {
 			t.Errorf("Env.ParseIssueURL(%q) on a GitHub host = %+v, true; want false", raw, ref)
 		}
+	}
+
+	// A host both API URL variables name is a forge's, though neither decides
+	// which: a URL on it is read as either forge writes one, as its remote is.
+	t.Setenv("GITLAB_API_URL", "https://code.example.com/api/v4")
+	e = issuex.ReadEnv()
+	if ref, ok := e.ParseIssueURL("https://code.example.com/g/sub/p/-/issues/3"); !ok || ref.Number != 3 || ref.Repo.Owner != "g/sub" {
+		t.Errorf("Env.ParseIssueURL on a host both variables name = %+v, %v; want g/sub/p#3", ref, ok)
+	}
+	if r, ok := e.ParseRemote("git@code.example.com:g/sub/p.git"); !ok || r.Owner != "g/sub" {
+		t.Errorf("Env.ParseRemote on a host both variables name = %+v, %v; want g/sub/p", r, ok)
 	}
 
 	// A forge registered outside issuex reads its own shape, and only it, on

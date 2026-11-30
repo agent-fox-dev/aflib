@@ -3,6 +3,7 @@ package issuex
 import (
 	"cmp"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -227,8 +228,13 @@ func (e Env) classify(host string) ForgeType {
 	return ForgeTypeUnknown
 }
 
-// forgeOf is the registration of the forge classify gives a web host.
+// forgeOf is the registration of the forge classify gives a web host. A host
+// both API URL variables name is a forge's, though neither decides which: its
+// URLs are read in the shape either forge writes, as its remotes are.
 func (e Env) forgeOf(host string) (Forge, bool) {
+	if h := normHost(host); apiURLNames(e.githubAPIURL, h) && apiURLNames(e.gitlabAPIURL, h) {
+		return Forge{ParseIssueURL: func(u *url.URL) (IssueRef, bool) { return parseThreadURL(u, false) }}, true
+	}
 	ft := e.classify(host)
 	if ft == ForgeTypeUnknown {
 		return Forge{}, false

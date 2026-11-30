@@ -75,9 +75,18 @@ func New(cfg Config) (Client, error) {
 	}
 	cfg.Forge = ft
 	cfg.Token = strings.TrimSpace(cfg.Token)
-	adapter, err := forge.New(cfg.withDefaults())
-	if err != nil || adapter == nil {
-		return adapter, err
+	cfg = cfg.withDefaults()
+	if cfg.APIURL == "" {
+		return nil, fmt.Errorf("%w: no API URL named, and the forge %s registers no default for it", ErrInvalidConfig, ft)
+	}
+	// Only a client held to the registration's rules is returned: never the
+	// adapter beside a constructor's error, nor no client without one.
+	adapter, err := forge.New(cfg)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("%s: %w", ft, err)
+	case adapter == nil:
+		return nil, fmt.Errorf("%w: the forge %s built no client", ErrUnsupportedForge, ft)
 	}
 	return newRegisteredClient(forge, adapter), nil
 }

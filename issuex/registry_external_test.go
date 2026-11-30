@@ -12,18 +12,9 @@ import (
 	"github.com/agent-fox-dev/aflib/issuex"
 )
 
-// forgeNames are the names of the registered forges, in registration order.
-func forgeNames() []issuex.ForgeType {
-	var names []issuex.ForgeType
-	for _, f := range issuex.Forges() {
-		names = append(names, f.Name)
-	}
-	return names
-}
-
 func TestForges_ListsInRegistrationOrder(t *testing.T) {
 	fs := issuex.Forges()
-	names := forgeNames()
+	names := issuex.ForgeNames()
 	if len(names) < 3 || names[0] != issuex.ForgeTypeGitHub || names[1] != issuex.ForgeTypeGitLab {
 		t.Fatalf("Forges() names %v, want github, gitlab and then the forges other packages registered", names)
 	}
@@ -92,15 +83,14 @@ func TestNew_BuildsTheClientOfARegisteredForge(t *testing.T) {
 
 // A Config that names no forge gets the forge whose registration recognises
 // its API URL, else the host of its remote URL: the API URL decides first.
+// GitHub's and GitLab's cases are TestNew_TellsTheForgeFromTheAPIURLThenTheRemoteURL's.
 func TestNew_TellsAnUnnamedForgeFromTheRegistry(t *testing.T) {
 	for _, tc := range []struct {
 		name, apiURL, remoteURL string
-		want                    issuex.ForgeType
 	}{
-		{"an API URL the test forge recognises", "https://api.testforge.example.com", "", testforge.Name},
-		{"a remote the test forge recognises behind an API URL no forge recognises", "https://code.example.com/api", "git@testforge.example.com:o/r.git", testforge.Name},
-		{"the API URL before a remote github recognises", "https://api.testforge.example.com", "git@github.com:o/r.git", testforge.Name},
-		{"an API URL github recognises", "https://api.github.com", "", issuex.ForgeTypeGitHub},
+		{"an API URL the test forge recognises", "https://api.testforge.example.com", ""},
+		{"a remote the test forge recognises behind an API URL no forge recognises", "https://code.example.com/api", "git@testforge.example.com:o/r.git"},
+		{"the API URL before a remote github recognises", "https://api.testforge.example.com", "git@github.com:o/r.git"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := testforge.NewServer(t)
@@ -124,33 +114,25 @@ func TestNew_TellsAnUnnamedForgeFromTheRegistry(t *testing.T) {
 			// The test forge's prefix follows the API URL's own path.
 			isTestForge := strings.Contains(req.URL.Path, "/tf/repos/")
 			isGitHub := req.Header.Get("X-GitHub-Api-Version") != ""
-			switch tc.want {
-			case testforge.Name:
-				if err != nil {
-					t.Errorf("GetRepository: %v", err)
-				}
-				if !isTestForge || isGitHub {
-					t.Errorf("request %s %s with headers %v, want the test forge's path prefix /tf/ after the API URL's path", req.Method, req.URL, req.Header)
-				}
-			case issuex.ForgeTypeGitHub:
-				if isTestForge || !isGitHub {
-					t.Errorf("request %s %s with headers %v, want GitHub's X-GitHub-Api-Version", req.Method, req.URL, req.Header)
-				}
+			if err != nil {
+				t.Errorf("GetRepository: %v", err)
+			}
+			if !isTestForge || isGitHub {
+				t.Errorf("request %s %s with headers %v, want the test forge's path prefix /tf/ after the API URL's path", req.Method, req.URL, req.Header)
 			}
 		})
 	}
 }
 
 // A value two registered forges recognise is ambiguous whatever the order
-// they were registered in, and so is one no forge recognises: nothing is
-// built and nothing sent.
+// they were registered in: nothing is built and nothing sent. A value no
+// forge recognises is TestNew_RefusesWhenNoForgeCanBeTold's.
 func TestNew_RefusesWhatNoForgeOrTwoForgesRecognise(t *testing.T) {
 	for _, tc := range []struct {
 		name, apiURL, remoteURL, host string
 	}{
 		{"an API URL github and the test forge recognise", "https://github-testforge.example.com/api", "", "github-testforge.example.com"},
 		{"a remote gitlab and the test forge recognise", "", "git@gitlab-testforge.example.com:o/r.git", "gitlab-testforge.example.com"},
-		{"an API URL no forge recognises", "https://code.example.com/api", "", "code.example.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &issuex.RecordingTransport{}
@@ -260,12 +242,6 @@ func TestIssueURLs_RoundTripOnEveryRegisteredForge(t *testing.T) {
 			t.Errorf("ParseRemote on code.example.com = %+v, true; want false", r)
 		}
 	})
-	t.Run("an empty host", func(t *testing.T) {
-		ref := issuex.IssueRef{Repo: issuex.Repo{Owner: "o", Name: "r"}, Number: 7}
-		if got := ref.URL(); got != "https://github.com/o/r/issues/7" {
-			t.Errorf("URL() = %q, want https://github.com/o/r/issues/7", got)
-		}
-	})
 }
 
 // newTestForgeClient is a client of the test forge with a token, sending to
@@ -345,12 +321,26 @@ func testForgeRegistration(t *testing.T) issuex.Forge {
 
 // The client reports the limit of its forge's registration, sends a body or
 // comment of exactly that many code points, and refuses a longer one before
-// the forge's adapter sees it, whatever the adapter itself would take.
+// the forge's adapter sees it, whatever the adapter itself would take: on
+// GitHub, on GitLab and on a forge registered outside issuex alike.
 func TestClient_HoldsEveryWriteToTheRegisteredBodyLimit(t *testing.T) {
 	ctx := context.Background()
 	repo := issuex.Repo{Owner: "o", Name: "r"}
 	issue := issuex.IssueRef{Repo: repo, Number: 1}
 	pull := issuex.IssueRef{Repo: repo, Number: 2, IsPullRequest: true}
+	// Each forge's client with a token, and the count of the requests sent.
+	forges := []struct {
+		name  issuex.ForgeType
+		limit int
+		open  func(t *testing.T) (issuex.Client, func() int)
+	}{
+		{issuex.ForgeTypeGitHub, issuex.GitHubMaxBodyLength, recordedClient(issuex.ForgeTypeGitHub)},
+		{issuex.ForgeTypeGitLab, issuex.GitLabMaxBodyLength, recordedClient(issuex.ForgeTypeGitLab)},
+		{testforge.Name, testforge.MaxBodyLength, func(t *testing.T) (issuex.Client, func() int) {
+			srv := testforge.NewServer(t)
+			return newTestForgeClient(t, srv), srv.Count
+		}},
+	}
 	for _, w := range []struct {
 		name, field string
 		write       func(issuex.Client, string) error
@@ -372,26 +362,40 @@ func TestClient_HoldsEveryWriteToTheRegisteredBodyLimit(t *testing.T) {
 		{"PostReviewComment", "comment", func(c issuex.Client, s string) error { return c.PostReviewComment(ctx, pull, s) }},
 	} {
 		t.Run(w.name, func(t *testing.T) {
-			srv := testforge.NewServer(t)
-			c := newTestForgeClient(t, srv)
-			if got := issuex.MaxBodyLength(c); got != testforge.MaxBodyLength {
-				t.Errorf("MaxBodyLength = %d, want the registered %d", got, testforge.MaxBodyLength)
-			}
-			// 'é' is two bytes: the limit counts code points, not bytes.
-			atLimit := strings.Repeat("é", testforge.MaxBodyLength)
-			if err := w.write(c, atLimit); err != nil || srv.Count() == 0 {
-				t.Fatalf("a %s of %d code points: err %v, %d requests; want it sent", w.field, testforge.MaxBodyLength, err, srv.Count())
-			}
-			before := srv.Count()
-			err := w.write(c, atLimit+"é")
-			var e *issuex.BodyLimitError
-			if !errors.As(err, &e) || e.Field != w.field || e.Length != testforge.MaxBodyLength+1 || e.Limit != testforge.MaxBodyLength {
-				t.Errorf("err %#v; want a BodyLimitError of %s, %d, %d", err, w.field, testforge.MaxBodyLength+1, testforge.MaxBodyLength)
-			}
-			if n := srv.Count(); n != before {
-				t.Errorf("the server received %d requests after the refusal, want still %d", n, before)
+			for _, f := range forges {
+				c, count := f.open(t)
+				if got := issuex.MaxBodyLength(c); got != f.limit {
+					t.Errorf("%s: MaxBodyLength = %d, want the registered %d", f.name, got, f.limit)
+				}
+				// 'é' is two bytes: the limit counts code points, not bytes.
+				atLimit := strings.Repeat("é", f.limit)
+				if err := w.write(c, atLimit); err != nil || count() == 0 {
+					t.Fatalf("%s: a %s of %d code points: err %v, %d requests; want it sent", f.name, w.field, f.limit, err, count())
+				}
+				before := count()
+				err := w.write(c, atLimit+"é")
+				var e *issuex.BodyLimitError
+				if !errors.As(err, &e) || e.Field != w.field || e.Length != f.limit+1 || e.Limit != f.limit {
+					t.Errorf("%s: err %#v; want a BodyLimitError of %s, %d, %d", f.name, err, w.field, f.limit+1, f.limit)
+				}
+				if n := count(); n != before {
+					t.Errorf("%s: %d requests after the refusal, want still %d", f.name, n, before)
+				}
 			}
 		})
+	}
+}
+
+// recordedClient opens a client of a forge with a token, its requests
+// answered from memory.
+func recordedClient(forge issuex.ForgeType) func(t *testing.T) (issuex.Client, func() int) {
+	return func(t *testing.T) (issuex.Client, func() int) {
+		rec := &issuex.RecordingTransport{}
+		c, err := issuex.New(issuex.Config{Forge: forge, Token: "t", Transport: rec})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c, rec.Count
 	}
 }
 
