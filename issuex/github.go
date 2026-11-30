@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -26,15 +27,43 @@ type githubClient struct {
 	wait    func(context.Context, time.Duration) error
 }
 
-// githubForge is GitHub's registration.
+// githubPublicAPI is the API URL of github.com.
+const githubPublicAPI = "https://api.github.com"
+
+// githubForge is GitHub's registration: a host or an API URL with github in
+// its name is GitHub's.
 func githubForge() Forge {
 	return Forge{
-		Name:            ForgeTypeGitHub,
-		MaxBodyLength:   GitHubMaxBodyLength,
-		AssigneesByName: true,
-		Operations:      allOperations(),
-		New:             newGitHubClient,
+		Name:             ForgeTypeGitHub,
+		RecognisesHost:   func(host string) bool { return holds(host, "github") },
+		RecognisesAPIURL: func(apiURL string) bool { return holds(apiURL, "github") },
+		DefaultAPIURL:    githubDefaultAPIURL,
+		MaxBodyLength:    GitHubMaxBodyLength,
+		AssigneesByName:  true,
+		Operations:       allOperations(),
+		IssueURL:         githubIssueURL,
+		ParseIssueURL:    func(u *url.URL) (IssueRef, bool) { return parseThreadURL(u, true) },
+		New:              newGitHubClient,
 	}
+}
+
+// githubDefaultAPIURL is api.github.com for github.com, and /api/v3 of any
+// other (Enterprise Server) host.
+func githubDefaultAPIURL(host string) string {
+	if host == "" || host == "github.com" {
+		return githubPublicAPI
+	}
+	return "https://" + host + "/api/v3"
+}
+
+// githubIssueURL is GitHub's web URL of an issue (/issues/N) or a pull
+// request (/pull/N); a host no forge recognises takes this shape too.
+func githubIssueURL(ref IssueRef) string {
+	kind := "issues"
+	if ref.IsPullRequest {
+		kind = "pull"
+	}
+	return "https://" + ref.Repo.Host + "/" + ref.Repo.String() + "/" + kind + "/" + strconv.Itoa(ref.Number)
 }
 
 // newGitHubClient is the GitHub adapter of a resolved Config, which it takes

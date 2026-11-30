@@ -45,7 +45,11 @@ func (r IssueRef) String() string {
 	return fmt.Sprintf("%s#%d", r.Repo.String(), r.Number)
 }
 
-// URL returns the canonical web URL for the issue or pull request.
+// URL returns the canonical web URL for the issue or pull request, in the
+// URL shape of the one registered forge that recognises its host. A
+// reference without a host is github.com's, and a host no forge or more than
+// one recognises takes GitHub's shape. The host may start with http:// or
+// https://.
 func (r IssueRef) URL() string {
 	host := strings.TrimSuffix(strings.TrimSpace(r.Repo.Host), "/")
 	if host == "" {
@@ -59,20 +63,17 @@ func (r IssueRef) URL() string {
 		host = strings.TrimPrefix(host, "https://")
 	}
 
-	isGitLab := strings.Contains(strings.ToLower(host), "gitlab")
-	if isGitLab {
-		kind := "issues"
-		if r.IsPullRequest {
-			kind = "merge_requests"
-		}
-		return fmt.Sprintf("%s://%s/%s/-/%s/%d", scheme, host, r.Repo.String(), kind, r.Number)
+	build := githubIssueURL
+	if f, ok := forgeOfHost(host); ok && f.IssueURL != nil {
+		build = f.IssueURL
 	}
-
-	kind := "issues"
-	if r.IsPullRequest {
-		kind = "pull"
+	ref := r
+	ref.Repo.Host = host
+	u := build(ref)
+	if rest, ok := strings.CutPrefix(u, "https://"); ok && scheme == "http" {
+		u = "http://" + rest
 	}
-	return fmt.Sprintf("%s://%s/%s/%s/%d", scheme, host, r.Repo.String(), kind, r.Number)
+	return u
 }
 
 // User represents an account on the forge.

@@ -245,6 +245,26 @@ func TestParseIssueURL(t *testing.T) {
 			t.Errorf("Env.ParseIssueURL(%q) on a GitHub host = %+v, true; want false", raw, ref)
 		}
 	}
+
+	// A forge registered outside issuex reads its own shape, and only it, on
+	// its hosts.
+	onTestForge := func(owner string, n int, isPR bool) issuex.IssueRef {
+		return issuex.IssueRef{Repo: issuex.Repo{Owner: owner, Name: "r", Host: "testforge.example.com"}, Number: n, IsPullRequest: isPR}
+	}
+	for _, tc := range []struct {
+		raw  string
+		want issuex.IssueRef
+		ok   bool
+	}{
+		{"https://testforge.example.com/o/r/tickets/7", onTestForge("o", 7, false), true},
+		{"https://testforge.example.com/g/sub/r/changes/9/", onTestForge("g/sub", 9, true), true},
+		{"https://testforge.example.com/o/r/issues/7", issuex.IssueRef{}, false},
+		{"https://testforge.example.com/o/r/tickets/x", issuex.IssueRef{}, false},
+	} {
+		if ref, ok := issuex.ParseIssueURL(tc.raw); ok != tc.ok || ref != tc.want {
+			t.Errorf("ParseIssueURL(%q) = %+v, %v; want %+v, %v", tc.raw, ref, ok, tc.want, tc.ok)
+		}
+	}
 }
 
 // TestParseIssueURLRejections_TS_01_13 verifies TS-01-13: ParseIssueURL rejects non-issue paths, malformed URLs, and non-numeric identifiers.

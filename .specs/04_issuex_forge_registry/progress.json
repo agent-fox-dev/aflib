@@ -3,7 +3,7 @@
   "spec_id": "04",
   "spec_name": "issuex_forge_registry",
   "schema_version": 3,
-  "updated_at": "2026-11-30T20:38:38Z",
+  "updated_at": "2026-11-30T20:45:58Z",
   "tasks": [
     {
       "id": 1,
@@ -187,7 +187,139 @@
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_TellsAnUnnamedForgeFromTheRegistry/an_API_URL_the_test_forge_recognises",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            },
+            {
+              "test": "./issuex:TestNew_TellsAnUnnamedForgeFromTheRegistry/a_remote_the_test_forge_recognises_behind_an_API_URL_no_forge_recognises",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            },
+            {
+              "test": "./issuex:TestNew_TellsAnUnnamedForgeFromTheRegistry/the_API_URL_before_a_remote_github_recognises",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_RefusesWhatNoForgeOrTwoForgesRecognise/an_API_URL_github_and_the_test_forge_recognise",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            },
+            {
+              "test": "./issuex:TestNew_RefusesWhatNoForgeOrTwoForgesRecognise/a_remote_gitlab_and_the_test_forge_recognise",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./issuex:TestNew_SendsToTheDefaultAPIURLOfTheRegistration/the_test_forge_named_on_a_host_of_its_own",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            },
+            {
+              "test": "./issuex:TestNew_SendsToTheDefaultAPIURLOfTheRegistration/a_remote_on_a_host_of_the_test_forge_and_no_forge_named",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./issuex:TestIssueURLs_RoundTripOnEveryRegisteredForge/testforge_on_testforge.example.com",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            },
+            {
+              "test": "./issuex:TestIssueRefURL",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            },
+            {
+              "test": "./issuex:TestParseIssueURL",
+              "failed": {
+                "at": "2026-11-30T20:42:22Z",
+                "tree": "dd416e6e6d5c92b1b786a5376589eab49e67e3c6"
+              },
+              "passed": {
+                "at": "2026-11-30T20:45:57Z",
+                "tree": "ec0acc25651533746a7a1cbeb1fd225040e659d5"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 3,

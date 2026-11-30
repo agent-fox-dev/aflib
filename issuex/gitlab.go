@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -31,14 +32,42 @@ type gitlabClient struct {
 
 // gitlabForge is GitLab's registration: GitLab takes assignees by id, not
 // by name.
+// A host or an API URL with gitlab in its name is GitLab's.
 func gitlabForge() Forge {
 	return Forge{
-		Name:            ForgeTypeGitLab,
-		MaxBodyLength:   GitLabMaxBodyLength,
-		AssigneesByName: false,
-		Operations:      allOperations(),
-		New:             newGitLabClient,
+		Name:             ForgeTypeGitLab,
+		RecognisesHost:   func(host string) bool { return holds(host, "gitlab") },
+		RecognisesAPIURL: func(apiURL string) bool { return holds(apiURL, "gitlab") },
+		DefaultAPIURL:    gitlabDefaultAPIURL,
+		MaxBodyLength:    GitLabMaxBodyLength,
+		AssigneesByName:  false,
+		Operations:       allOperations(),
+		IssueURL:         gitlabIssueURL,
+		ParseIssueURL:    func(u *url.URL) (IssueRef, bool) { return parseThreadURL(u, false) },
+		New:              newGitLabClient,
 	}
+}
+
+// gitlabPublicAPI is the API URL of gitlab.com.
+const gitlabPublicAPI = "https://gitlab.com/api/v4"
+
+// gitlabDefaultAPIURL is /api/v4 of the host, gitlab.com's when there is
+// none.
+func gitlabDefaultAPIURL(host string) string {
+	if host == "" || host == "gitlab.com" {
+		return gitlabPublicAPI
+	}
+	return "https://" + host + "/api/v4"
+}
+
+// gitlabIssueURL is GitLab's web URL of an issue (/-/issues/N) or a merge
+// request (/-/merge_requests/N); the owner may be a nested group.
+func gitlabIssueURL(ref IssueRef) string {
+	kind := "issues"
+	if ref.IsPullRequest {
+		kind = "merge_requests"
+	}
+	return fmt.Sprintf("https://%s/%s/-/%s/%d", ref.Repo.Host, ref.Repo.String(), kind, ref.Number)
 }
 
 // newGitLabClient is the GitLab adapter of a resolved Config, which it takes

@@ -18,6 +18,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -43,7 +44,9 @@ func init() {
 
 // registration is the test forge's registration: a host or an API URL that
 // holds "testforge" is the test forge's, so that no real host is ever
-// claimed by it.
+// claimed by it. Its default API URL (/tf-api) and its web URLs
+// (/<owner>/<name>/tickets/<n>, /changes/<n> for a pull request) are its
+// own, told apart from GitHub's and GitLab's.
 func registration() issuex.Forge {
 	return issuex.Forge{
 		Name:             Name,
@@ -57,6 +60,8 @@ func registration() issuex.Forge {
 		},
 		MaxBodyLength:   MaxBodyLength,
 		AssigneesByName: false,
+		IssueURL:        issueURL,
+		ParseIssueURL:   parseIssueURL,
 		Operations: []issuex.Operation{
 			issuex.OperationGetRepository,
 			issuex.OperationCreateIssue,
@@ -84,6 +89,45 @@ func registration() issuex.Forge {
 
 func namesTestForge(s string) bool {
 	return strings.Contains(strings.ToLower(s), string(Name))
+}
+
+// The path words of the test forge's web URLs: an issue is a ticket, a pull
+// request a change.
+const (
+	ticketsWord = "tickets"
+	changesWord = "changes"
+)
+
+// issueURL is https://<host>/<owner>/<name>/tickets/<n>, or /changes/<n> for
+// a pull request; the owner may be nested.
+func issueURL(ref issuex.IssueRef) string {
+	kind := ticketsWord
+	if ref.IsPullRequest {
+		kind = changesWord
+	}
+	return "https://" + ref.Repo.Host + "/" + ref.Repo.String() + "/" + kind + "/" + strconv.Itoa(ref.Number)
+}
+
+// parseIssueURL reads the path issueURL writes.
+func parseIssueURL(u *url.URL) (issuex.IssueRef, bool) {
+	segs := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(segs) < 4 || slices.Contains(segs, "") {
+		return issuex.IssueRef{}, false
+	}
+	n, err := strconv.Atoi(segs[len(segs)-1])
+	if err != nil || n <= 0 {
+		return issuex.IssueRef{}, false
+	}
+	var isPR bool
+	switch segs[len(segs)-2] {
+	case ticketsWord:
+	case changesWord:
+		isPR = true
+	default:
+		return issuex.IssueRef{}, false
+	}
+	repo := issuex.Repo{Owner: strings.Join(segs[:len(segs)-3], "/"), Name: segs[len(segs)-3]}
+	return issuex.IssueRef{Repo: repo, Number: n, IsPullRequest: isPR}, true
 }
 
 // client is the test forge's adapter.

@@ -25,8 +25,8 @@ type EnvRequest struct {
 	// Repo is the repository the client works on. Its host, when it has
 	// one, decides the forge.
 	Repo Repo
-	// Forge names the forge, github or gitlab. It decides for a repository
-	// without a host; with a host it must be the host's forge.
+	// Forge names the forge, a registered forge's name. It decides for a
+	// repository without a host; with a host it must be the host's forge.
 	Forge ForgeType
 	// RemoteURL is the repository's git remote; its host decides the forge
 	// before Repo's.
@@ -53,8 +53,9 @@ func ReadEnv() Env {
 // Config is the Config of the client req describes. The forge is, in order:
 //
 //   - the host of req.RemoteURL, else of req.Repo, when GITHUB_API_URL or
-//     GITLAB_API_URL names it, else by its own name (github or gitlab in it);
-//     a forge req names must be that host's;
+//     GITLAB_API_URL names it, else the one registered forge that recognises
+//     it (GitHub and GitLab by github or gitlab in its name); a forge req
+//     names must be that host's;
 //   - for a repository without a host, the forge req names, else the
 //     environment's when it configures one forge only (GITHUB_API_URL,
 //     GITHUB_TOKEN or GH_TOKEN for GitHub; GITLAB_API_URL or GITLAB_TOKEN for
@@ -143,20 +144,29 @@ func (e Env) resolve(req EnvRequest) (ForgeType, string, string, Repo, error) {
 	return ft, apiURL, token, repo, nil
 }
 
-// apiURL is the forge's API URL variable.
+// apiURL is the forge's API URL variable; another forge than GitHub and
+// GitLab has none.
 func (e Env) apiURL(ft ForgeType) string {
-	if ft == ForgeTypeGitLab {
+	switch ft {
+	case ForgeTypeGitHub:
+		return e.githubAPIURL
+	case ForgeTypeGitLab:
 		return e.gitlabAPIURL
 	}
-	return e.githubAPIURL
+	return ""
 }
 
 // token is the forge's token: GITLAB_TOKEN, or GITHUB_TOKEN before GH_TOKEN.
+// Another forge than GitHub and GitLab has none: a GitHub or GitLab
+// credential never goes to another forge's API.
 func (e Env) token(ft ForgeType) string {
-	if ft == ForgeTypeGitLab {
+	switch ft {
+	case ForgeTypeGitHub:
+		return cmp.Or(e.githubToken, e.ghToken)
+	case ForgeTypeGitLab:
 		return e.gitlabToken
 	}
-	return cmp.Or(e.githubToken, e.ghToken)
+	return ""
 }
 
 // forgeEndpoint is the API URL and token of a forge whose web host is not
@@ -193,8 +203,9 @@ func (e Env) endpoint(ft ForgeType, host string) (string, string) {
 }
 
 // classify is the forge a web host belongs to: the one whose API URL
-// variable names it, then the one its own name names; Unknown otherwise, and
-// when both variables name it.
+// variable names it, then the one registered forge that recognises it;
+// Unknown otherwise, when both variables name it, and when more than one
+// forge recognises it.
 func (e Env) classify(host string) ForgeType {
 	h := normHost(host)
 	if h == "" {
@@ -210,13 +221,26 @@ func (e Env) classify(host string) ForgeType {
 	case gh && gl:
 		return ForgeTypeUnknown
 	}
-	return forgeNamedIn(h)
+	if f, ok := forgeOfHost(h); ok {
+		return f.Name
+	}
+	return ForgeTypeUnknown
 }
 
-// supports reports whether host is a forge's: by its name, or named by an
-// API URL variable.
+// forgeOf is the registration of the forge classify gives a web host.
+func (e Env) forgeOf(host string) (Forge, bool) {
+	ft := e.classify(host)
+	if ft == ForgeTypeUnknown {
+		return Forge{}, false
+	}
+	return registered(ft)
+}
+
+// supports reports whether host is a forge's: named by an API URL variable,
+// or recognised by exactly one registered forge.
 func (e Env) supports(host string) bool {
-	return namesAForge(host) || apiURLNames(e.githubAPIURL, normHost(host)) || apiURLNames(e.gitlabAPIURL, normHost(host))
+	h := normHost(host)
+	return apiURLNames(e.githubAPIURL, h) || apiURLNames(e.gitlabAPIURL, h) || recognisedHost(h)
 }
 
 // ParseRemote is ParseRemote that also accepts a self-hosted host
@@ -226,10 +250,11 @@ func (e Env) ParseRemote(remote string) (Repo, bool) {
 }
 
 // ParseIssueURL is ParseIssueURL that also accepts a self-hosted host
-// GITHUB_API_URL or GITLAB_API_URL names; a host GITHUB_API_URL names takes
-// GitHub's shape (owner/name, no merge requests).
+// GITHUB_API_URL or GITLAB_API_URL names, in the shape of the forge the
+// variable is: a host GITHUB_API_URL names takes GitHub's shape (owner/name,
+// no merge requests).
 func (e Env) ParseIssueURL(s string) (IssueRef, bool) {
-	return parseIssueURL(s, e.supports, e.classify)
+	return parseIssueURL(s, e.forgeOf)
 }
 
 // DetectRepo runs git -C <dir> remote get-url origin and parses the origin

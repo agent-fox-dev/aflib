@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -15,13 +16,17 @@ type Forge struct {
 	// a to z, digits and hyphens.
 	Name ForgeType
 	// RecognisesHost reports whether a web host, normalised (lower-case,
-	// without port and "www."), is one of the forge's.
+	// without port and "www."), is one of the forge's. A host that no
+	// registered forge, or more than one, recognises is no forge's: the order
+	// of registration never decides. Nil recognises no host.
 	RecognisesHost func(host string) bool
 	// RecognisesAPIURL reports whether an API URL, the whole of it, is the
-	// forge's.
+	// forge's. Like a host, an API URL more than one forge recognises is
+	// ambiguous. Nil recognises no API URL.
 	RecognisesAPIURL func(apiURL string) bool
-	// DefaultAPIURL is the API URL of a web host of the forge; an empty host
-	// is the forge's public host.
+	// DefaultAPIURL is the API URL of a normalised web host of the forge; an
+	// empty host is the forge's public host. New sends to it when the Config
+	// gives no API URL.
 	DefaultAPIURL func(host string) string
 	// MaxBodyLength is the longest text, in code points, the forge takes as
 	// the body of an issue or pull request, or as a comment.
@@ -31,11 +36,15 @@ type Forge struct {
 	AssigneesByName bool
 	// Operations are the operations of Client the forge supports.
 	Operations []Operation
-	// IssueURL is the web URL of an issue or pull request of the forge; its
-	// Repo.Host is set.
+	// IssueURL is the https web URL of an issue or pull request of the
+	// forge, as IssueRef.URL returns it; its Repo.Host is set, without a
+	// scheme. IssueRef.URL puts http in place of https for a host given with
+	// http://.
 	IssueURL func(ref IssueRef) string
 	// ParseIssueURL reads the web URL of an issue or pull request of the
-	// forge, whose host the forge already recognises.
+	// forge, whose host the forge already recognises, as ParseIssueURL
+	// returns it; ParseIssueURL sets the reference's Repo.Host to the URL's
+	// normalised host. False when the URL is not of the forge's shape.
 	ParseIssueURL func(u *url.URL) (IssueRef, bool)
 	// New builds the forge's client from a resolved Config: its forge
 	// decided and every empty setting filled with its default.
@@ -159,4 +168,56 @@ func registered(name ForgeType) (Forge, bool) {
 		}
 	}
 	return Forge{}, false
+}
+
+// recognising is the registered forges, in registration order, whose rule
+// (rule picks it from a registration) holds for s. The rules run outside the
+// registry's lock: they are the adapter packages' code.
+func recognising(s string, rule func(Forge) func(string) bool) []Forge {
+	registryMu.RLock()
+	all := slices.Clone(registry)
+	registryMu.RUnlock()
+	var out []Forge
+	for _, f := range all {
+		if r := rule(f); r != nil && r(s) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func hostRule(f Forge) func(string) bool   { return f.RecognisesHost }
+func apiURLRule(f Forge) func(string) bool { return f.RecognisesAPIURL }
+
+// forgeOfHost is the one registered forge that recognises a web host; false
+// when none does, and when more than one does.
+func forgeOfHost(host string) (Forge, bool) {
+	h := normHost(host)
+	if h == "" {
+		return Forge{}, false
+	}
+	fs := recognising(h, hostRule)
+	if len(fs) != 1 {
+		return Forge{}, false
+	}
+	return fs[0], true
+}
+
+// recognisedHost reports whether exactly one registered forge recognises a
+// web host.
+func recognisedHost(host string) bool {
+	_, ok := forgeOfHost(host)
+	return ok
+}
+
+// forgeNames is the names of forges, for a message: "github and gitlab".
+func forgeNames(fs []Forge) string {
+	names := make([]string, len(fs))
+	for i, f := range fs {
+		names[i] = string(f.Name)
+	}
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
