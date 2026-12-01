@@ -1,0 +1,98 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "07",
+  "spec_name": "issuex_review_pages_and_label_writes",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "make check",
+    "linter": "go vet ./...",
+    "spec_tests": "go test -short -count=1 ./issuex/... ./cmd/issue/..."
+  },
+  "dependencies": [
+    {
+      "spec": "03",
+      "reason": "its paged reads and positions are the ones whose GitLab pages change, and its exact label writes are the ones changed here"
+    },
+    {
+      "spec": "04",
+      "reason": "the GitHub and GitLab adapters it registers are the ones changed"
+    },
+    {
+      "spec": "06",
+      "reason": "the first half of PRD 04: the review states join its vocabularies, and it changes the same adapters' pull-request reads first"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Continue GitLab lists where a Link header names the next page",
+      "criteria": [
+        "REQ-1"
+      ],
+      "steps": [
+        "Add the task's behaviours to issuex/pagination_test.go, extending TestHasNextPage, and confirm they fail",
+        "Make gitlabHasNextPage report a next page when the answer has a Link value with rel=\"next\", read as GitHub's hasNextPage reads it, or a non-empty X-Next-Page header",
+        "Confirm every paged read of the GitLab adapter (ListIssues, ListComments, ListChangedFiles, ListCheckRuns and the notes of ListReviews) goes through gitlabHasNextPage and position.next, so a page with no entry still names no next position; leave GitHub's hasNextPage reading Link only",
+        "Say in docs/api.md that a GitLab list continues where either header names a next page"
+      ],
+      "touches": [
+        "issuex/gitlab_issues.go",
+        "issuex/pagination_test.go",
+        "docs/api.md"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Give reviews one set of states and GitLab's review pages the consumer's shape",
+      "criteria": [
+        "REQ-2",
+        "REQ-3"
+      ],
+      "steps": [
+        "Add the task's behaviours to issuex/github_pr_test.go and issuex/gitlab_mr_test.go, extending the tests the checks name, and confirm they fail",
+        "GitHub ListReviews: lower-case the state; keep approved, changes_requested, commented and dismissed, and leave out a pending review and a review in any other state once the page is read, naming the next position from the forge's answer as sent",
+        "GitLab ListReviews: list the approvals first, S per page in the forge's order, each approved with the zero time",
+        "On the page where the approvals end with L places left (L = S when there is no approval), fill it with note page 1 read at per_page L and carry L in the position, so later pages read note pages 2, 3, ... at per_page L and no page holds more than S reviews",
+        "When the approvals fill their last page exactly, read whether the merge request has any note before naming a next position, name one only when it has, and read the notes from page 1 at per_page S",
+        "Keep a note a review in state commented at its created_at, left out when it is a system note once the page is read, and name the next position after a note page only when the forge names a next note page and the page held at least one note",
+        "Keep a position refused with ErrInvalidRequest when it does not belong to this listing, as today, the note page size it carries included",
+        "Document in docs/api.md the review states, GitHub's left-out reviews and the shape of GitLab's review pages, and run make doc"
+      ],
+      "touches": [
+        "issuex/github_pr.go",
+        "issuex/gitlab_mr.go",
+        "issuex/github_pr_test.go",
+        "issuex/gitlab_mr_test.go",
+        "issuex/gitlab_smoke_test.go",
+        "docs/api.md"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Make RemoveLabel and EnsureLabel report what the forge says",
+      "criteria": [
+        "REQ-4",
+        "REQ-5"
+      ],
+      "steps": [
+        "Add the task's behaviours to issuex/github_issues_test.go and issuex/gitlab_issues_test.go, extending the tests the checks name, and confirm they fail",
+        "GitHub RemoveLabel: on a 404 to the delete, read the issue with GET /repos/{owner}/{repo}/issues/{number}; return nil when it exists, the read's 404 failure when it does not, and the read's failure as it is otherwise; a delete answered 2xx stays one request; leave GitLab's RemoveLabel one update",
+        "EnsureLabel on both forges: read the label by its name first and return it with existed true when the forge holds it, sending no create",
+        "On a 404 to the read, create the label as today and return what the forge stored with existed false",
+        "When the create fails because the label exists (GitHub's 422 already_exists, GitLab's 409 or 400 saying already exists), read the label again and return it with existed true, or return the create's failure when that read is answered 404; return every other failure of a read or the create as it is",
+        "Report every returned label's Color without a leading # and with its letters lower-cased, and its Description as \"\" when the forge gives none",
+        "Update docs/api.md, docs/architecture.md (what EnsureLabel does) and docs/cli.md (--create-label of an existing label) to read-first, and run make doc"
+      ],
+      "touches": [
+        "issuex/github_issues.go",
+        "issuex/gitlab_issues.go",
+        "issuex/github_issues_test.go",
+        "issuex/gitlab_issues_test.go",
+        "issuex/smoke_test.go",
+        "docs/api.md",
+        "docs/architecture.md",
+        "docs/cli.md"
+      ]
+    }
+  ]
+}

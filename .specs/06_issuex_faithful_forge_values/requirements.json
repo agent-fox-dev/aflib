@@ -1,0 +1,503 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "06",
+  "spec_name": "issuex_faithful_forge_values",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "Merge settings as the forge reports them",
+      "rationale": "A consumer that receives false for a setting the forge never gave cannot tell 'not allowed' from 'not said', and a merge chooses its method from these settings.",
+      "system": "issuex client",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "event_driven",
+          "condition": "GetRepository reads a GitHub repository",
+          "action": "report each of AllowMergeCommit, AllowSquashMerge and AllowRebaseMerge as the forge's allow_merge_commit, allow_squash_merge and allow_rebase_merge member gives it, and as not reported when that member is absent from the answer",
+          "contract": "Repository.AllowMergeCommit, AllowSquashMerge and AllowRebaseMerge are *bool: a pointer to true or false when the member is true or false, nil when the member is absent",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an httptest forge answering GET /repos/o/r"
+            ],
+            "pseudocode": "in issuex/github_test.go, extending TestGitHub_GetRepository_TS_02_5, a table over the answers {all three members true, all three false, merge true and squash false and rebase absent, none of the three members}: r = c.GetRepository(ctx, Repo{o, r}); assert each field is nil exactly when its member is absent and otherwise points to the member's value"
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "event_driven",
+          "condition": "GetRepository reads a GitLab project",
+          "action": "report AllowMergeCommit and AllowRebaseMerge from merge_method: merge allows a merge commit and not a rebase, rebase_merge and ff allow a rebase and not a merge commit, any other value allows neither, and an absent merge_method reports both as not reported",
+          "contract": "for merge_method merge: AllowMergeCommit = &true, AllowRebaseMerge = &false; rebase_merge or ff: &false, &true; any other value: &false, &false; absent: nil, nil",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an httptest forge answering GET /api/v4/projects/g%2Fp"
+            ],
+            "pseudocode": "in issuex/gitlab_test.go, extending TestGitLab_GetRepository_TS_03_7, a table over merge_method {merge, rebase_merge, ff, semi_linear, absent} crossed with squash_option {never, always, default_on, default_off, absent}: r = c.GetRepository(ctx, Repo{g, p}); assert AllowMergeCommit, AllowRebaseMerge and AllowSquashMerge each equal the expected *bool (nil for an absent member)"
+          }
+        },
+        {
+          "id": "REQ-1.3",
+          "pattern": "event_driven",
+          "condition": "GetRepository reads a GitLab project",
+          "action": "report AllowSquashMerge from squash_option: never does not allow squash, any other value allows it, and an absent squash_option reports squash as not reported",
+          "contract": "squash_option never: AllowSquashMerge = &false; any other value: &true; absent: nil",
+          "check": {
+            "same_as": "REQ-1.2"
+          }
+        },
+        {
+          "id": "REQ-1.4",
+          "pattern": "event_driven",
+          "condition": "MergePullRequest is called on GitHub with MergeMethodDefault",
+          "action": "choose the merge method from the repository's settings, treating a setting that is not reported as not allowed: merge when a merge commit is allowed, else squash when squash is allowed, else rebase when rebase is allowed, else send no merge_method",
+          "contract": "the PUT /repos/o/r/pulls/N/merge body carries merge_method merge, squash or rebase by that order, or no merge_method member when no setting is reported as allowed",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an httptest forge answering GET /repos/o/r and recording the PUT of the merge"
+            ],
+            "pseudocode": "in issuex/contract_test.go, extending TestGitHub_MergePullRequestMethodAndConflicts, a table over the repository answers {merge absent and squash true, all three absent, merge false and squash absent and rebase true, merge true}: c.MergePullRequest(ctx, ref, MergeOptions{}); assert the recorded merge body's merge_method is squash, absent, rebase and merge respectively"
+          }
+        },
+        {
+          "id": "REQ-1.5",
+          "pattern": "event_driven",
+          "condition": "an operator runs issue in the repository form",
+          "system": "issue command",
+          "action": "write allow_merge_commit, allow_squash_merge and allow_rebase_merge into the JSON result's repository when the forge reports them, false included, and leave out each one the forge does not report",
+          "contract": "stdout is the JSON envelope; result.repository has the member with the reported value (false included) for each reported setting and no member for a setting that is not reported; exit code 0",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "the fake forge of cmd/issue/helpers_test.go with githubEnv"
+            ],
+            "pseudocode": "in cmd/issue/github_test.go, extending TestReadRepository, a table over the answers of GET /repos/o/r {allow_squash_merge true, allow_squash_merge false, no allow_* member}: o = runIssue(t, \"\", \"o/r\"); assert o.code == 0; decode o.stdout as a map; assert result.repository.allow_squash_merge is true, false and absent respectively, and allow_merge_commit and allow_rebase_merge are absent"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "Permissions and visibility as the forge reports them",
+      "rationale": "A public repository read anonymously is readable, and a GitLab project of an unknown visibility must not be reported as public.",
+      "system": "issuex client",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "event_driven",
+          "condition": "GetRepository reads a GitHub repository",
+          "action": "report the permissions as the answer's permissions member gives them, and report pull allowed and push and admin not allowed when the answer has no permissions member",
+          "contract": "Repository.Permissions = {Pull: true, Push: false, Admin: false} for an answer without permissions; otherwise the three values of the member",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an httptest forge answering GET /repos/o/r"
+            ],
+            "pseudocode": "in issuex/github_test.go, extending TestGitHub_GetRepository_TS_02_6, a table over the answers {no permissions member, permissions {pull true, push true, admin false}, permissions {pull false, push false, admin false}}: r = c.GetRepository(ctx, Repo{o, r}); assert r.Permissions == {Pull true, Push false, Admin false}, {true, true, false} and {false, false, false} respectively"
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "event_driven",
+          "condition": "GetRepository reads a GitLab project",
+          "action": "report the project as private unless its visibility is public, an absent visibility included, and derive pull from an access level of at least 20 or a project that is not private, push from at least 30 and admin from at least 40",
+          "contract": "Repository.Private = false only for visibility public; Permissions.Pull = level >= 20 || !Private, Push = level >= 30, Admin = level >= 40, the level being the higher of project_access and group_access",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an httptest forge answering GET /api/v4/projects/g%2Fp"
+            ],
+            "pseudocode": "in issuex/gitlab_test.go, extending TestGitLab_GetRepository_TS_03_7, a table over visibility {public, internal, private, absent} with no permissions member, and over {private with project_access 20, private with group_access 30}: r = c.GetRepository(ctx, Repo{g, p}); assert r.Private is false only for public, Pull is true for public and for level 20 and 30 and false for internal, private and absent without a level, Push is true only at 30"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "Issue and pull request states in one vocabulary",
+      "rationale": "A consumer with a fixed set of states must not meet GitLab's opened or locked, or a merged pull request reported as closed.",
+      "system": "issuex client",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "ubiquitous",
+          "action": "for any issue read from GitHub or GitLab (ReadIssue, ListIssues, CreateIssue, UpdateIssue), report State as closed when the forge's state is closed or merged and as open for every other state, opened, locked and an unknown value included",
+          "contract": "Issue.State is one of open, closed",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an httptest forge answering the issue read"
+            ],
+            "pseudocode": "in issuex/gitlab_issues_test.go, extending TestGitLab_ReadIssue_TS_03_11, a table over GitLab states {opened, closed, locked, merged (a merge request read with IsPullRequest true), reopened}: th = c.ReadIssue(ctx, ref); assert th.Issue.State is open, closed, open, closed, open; and in issuex/github_issues_test.go, extending TestGitHub_Issue_Read_TS_02_9, a table over GitHub states {open, closed, unknown}: assert open, closed, open"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "ubiquitous",
+          "action": "for any pull request read from GitHub or GitLab, report State as merged when the forge's state is merged, its merged member is true or it gives a merged_at time, else as closed when the forge's state is closed, else as open, GitLab's locked included, and report Merged true exactly when State is merged",
+          "contract": "PullRequest.State is one of open, closed, merged and PullRequest.Merged == (State == \"merged\")",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an httptest forge answering the pull request read"
+            ],
+            "pseudocode": "in issuex/github_pr_test.go, extending TestGitHub_PR_Create_Read_TS_02_16, a table over GitHub answers {state open, state closed, state closed with merged true, state closed with merged absent and merged_at set}: pr = c.ReadPullRequest(ctx, ref); s = c.GetPRState(ctx, ref); assert pr.State and s.State are open, closed, merged, merged and pr.Merged == s.Merged == (pr.State == merged); and in issuex/gitlab_mr_test.go, extending TestGitLab_MR_ReadPullRequest_TS_03_19, the same over GitLab states {opened, closed, merged, locked, closed with merged_at set}: assert open, closed, merged, open, merged"
+          }
+        },
+        {
+          "id": "REQ-3.3",
+          "pattern": "ubiquitous",
+          "action": "for any pull request, report from GetPRState the same State and Merged as ReadPullRequest reports for it, on GitHub and on GitLab",
+          "contract": "GetPRState(ref).State == ReadPullRequest(ref).State and GetPRState(ref).Merged == ReadPullRequest(ref).Merged",
+          "check": {
+            "same_as": "REQ-3.2"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "title": "GitLab comments carry their id and update time",
+      "rationale": "A consumer that answers a comment's id and update time cannot get them from GitLab today, although GitLab's answer holds both.",
+      "system": "issuex client",
+      "criteria": [
+        {
+          "id": "REQ-4.1",
+          "pattern": "event_driven",
+          "condition": "ListComments reads the notes of a GitLab issue or merge request",
+          "action": "return each note that is not a system note as a comment carrying the note's id as ID and its updated_at as UpdatedAt, the zero time when the note has no updated_at, with HTMLURL the note's web page as today",
+          "contract": "Comment.ID == note id, Comment.UpdatedAt == note updated_at (time.Time{} when absent); system notes are not in List.Items",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an httptest forge answering GET .../issues/5/notes with a note {id 11, updated_at set}, a note {id 12, no updated_at} and a system note"
+            ],
+            "pseudocode": "in issuex/gitlab_issues_test.go, extending TestGitLab_Comments_TS_03_15: l = c.ListComments(ctx, ref, Page{Size: 100}); assert len(l.Items) == 2; assert l.Items[0].ID == 11 and UpdatedAt equals the note's time; assert l.Items[1].ID == 12 and UpdatedAt.IsZero(); then th = c.ReadIssue(ctx, ref) against the same notes; assert th.Comments carries the same IDs and UpdatedAt"
+          }
+        },
+        {
+          "id": "REQ-4.2",
+          "pattern": "event_driven",
+          "condition": "ReadIssue reads a GitLab issue or merge request with its first page of comments",
+          "action": "return each comment of IssueThread.Comments with the note's id as ID and its updated_at as UpdatedAt, as ListComments does",
+          "contract": "IssueThread.Comments[i].ID and UpdatedAt equal those ListComments returns for the same notes",
+          "check": {
+            "same_as": "REQ-4.1"
+          }
+        },
+        {
+          "id": "REQ-4.3",
+          "pattern": "event_driven",
+          "condition": "an operator reads a GitLab issue or merge request with issue",
+          "system": "issue command",
+          "action": "write each comment of the JSON result with its id and updated_at members",
+          "contract": "result.comments[i].id is the note's id and result.comments[i].updated_at its update time; exit code 0",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "the fake forge of cmd/issue/helpers_test.go with gitlabEnv and a note {id 1, updated_at 2026-10-03T10:00:00Z}"
+            ],
+            "pseudocode": "in cmd/issue/gitlab_test.go, extending TestGitLabReadMergeRequest: o = runIssue(t, \"\", \"g/s/p!5\"); assert o.code == 0; assert o.env.Result.Comments[0].ID == 1 and UpdatedAt is 2026-10-03T10:00:00Z"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "title": "Changed files in one vocabulary, with GitLab's lines counted",
+      "rationale": "A renamed file reported as modified loses what the forge said, and a GitLab added line whose text starts with ++ is a line the consumer expects counted.",
+      "system": "issuex client",
+      "criteria": [
+        {
+          "id": "REQ-5.1",
+          "pattern": "event_driven",
+          "condition": "ListChangedFiles reads the files of a GitHub pull request",
+          "action": "report each file's Status as added for GitHub's added and copied, deleted for removed, renamed for renamed, and modified for every other status",
+          "contract": "ChangedFile.Status is one of added, modified, deleted, renamed",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an httptest forge answering GET /repos/o/r/pulls/3/files"
+            ],
+            "pseudocode": "in issuex/github_pr_test.go, extending TestGitHub_PR_Files_State_Close_TS_02_18, a table over GitHub statuses {added, copied, removed, renamed, modified, changed, unchanged, empty}: l = c.ListChangedFiles(ctx, ref, Page{Size: 100}); assert Status is added, added, deleted, renamed, modified, modified, modified, modified"
+          }
+        },
+        {
+          "id": "REQ-5.2",
+          "pattern": "event_driven",
+          "condition": "ListChangedFiles reads the diffs of a GitLab merge request",
+          "action": "report each file's Status as added when new_file is true, else deleted when deleted_file is true, else renamed when renamed_file is true, else modified, naming a deleted file by its old path and every other file by its new path",
+          "contract": "ChangedFile.Status is one of added, modified, deleted, renamed; ChangedFile.Filename is old_path for a deleted file, new_path otherwise",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an httptest forge answering GET .../merge_requests/5/diffs"
+            ],
+            "pseudocode": "in issuex/gitlab_mr_test.go, extending TestGitLab_MR_ReadChangedFiles_TS_03_20, a table over the flags {new_file, deleted_file, renamed_file with old_path a and new_path b, new_file and renamed_file both true, none}: l = c.ListChangedFiles(ctx, ref, Page{Size: 100}); assert Status is added, deleted, renamed, added, modified and the renamed file's Filename is b"
+          }
+        },
+        {
+          "id": "REQ-5.3",
+          "pattern": "event_driven",
+          "condition": "ListChangedFiles counts the lines of a GitLab diff",
+          "action": "count as Additions every line of the diff text that starts with + and as Deletions every line that starts with -, leaving out only the +++ and --- file header lines that come before the first line starting with @@, and count zero for an empty or absent diff",
+          "contract": "ChangedFile.Additions and Deletions are those counts",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/gitlab_mr_test.go beside the test above, a table over the diff texts {\"@@ -1 +1,2 @@\\n+++x\\n+y\\n-z\" -> 2 additions 1 deletion, \"--- a/f\\n+++ b/f\\n@@ -1 +1 @@\\n-a\\n+b\" -> 1 and 1, \"+a\\n---b\" (no header) -> 1 and 1, \"\" -> 0 and 0}: f = gitlabDiff{NewPath: f, Diff: text}.toChangedFile(); assert f.Additions and f.Deletions"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-6",
+      "title": "Check runs in one vocabulary, with the forge's own summary",
+      "rationale": "A consumer with a fixed set of statuses and conclusions must not meet GitHub's waiting or timed_out, or a pending GitLab job reported as running.",
+      "system": "issuex client",
+      "criteria": [
+        {
+          "id": "REQ-6.1",
+          "pattern": "event_driven",
+          "condition": "ListCheckRuns reads the check runs of a GitHub pull request's head commit",
+          "action": "report Status as in_progress or completed when GitHub's status is that value and as queued for every other status, and for a completed run report Conclusion as success, failure, neutral, cancelled or skipped when GitHub's conclusion is that value, failure for timed_out, action_required and startup_failure, cancelled for stale, and \"\" for any other conclusion or none",
+          "contract": "CheckRun.Status is one of queued, in_progress, completed; CheckRun.Conclusion is one of success, failure, cancelled, skipped, neutral, \"\"",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an httptest forge answering the pull request read and GET /repos/o/r/commits/<sha>/check-runs"
+            ],
+            "pseudocode": "in issuex/github_pr_test.go, extending TestGitHub_PR_CI_Reviews_Comment_TS_02_19, a table over (status, conclusion) {(queued, null), (waiting, null), (requested, null), (pending, null), (in_progress, null), (in_progress, success), (completed, success), (completed, failure), (completed, neutral), (completed, cancelled), (completed, skipped), (completed, timed_out), (completed, action_required), (completed, startup_failure), (completed, stale), (completed, other), (completed, null)}: l = c.ListCheckRuns(ctx, ref, Page{Size: 100}); assert (Status, Conclusion) is (queued, \"\") for the first four, (in_progress, \"\") for the next two, then (completed, success), (completed, failure), (completed, neutral), (completed, cancelled), (completed, skipped), (completed, failure) three times, (completed, cancelled), (completed, \"\") twice"
+          }
+        },
+        {
+          "id": "REQ-6.2",
+          "pattern": "event_driven",
+          "condition": "ListCheckRuns reads a GitHub check run that is not completed",
+          "action": "report its Conclusion as \"\" whatever conclusion the forge gives",
+          "contract": "CheckRun.Conclusion == \"\" when CheckRun.Status != completed",
+          "check": {
+            "same_as": "REQ-6.1"
+          }
+        },
+        {
+          "id": "REQ-6.3",
+          "pattern": "event_driven",
+          "condition": "ListCheckRuns reads the jobs of a GitLab merge request's latest pipeline",
+          "action": "report a running job as in_progress; a success, failed, canceled or skipped job as completed with conclusion success, failure, cancelled or skipped, except a failed job with allow_failure true, whose conclusion is neutral; and every other status, created, pending, preparing, waiting_for_resource, manual, scheduled and an unknown one included, as queued with conclusion \"\"",
+          "contract": "CheckRun.Status is one of queued, in_progress, completed; CheckRun.Conclusion is one of success, failure, cancelled, skipped, neutral, \"\"",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an httptest forge answering GET .../merge_requests/5/pipelines and GET .../pipelines/9/jobs"
+            ],
+            "pseudocode": "in issuex/gitlab_mr_test.go, extending TestGitLab_CI_GetCIChecks_TS_03_22, a table over (status, allow_failure) {(running, false), (success, false), (failed, false), (failed, true), (canceled, false), (skipped, false), (created, false), (pending, false), (preparing, false), (waiting_for_resource, false), (manual, false), (scheduled, false), (new_status, false)}: l = c.ListCheckRuns(ctx, ref, Page{Size: 100}); assert (Status, Conclusion) is (in_progress, \"\"), (completed, success), (completed, failure), (completed, neutral), (completed, cancelled), (completed, skipped), then (queued, \"\") for the remaining seven"
+          }
+        },
+        {
+          "id": "REQ-6.4",
+          "pattern": "ubiquitous",
+          "action": "for any check run, report Summary as the forge's own summary of the run: GitHub's output.summary, \"\" when it is absent, empty or null whatever output.title holds, and \"\" for every GitLab job",
+          "contract": "CheckRun.Summary == output.summary on GitHub (\"\" when absent or null); CheckRun.Summary == \"\" on GitLab",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/github_pr_test.go beside the test above, a table over the outputs {summary s and title t, summary empty and title t, output null}: assert Summary is s, \"\", \"\"; and in issuex/gitlab_mr_test.go beside TestGitLab_CI_GetCIChecks_TS_03_22, a job with stage test, status failed and failure_reason script_failure: assert Summary == \"\""
+          }
+        },
+        {
+          "id": "REQ-6.5",
+          "pattern": "event_driven",
+          "condition": "ListCheckRuns reads the first page of a GitHub pull request whose answer gives no head commit",
+          "action": "answer an empty list with no next position after the pull request read, sending no further request",
+          "contract": "List.Items is empty, List.Next == \"\", error nil; the forge receives exactly one request, the pull request read",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an httptest forge recording every request, answering GET /repos/o/r/pulls/3 with head {ref: x} and no sha"
+            ],
+            "pseudocode": "in issuex/github_pr_test.go beside the tests above: l, err = c.ListCheckRuns(ctx, ref, Page{Size: 10}); assert err == nil, len(l.Items) == 0, l.Next == \"\"; assert the recorded requests are exactly [GET /repos/o/r/pulls/3]"
+          }
+        },
+        {
+          "id": "REQ-6.6",
+          "pattern": "unwanted",
+          "condition": "ListCheckRuns is given a position whose head commit is not 40 or 64 lower-case hex digits (GitHub) or whose pipeline is not a positive decimal integer without sign or leading zero (GitLab)",
+          "action": "refuse the call before any request is sent",
+          "contract": "the error satisfies errors.Is(err, ErrInvalidRequest); List is empty; the forge receives no request",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "positions built in the internal test package as position{pageScope: the check_runs scope of the ref at size 10, Page: 2, Extra: value}.String()",
+              "an httptest forge counting requests"
+            ],
+            "pseudocode": "in issuex/pagination_test.go, beside TestPagedReads_RefuseAPositionOfAnotherList, a table over GitHub heads {abc, 39 hex digits, 40 upper-case hex digits, 41 hex digits, 40 hex digits with a /} and GitLab pipelines {0, -1, +5, 007, 9a, 1.5}: _, err = c.ListCheckRuns(ctx, ref, Page{Size: 10, Position: pos}); assert errors.Is(err, ErrInvalidRequest) and the forge counted 0 requests; and over the accepted values {40 hex digits, 64 hex digits, 7}: assert the forge received the jobs or check-runs request"
+          }
+        },
+        {
+          "id": "REQ-6.7",
+          "pattern": "event_driven",
+          "condition": "an operator reads a pull request with issue --checks",
+          "system": "issue command",
+          "action": "count the checks in the summary by Conclusion, or by Status for a check without a conclusion, using the values above, so that a pending GitLab job counts as queued",
+          "contract": "the envelope's summary holds \"checks: <n> <value>\" counts in order of first appearance, for example \"checks: 1 in_progress, 1 queued, 1 neutral\" for a running, a pending and an allowed-to-fail failed job",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "the fake forge of cmd/issue/helpers_test.go with gitlabEnv, the pipeline 9 answering jobs {running}, {pending}, {failed, allow_failure true}"
+            ],
+            "pseudocode": "in cmd/issue/gitlab_test.go, extending TestGitLabReadMergeRequest: o = runIssue(t, \"\", \"g/s/p!5\", \"--checks\"); assert o.code == 0; assert o.env.Summary contains the checkCounts text \"1 in_progress, 1 queued, 1 neutral\" as checkCounts writes it"
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "A server reads a repository with a credential that may not administer it",
+      "steps": [
+        {
+          "actor": "server",
+          "action": "builds a client with issuex.New for a GitHub repository with a token, and calls GetRepository"
+        },
+        {
+          "actor": "forge",
+          "action": "answers GET /repos/o/r with permissions {pull true, push true, admin false} and no allow_* member"
+        },
+        {
+          "actor": "issuex client",
+          "action": "returns the repository with AllowMergeCommit, AllowSquashMerge and AllowRebaseMerge nil and the permissions as the forge gave them"
+        },
+        {
+          "actor": "server",
+          "action": "builds a client with issuex.New for a GitLab project and calls GetRepository"
+        },
+        {
+          "actor": "forge",
+          "action": "answers GET /api/v4/projects/g%2Fp with no merge_method and no squash_option"
+        },
+        {
+          "actor": "issuex client",
+          "action": "returns the repository with all three merge settings nil"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "issuex.New",
+          "the GitHub adapter",
+          "the GitLab adapter",
+          "the shared request executor",
+          "an httptest forge"
+        ],
+        "setup": [
+          "one httptest server answering both forges' repository reads"
+        ],
+        "end_state": [
+          "the GitHub repository has three nil merge settings and Permissions {Pull true, Push true, Admin false}",
+          "the GitLab repository has three nil merge settings"
+        ],
+        "pseudocode": "a new end-to-end test in issuex/smoke_test.go beside TestSmoke_AServerReadsARepositoryWithNoCredential: gh = issuex.New(Config{Forge: github, APIURL: srv.URL, Token: tok}); r = gh.GetRepository(...); assert r.AllowMergeCommit == nil && r.AllowSquashMerge == nil && r.AllowRebaseMerge == nil && r.Permissions == {true, true, false}; gl = issuex.New(Config{Forge: gitlab, APIURL: srv.URL + /api/v4, Token: tok}); r = gl.GetRepository(...); assert the three settings are nil"
+      }
+    },
+    {
+      "id": "PATH-2",
+      "title": "A server reads a public GitHub repository with no credential",
+      "steps": [
+        {
+          "actor": "server",
+          "action": "builds a client with issuex.New and no token, and calls GetRepository for a public GitHub repository"
+        },
+        {
+          "actor": "forge",
+          "action": "answers GET /repos/o/r with no permissions member"
+        },
+        {
+          "actor": "issuex client",
+          "action": "returns the repository with Permissions pull allowed, push and admin not allowed"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "issuex.New",
+          "the GitHub adapter",
+          "the shared request executor",
+          "an httptest forge"
+        ],
+        "end_state": [
+          "the repository's Permissions are {Pull true, Push false, Admin false}"
+        ],
+        "pseudocode": "extends TestSmoke_AServerReadsARepositoryWithNoCredential in issuex/smoke_test.go, whose forge already answers without permissions: assert repo.Permissions == {Pull: true, Push: false, Admin: false}"
+      }
+    },
+    {
+      "id": "PATH-3",
+      "title": "A server reads a GitLab merge request's check runs and changed files",
+      "steps": [
+        {
+          "actor": "server",
+          "action": "calls ListCheckRuns and ListChangedFiles for a merge request through a GitLab client built with issuex.New"
+        },
+        {
+          "actor": "forge",
+          "action": "answers the latest pipeline 9 with a running job, a pending job and a failed job allowed to fail, and the diffs with a file with renamed_file true"
+        },
+        {
+          "actor": "issuex client",
+          "action": "returns the jobs as in_progress, queued and completed with conclusion neutral, and the file as renamed"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "issuex.New",
+          "the GitLab adapter",
+          "the shared request executor",
+          "an httptest forge"
+        ],
+        "end_state": [
+          "the check runs are (in_progress, \"\"), (queued, \"\") and (completed, neutral), each with Summary \"\"",
+          "the changed file has Status renamed and is named by its new path"
+        ],
+        "pseudocode": "extends TestSmoke_GitLabMergeRequestLifecycle_TS_03_30 in issuex/gitlab_smoke_test.go: its forge answers the pipelines, the jobs and the diffs as above; checks = issuex.ReadAllCheckRuns(ctx, c, ref, 100); files = issuex.ReadAllChangedFiles(ctx, c, ref, 100); assert the values above"
+      }
+    },
+    {
+      "id": "PATH-4",
+      "title": "An operator reads a GitLab project that reports no squash option with the command",
+      "steps": [
+        {
+          "actor": "operator",
+          "action": "runs issue with the GitLab project's URL, the repository form"
+        },
+        {
+          "actor": "issue command",
+          "action": "reads the project through the issuex client"
+        },
+        {
+          "actor": "forge",
+          "action": "answers the project with merge_method merge and no squash_option"
+        },
+        {
+          "actor": "issue command",
+          "action": "writes the JSON envelope with allow_merge_commit true, allow_rebase_merge false and no allow_squash_merge member, and exits 0"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "the issue command's Main",
+          "the issuex client",
+          "the GitLab adapter",
+          "the fake forge of cmd/issue/helpers_test.go"
+        ],
+        "setup": [
+          "gitlabEnv points GITLAB_API_URL at the fake forge"
+        ],
+        "end_state": [
+          "exit code 0; stdout's result.repository has allow_merge_commit true and allow_rebase_merge false and has no allow_squash_merge member"
+        ],
+        "pseudocode": "a new test in cmd/issue/gitlab_test.go: f.on(GET, glProject, 200, {path_with_namespace: g/s/p, default_branch: main, visibility: public, merge_method: merge}); o = runIssue(t, \"\", \"https://gitlab.com/g/s/p\"); assert o.code == 0; decode o.stdout as a map; assert result.repository has allow_merge_commit true, allow_rebase_merge false and no allow_squash_merge key"
+      }
+    }
+  ]
+}
