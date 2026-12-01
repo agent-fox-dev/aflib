@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -336,19 +337,37 @@ func TestSmoke_GitLabMergeRequestLifecycle_TS_03_30(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`[
 				{
-					"id": 1001,
-					"name": "lint",
-					"stage": "test",
-					"status": "success",
-					"web_url": "https://gitlab.example.com/group/subgroup/project/-/jobs/1001"
-				},
-				{
 					"id": 1002,
 					"name": "build",
 					"stage": "build",
 					"status": "running",
 					"web_url": "https://gitlab.example.com/group/subgroup/project/-/jobs/1002"
+				},
+				{
+					"id": 1003,
+					"name": "test",
+					"stage": "test",
+					"status": "pending",
+					"web_url": "https://gitlab.example.com/group/subgroup/project/-/jobs/1003"
+				},
+				{
+					"id": 1001,
+					"name": "lint",
+					"stage": "test",
+					"status": "failed",
+					"allow_failure": true,
+					"failure_reason": "script_failure",
+					"web_url": "https://gitlab.example.com/group/subgroup/project/-/jobs/1001"
 				}
+			]`))
+			return
+		}
+
+		// ListChangedFiles -> GET /projects/{project_path}/merge_requests/10/diffs
+		if r.Method == http.MethodGet && strings.Contains(escapedPath, "/merge_requests/10/diffs") {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[
+				{"old_path": "old/name.go", "new_path": "new/name.go", "renamed_file": true, "diff": "@@ -1 +1 @@\n-a\n+b"}
 			]`))
 			return
 		}
@@ -437,16 +456,23 @@ func TestSmoke_GitLabMergeRequestLifecycle_TS_03_30(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadAllCheckRuns failed: %v", err)
 	}
-	if len(checks) != 2 {
-		t.Fatalf("len(checks) = %d, want 2", len(checks))
+	// A running job is in progress, a pending one queued, and a failed job
+	// allowed to fail completed and neutral; GitLab gives no summary.
+	var gotChecks []string
+	for _, ch := range checks {
+		gotChecks = append(gotChecks, ch.Name+" "+ch.Status+" "+ch.Conclusion+" "+ch.Summary)
 	}
-	// Check job 1: lint -> success
-	if checks[0].Name != "lint" || checks[0].Status != "completed" || checks[0].Conclusion != "success" {
-		t.Errorf("checks[0] = %+v, want completed/success", checks[0])
+	if want := []string{"build in_progress  ", "test queued  ", "lint completed neutral "}; !slices.Equal(gotChecks, want) {
+		t.Errorf("checks %q, want %q", gotChecks, want)
 	}
-	// Check job 2: build -> running (in_progress)
-	if checks[1].Name != "build" || checks[1].Status != "in_progress" || checks[1].Conclusion != "" {
-		t.Errorf("checks[1] = %+v, want in_progress", checks[1])
+
+	// The renamed file is renamed, under its new path.
+	files, _, err := issuex.ReadAllChangedFiles(ctx, c, ref, 100)
+	if err != nil {
+		t.Fatalf("ReadAllChangedFiles failed: %v", err)
+	}
+	if len(files) != 1 || files[0].Filename != "new/name.go" || files[0].Status != "renamed" {
+		t.Errorf("files %+v, want new/name.go renamed", files)
 	}
 
 	// Step 5: caller calls PostReviewComment with approval comments

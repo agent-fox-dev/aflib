@@ -249,6 +249,11 @@ func TestSmoke_AServerReadsARepositoryWithNoCredential(t *testing.T) {
 	if repo.FullName != "o/r" || repo.DefaultBranch != "main" {
 		t.Errorf("repository = %+v, want the one the forge answered", repo)
 	}
+	// The forge's answer to an anonymous read has no permissions: the
+	// repository is readable, and nothing more is known.
+	if want := (issuex.RepoPermissions{Pull: true}); repo.Permissions != want {
+		t.Errorf("permissions = %+v, want %+v", repo.Permissions, want)
+	}
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -263,6 +268,55 @@ func TestSmoke_AServerReadsARepositoryWithNoCredential(t *testing.T) {
 	}
 	if n := envRequests.Load(); n != 0 {
 		t.Errorf("the server the environment names received %d requests, want none", n)
+	}
+}
+
+// A server reads a repository with a credential that may not administer it:
+// GitHub leaves the merge settings out of its answer and GitLab gives no
+// merge method and no squash option, so neither forge reports them, and the
+// permissions are the ones the forge gave.
+func TestSmoke_AServerReadsMergeSettingsTheForgeDoesNotReport(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r":
+			_, _ = w.Write([]byte(`{"full_name": "o/r", "default_branch": "main", "permissions": {"pull": true, "push": true, "admin": false}}`))
+		case r.Method == http.MethodGet && r.URL.EscapedPath() == "/api/v4/projects/g%2Fp":
+			_, _ = w.Write([]byte(`{"path_with_namespace": "g/p", "default_branch": "main", "visibility": "private", "permissions": {"project_access": {"access_level": 30}}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	ctx := context.Background()
+
+	gh, err := issuex.New(issuex.Config{Forge: issuex.ForgeTypeGitHub, APIURL: srv.URL, Token: "tok"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = gh.Close() }()
+	r, err := gh.GetRepository(ctx, issuex.Repo{Owner: "o", Name: "r"})
+	if err != nil {
+		t.Fatalf("GitHub GetRepository: %v", err)
+	}
+	if r.AllowMergeCommit != nil || r.AllowSquashMerge != nil || r.AllowRebaseMerge != nil {
+		t.Errorf("GitHub merge settings %v/%v/%v, want none reported", r.AllowMergeCommit, r.AllowSquashMerge, r.AllowRebaseMerge)
+	}
+	if want := (issuex.RepoPermissions{Pull: true, Push: true}); r.Permissions != want {
+		t.Errorf("GitHub permissions %+v, want %+v", r.Permissions, want)
+	}
+
+	gl, err := issuex.New(issuex.Config{Forge: issuex.ForgeTypeGitLab, APIURL: srv.URL + "/api/v4", Token: "tok"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = gl.Close() }()
+	r, err = gl.GetRepository(ctx, issuex.Repo{Owner: "g", Name: "p"})
+	if err != nil {
+		t.Fatalf("GitLab GetRepository: %v", err)
+	}
+	if r.AllowMergeCommit != nil || r.AllowSquashMerge != nil || r.AllowRebaseMerge != nil {
+		t.Errorf("GitLab merge settings %v/%v/%v, want none reported", r.AllowMergeCommit, r.AllowSquashMerge, r.AllowRebaseMerge)
 	}
 }
 

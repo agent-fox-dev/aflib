@@ -3,7 +3,7 @@
   "spec_id": "06",
   "spec_name": "issuex_faithful_forge_values",
   "schema_version": 3,
-  "updated_at": "2026-12-01T08:16:45Z",
+  "updated_at": "2026-12-01T08:18:30Z",
   "tasks": [
     {
       "id": 1,
@@ -440,7 +440,57 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "tests": [
+            {
+              "test": "./issuex:TestSmoke_AServerReadsMergeSettingsTheForgeDoesNotReport",
+              "passed": {
+                "at": "2026-12-01T08:18:29Z",
+                "tree": "fa95398f6513291c5b57b335dd0dbd7d175464f6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "tests": [
+            {
+              "test": "./issuex:TestSmoke_AServerReadsARepositoryWithNoCredential",
+              "passed": {
+                "at": "2026-12-01T08:18:29Z",
+                "tree": "fa95398f6513291c5b57b335dd0dbd7d175464f6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-3",
+          "tests": [
+            {
+              "test": "./issuex:TestSmoke_GitLabMergeRequestLifecycle_TS_03_30",
+              "passed": {
+                "at": "2026-12-01T08:18:29Z",
+                "tree": "fa95398f6513291c5b57b335dd0dbd7d175464f6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-4",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestGitLabReadRepositoryLeavesOutAnUnreportedSquashOption",
+              "passed": {
+                "at": "2026-12-01T08:18:29Z",
+                "tree": "fa95398f6513291c5b57b335dd0dbd7d175464f6"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }
