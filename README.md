@@ -33,7 +33,7 @@ configuration, and `issuex.ReadEnv` reads the environment for a command line
 ## Use it
 
 ```
-go get github.com/agent-fox-dev/aflib@v0.10.0
+go get github.com/agent-fox-dev/aflib@v0.11.0
 ```
 
 Then import `github.com/agent-fox-dev/aflib/issuex`,
