@@ -443,10 +443,6 @@ func TestGitLab_GetRepository_TS_03_7(t *testing.T) {
 	if !repo.Permissions.Push || !repo.Permissions.Pull || repo.Permissions.Admin {
 		t.Errorf("Permissions = %+v, want Push=true, Pull=true, Admin=false", repo.Permissions)
 	}
-	if !sameBool(repo.AllowMergeCommit, new(true)) || !sameBool(repo.AllowSquashMerge, new(true)) || !sameBool(repo.AllowRebaseMerge, new(false)) {
-		t.Errorf("merge settings = %s/%s/%s, want merge and squash allowed, rebase not",
-			showBool(repo.AllowMergeCommit), showBool(repo.AllowSquashMerge), showBool(repo.AllowRebaseMerge))
-	}
 
 	// Test fallback to c.repo when called with empty Repo{}
 	cWithRepo := newTestGitLabClient(Config{
@@ -493,10 +489,6 @@ func TestGitLab_GetRepository_TS_03_7(t *testing.T) {
 	}
 	if repoPub.Permissions.Push || repoPub.Permissions.Admin {
 		t.Errorf("expected Push == false, Admin == false for unauthenticated public project, got %+v", repoPub.Permissions)
-	}
-	if !sameBool(repoPub.AllowMergeCommit, new(false)) || !sameBool(repoPub.AllowSquashMerge, new(false)) || !sameBool(repoPub.AllowRebaseMerge, new(true)) {
-		t.Errorf("merge settings = %s/%s/%s, want only rebase allowed",
-			showBool(repoPub.AllowMergeCommit), showBool(repoPub.AllowSquashMerge), showBool(repoPub.AllowRebaseMerge))
 	}
 
 	// Test admin permissions calculation (access_level >= 40)

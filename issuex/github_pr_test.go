@@ -407,6 +407,9 @@ func TestGitHubPullRequest_ReportsOpenClosedOrMerged(t *testing.T) {
 			if pr.State != tc.want || st.State != tc.want || pr.Merged != (tc.want == "merged") || st.Merged != pr.Merged {
 				t.Errorf("read %q merged %v, state %q merged %v; want %q", pr.State, pr.Merged, st.State, st.Merged, tc.want)
 			}
+			if st.Number != 3 || st.HeadSHA != "s" {
+				t.Errorf("GetPRState = %+v, want number 3 and head s", st)
+			}
 		})
 	}
 }

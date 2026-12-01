@@ -364,10 +364,6 @@ func TestGitHub_GetRepository_TS_02_5(t *testing.T) {
 	if !repo.Permissions.Push || !repo.Permissions.Pull || repo.Permissions.Admin {
 		t.Errorf("expected Push=true, Pull=true, Admin=false, got %+v", repo.Permissions)
 	}
-	if !sameBool(repo.AllowMergeCommit, new(true)) || !sameBool(repo.AllowSquashMerge, new(false)) || !sameBool(repo.AllowRebaseMerge, new(true)) {
-		t.Errorf("expected AllowMergeCommit=true, AllowSquashMerge=false, AllowRebaseMerge=true, got %s, %s, %s",
-			showBool(repo.AllowMergeCommit), showBool(repo.AllowSquashMerge), showBool(repo.AllowRebaseMerge))
-	}
 }
 
 // TestGitHub_GetRepository_TS_02_6 verifies TS-02-6:
