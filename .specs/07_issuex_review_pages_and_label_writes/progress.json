@@ -3,7 +3,7 @@
   "spec_id": "07",
   "spec_name": "issuex_review_pages_and_label_writes",
   "schema_version": 3,
-  "updated_at": "2026-12-01T08:53:20Z",
+  "updated_at": "2026-12-01T08:54:32Z",
   "tasks": [
     {
       "id": 1,
@@ -336,7 +336,33 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "tests": [
+            {
+              "test": "./issuex:TestSmoke_GitLabMergeRequestLifecycle_TS_03_30",
+              "passed": {
+                "at": "2026-12-01T08:54:31Z",
+                "tree": "5ec8172c824832dce45604092537d9763265dca9"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "tests": [
+            {
+              "test": "./issuex:TestSmoke_AServerEnsuresALabelItMayNotCreate",
+              "passed": {
+                "at": "2026-12-01T08:54:31Z",
+                "tree": "5ec8172c824832dce45604092537d9763265dca9"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }
