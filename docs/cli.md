@@ -135,10 +135,12 @@ know whether it is a pull request and in which state it is.
   the labels, then removes each label. `--assignee` replaces the assignees.
   `--body ""` clears the body; a body is sent only when `--body` or
   `--body-file` is given. `--remove-label` removes labels one by one, and one
-  the thread does not have is not an error.
+  the thread does not have is not an error; on GitHub a thread that does not
+  exist is.
 - **`--create-label`** of a label that exists already succeeds: `EnsureLabel`
-  reads the existing label and leaves it as it is, and the result is the label
-  asked for. `--color` is six hex digits, with or without `#`; GitHub picks a
+  reads the existing label first and leaves it as it is, writing nothing, so a
+  token that may not create labels succeeds too; the result is the label asked
+  for. `--color` is six hex digits, with or without `#`; GitHub picks a
   colour when none is given, and for GitLab, which requires one, it is `ededed`.
 - **`--merge`** without `--method` uses the forge's default: on GitHub, the
   first method the repository allows (merge, squash, rebase). A merge the forge

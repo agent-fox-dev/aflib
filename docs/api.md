@@ -87,7 +87,11 @@ returned it, for the same repository, number, filter and page size. A size
 outside 1 to 100, or a position used for anything else, is `ErrInvalidRequest`
 before anything is sent. A page holds at most `Size` items and may hold fewer
 before the last: pull requests are left out of the issue list, GitLab's system
-notes out of the comments. Comments and reviews are oldest first. The check
+notes out of the comments and reviews, and GitHub's pending reviews out of the
+reviews. Comments and reviews are oldest first. A GitLab list continues where
+GitLab names a next page by a `Link` header with `rel="next"` or by a
+non-empty `X-Next-Page`; a GitHub list where `Link` names one. A page with no
+entry names no next page. The check
 runs are those of the head revision the first page read; later pages read that
 revision even when the head has moved. A pull request with no check runs, one
 whose head commit the forge does not give (after the pull request read, with
@@ -126,6 +130,14 @@ forge, or absent when the forge did not say it
   `deleted_file` and `renamed_file` are checked in that order. A GitLab file's
   `Additions` and `Deletions` count every `+` and `-` line of its diff except a
   `+++` or `---` header before the first `@@` hunk header.
+- `Review.State` is `approved`, `changes_requested`, `commented` or
+  `dismissed`. A GitHub review in state `pending`, or in any other state, is
+  left out. On GitLab the approvals (`approved`, the zero time) come first,
+  `Size` to a page; the page where they end is filled with notes (`commented`,
+  at their creation time) from note pages of the places left, and the notes
+  continue in pages of that size, so no page holds more than `Size`. When the
+  approvals fill their last page exactly, a next page is named only when the
+  merge request has a note, and the notes continue in pages of `Size`.
 - `CheckRun.Status` is `queued`, `in_progress` or `completed`, and
   `Conclusion` `success`, `failure`, `cancelled`, `skipped`, `neutral` or `""`
   (always `""` before the run completes). GitHub's statuses other than
@@ -172,11 +184,23 @@ stays one segment: `/` is `%2F`, and a value `.` or `..` is `%2E` or `%2E%2E`.
 A label `type/bug` reaches the forge as that label.
 
 `EnsureLabel(ctx, repo, label)` returns the label and whether it existed. It
-creates the label and returns it as the forge stored it, with `false`; when the
-forge answers that the label exists (GitHub's 422 `already_exists`, GitLab's
-409 or 400 "already exists"), it reads the label by name and returns it
-unchanged, with `true`. It never changes a label, so of two concurrent callers
-both get the same label.
+reads the label by name first: a label the repository holds is returned
+unchanged, with `true`, and no create is sent, so a credential that may read
+labels but not create them is answered for it. A label the read does not find
+(404) is created and returned as the forge stored it, with `false`. When the
+create is refused because the label exists meanwhile (GitHub's 422
+`already_exists`, GitLab's 409 or 400 "already exists"), the label is read again
+and returned with `true`, or, when that read finds none, the create's failure
+is returned. Every other failure is returned as it is. It never changes a label,
+so of two concurrent callers both get the same label. A returned label's `Color`
+is six lower-case hex digits without `#` on both forges, and `Description` is
+`""` when the forge gives none.
+
+`RemoveLabel` succeeds when the issue does not carry the label. On GitHub, which
+answers 404 to the removal both then and for an issue that does not exist, a 404
+reads the issue: an issue that does not exist is that read's not-found failure
+(`*Error` of `KindStatus`, status 404, `IsNotFound` true). On GitLab it is one
+update.
 
 **Construction.** `New(Config)` builds a client; `NewNoOp` builds the no-op
 client. `Config` has the fields:
