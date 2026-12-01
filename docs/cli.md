@@ -102,6 +102,13 @@ error that names it (`--state does not apply to the read`).
 Every form's `result` also has `forge` (`github` or `gitlab`), `repo`
 (`owner/name`) and `host` when the input or the origin remote named one.
 
+**The repository read** writes `allow_merge_commit`, `allow_squash_merge` and
+`allow_rebase_merge` only when the forge reports them, `false` included; a
+setting the forge does not report (GitHub reports them only to a credential that
+may administer the repository) has no member. Statuses, conclusions and states
+take the values of `issuex` ([the API](api.md)), so `checks:` in the summary
+counts a GitLab job that has not started as `queued`.
+
 **The read** writes `comments` as `[]` when the thread has none. It writes at
 most 500 comments, read a page at a time; a longer thread has
 `comments_truncated` and a low `comments_truncated` warning. `--checks`,

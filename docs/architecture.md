@@ -131,7 +131,9 @@ How `issuex` reads a list and makes a write
   its SHA-256: the digest is no secret and only tells an edited position from
   one a read returned. Both forges page by page number, which is why a position
   is bound to its page size. A check-run position also carries the head SHA
-  (GitHub) or pipeline id (GitLab) its first page read; a GitLab review
+  (GitHub) or pipeline id (GitLab) its first page read, and a position passed
+  back whose head is not a full commit id, or whose pipeline is not a pipeline
+  id, is refused before a request is sent; a GitLab review
   position carries how many approvals were listed before the notes. GitLab's
   changed files are read from the paged `merge_requests/:iid/diffs`.
 - **Read-all forms** (`ReadAll*`) are one generic loop over a paged read,
