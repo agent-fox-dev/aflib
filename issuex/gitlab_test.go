@@ -443,10 +443,6 @@ func TestGitLab_GetRepository_TS_03_7(t *testing.T) {
 	if !repo.Permissions.Push || !repo.Permissions.Pull || repo.Permissions.Admin {
 		t.Errorf("Permissions = %+v, want Push=true, Pull=true, Admin=false", repo.Permissions)
 	}
-	if !repo.AllowMergeCommit || !repo.AllowSquashMerge || repo.AllowRebaseMerge {
-		t.Errorf("merge settings = %v/%v/%v, want merge and squash allowed, rebase not",
-			repo.AllowMergeCommit, repo.AllowSquashMerge, repo.AllowRebaseMerge)
-	}
 
 	// Test fallback to c.repo when called with empty Repo{}
 	cWithRepo := newTestGitLabClient(Config{
@@ -493,10 +489,6 @@ func TestGitLab_GetRepository_TS_03_7(t *testing.T) {
 	}
 	if repoPub.Permissions.Push || repoPub.Permissions.Admin {
 		t.Errorf("expected Push == false, Admin == false for unauthenticated public project, got %+v", repoPub.Permissions)
-	}
-	if repoPub.AllowMergeCommit || repoPub.AllowSquashMerge || !repoPub.AllowRebaseMerge {
-		t.Errorf("merge settings = %v/%v/%v, want only rebase allowed",
-			repoPub.AllowMergeCommit, repoPub.AllowSquashMerge, repoPub.AllowRebaseMerge)
 	}
 
 	// Test admin permissions calculation (access_level >= 40)
@@ -549,5 +541,83 @@ func TestGitLab_GetRepository_NotFound_TS_03_8(t *testing.T) {
 	_, err2 := auth.GetRepository(context.Background(), Repo{Owner: "org", Name: "missing"})
 	if !IsNotFound(err2) {
 		t.Errorf("expected IsNotFound(err2) == true, got %v", err2)
+	}
+}
+
+// merge_method says which of a merge commit and a rebase a project allows,
+// and squash_option whether it allows squash; a member the answer leaves out
+// is not reported.
+func TestGitLabGetRepository_ReportsMergeSettingsFromMergeMethodAndSquashOption(t *testing.T) {
+	methods := []struct {
+		member        string
+		merge, rebase *bool
+	}{
+		{`"merge_method": "merge", `, new(true), new(false)},
+		{`"merge_method": "rebase_merge", `, new(false), new(true)},
+		{`"merge_method": "ff", `, new(false), new(true)},
+		{`"merge_method": "semi_linear", `, new(false), new(false)},
+		{``, nil, nil},
+	}
+	squashes := []struct {
+		member string
+		squash *bool
+	}{
+		{`"squash_option": "never", `, new(false)},
+		{`"squash_option": "always", `, new(true)},
+		{`"squash_option": "default_on", `, new(true)},
+		{`"squash_option": "default_off", `, new(true)},
+		{``, nil},
+	}
+	for _, m := range methods {
+		for _, s := range squashes {
+			t.Run(m.member+s.member, func(t *testing.T) {
+				srv, _ := recordingServer(t, func(request) (int, string) {
+					return http.StatusOK, `{` + m.member + s.member + `"path_with_namespace": "g/p", "visibility": "public"}`
+				})
+				c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+				r, err := c.GetRepository(context.Background(), Repo{Owner: "g", Name: "p"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !sameBool(r.AllowMergeCommit, m.merge) || !sameBool(r.AllowRebaseMerge, m.rebase) || !sameBool(r.AllowSquashMerge, s.squash) {
+					t.Errorf("merge/squash/rebase = %s/%s/%s, want %s/%s/%s",
+						showBool(r.AllowMergeCommit), showBool(r.AllowSquashMerge), showBool(r.AllowRebaseMerge),
+						showBool(m.merge), showBool(s.squash), showBool(m.rebase))
+				}
+			})
+		}
+	}
+}
+
+// A project is private unless GitLab says it is public, an answer without a
+// visibility included, and pull is allowed at access level 20 or on a
+// project that is not private.
+func TestGitLabGetRepository_IsPrivateUnlessPublic(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		answer  string
+		private bool
+		want    RepoPermissions
+	}{
+		{"public", `"visibility": "public"`, false, RepoPermissions{Pull: true}},
+		{"internal", `"visibility": "internal"`, true, RepoPermissions{}},
+		{"private", `"visibility": "private"`, true, RepoPermissions{}},
+		{"no visibility", `"archived": false`, true, RepoPermissions{}},
+		{"private, reporter", `"visibility": "private", "permissions": {"project_access": {"access_level": 20}}`, true, RepoPermissions{Pull: true}},
+		{"private, developer by group", `"visibility": "private", "permissions": {"group_access": {"access_level": 30}}`, true, RepoPermissions{Pull: true, Push: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := recordingServer(t, func(request) (int, string) {
+				return http.StatusOK, `{"path_with_namespace": "g/p", ` + tc.answer + `}`
+			})
+			c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			r, err := c.GetRepository(context.Background(), Repo{Owner: "g", Name: "p"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Private != tc.private || r.Permissions != tc.want {
+				t.Errorf("private %v permissions %+v, want %v %+v", r.Private, r.Permissions, tc.private, tc.want)
+			}
+		})
 	}
 }

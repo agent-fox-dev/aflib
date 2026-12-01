@@ -68,7 +68,7 @@ func sideRead(p string) string {
 	case strings.HasSuffix(p, "/pipelines"):
 		return `[{"id": 7, "status": "success"}]`
 	case path.Base(path.Dir(p)) == "pulls":
-		return `{"number": 1, "head": {"sha": "aaa"}}`
+		return `{"number": 1, "head": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}`
 	}
 	return ""
 }
@@ -637,5 +637,58 @@ func TestHasNextPage(t *testing.T) {
 	}
 	if hasNextPage(nil) {
 		t.Error("hasNextPage(nil) = true, want false")
+	}
+}
+
+// A check-run position a caller passes back is read only when it holds what
+// a first page can have put there: a full commit id on GitHub, a pipeline id
+// on GitLab. Any other is refused before a request is sent.
+func TestListCheckRuns_RefusesAPositionWhoseHeadOrPipelineIsNotOne(t *testing.T) {
+	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 3, IsPullRequest: true}
+	for _, tc := range []struct {
+		forge  ForgeType
+		extra  string
+		refuse bool
+	}{
+		{ForgeTypeGitHub, "abc", true},
+		{ForgeTypeGitHub, strings.Repeat("a", 39), true},
+		{ForgeTypeGitHub, strings.Repeat("A", 40), true},
+		{ForgeTypeGitHub, strings.Repeat("a", 41), true},
+		{ForgeTypeGitHub, strings.Repeat("a", 39) + "/", true},
+		{ForgeTypeGitHub, strings.Repeat("0123456789abcdef", 2) + "01234567", false},
+		{ForgeTypeGitHub, strings.Repeat("f", 64), false},
+		{ForgeTypeGitLab, "0", true},
+		{ForgeTypeGitLab, "-1", true},
+		{ForgeTypeGitLab, "+5", true},
+		{ForgeTypeGitLab, "007", true},
+		{ForgeTypeGitLab, "9a", true},
+		{ForgeTypeGitLab, "1.5", true},
+		{ForgeTypeGitLab, "7", false},
+	} {
+		t.Run(string(tc.forge)+" "+tc.extra, func(t *testing.T) {
+			srv, rec := recordingServer(t, func(r request) (int, string) {
+				if tc.forge == ForgeTypeGitHub {
+					return http.StatusOK, `{"check_runs": []}`
+				}
+				return http.StatusOK, `[]`
+			})
+			var c Client
+			scope := threadScope("check_runs", ref)
+			if tc.forge == ForgeTypeGitHub {
+				c = newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+				scope = githubThreadScope("check_runs", ref)
+			} else {
+				c = newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			}
+			pos := position{pageScope: withSize(scope, 10), Page: 2, Extra: tc.extra}.String()
+			_, err := c.ListCheckRuns(context.Background(), ref, Page{Size: 10, Position: pos})
+			sent := len(rec.all())
+			if tc.refuse && (!errors.Is(err, ErrInvalidRequest) || sent != 0) {
+				t.Errorf("err %v after %d requests; want ErrInvalidRequest and none sent", err, sent)
+			}
+			if !tc.refuse && (err != nil || sent != 1) {
+				t.Errorf("err %v after %d requests; want the page read", err, sent)
+			}
+		})
 	}
 }

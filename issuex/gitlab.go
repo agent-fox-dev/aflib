@@ -244,8 +244,35 @@ type gitlabProjectResponse struct {
 	Visibility        string                    `json:"visibility"`
 	Archived          bool                      `json:"archived"`
 	Permissions       *gitlabProjectPermissions `json:"permissions"`
-	MergeMethod       string                    `json:"merge_method"`
-	SquashOption      string                    `json:"squash_option"`
+	MergeMethod       *string                   `json:"merge_method"`
+	SquashOption      *string                   `json:"squash_option"`
+}
+
+// gitlabMergeSettings are the merge commit and rebase a project's
+// merge_method allows: merge allows a merge commit, rebase_merge and ff a
+// rebase, any other method neither. A project that gives no method reports
+// neither setting.
+func gitlabMergeSettings(method *string) (mergeCommit, rebase *bool) {
+	if method == nil {
+		return nil, nil
+	}
+	switch *method {
+	case "merge":
+		return new(true), new(false)
+	case "rebase_merge", "ff":
+		return new(false), new(true)
+	}
+	return new(false), new(false)
+}
+
+// gitlabSquashSetting is whether a project's squash_option allows squash:
+// never does not, any other option does, and a project that gives none
+// does not report it.
+func gitlabSquashSetting(option *string) *bool {
+	if option == nil {
+		return nil
+	}
+	return new(*option != "never")
 }
 
 func (c *gitlabClient) GetRepository(ctx context.Context, repo Repo) (Repository, error) {
@@ -261,7 +288,9 @@ func (c *gitlabClient) GetRepository(ctx context.Context, repo Repo) (Repository
 		return Repository{}, err
 	}
 
-	isPrivate := project.Visibility == "private" || project.Visibility == "internal"
+	// A visibility other than public, an absent one included, is private:
+	// only a public project is readable by anyone.
+	isPrivate := project.Visibility != "public"
 
 	var effectiveLevel int
 	if project.Permissions != nil {
@@ -277,6 +306,7 @@ func (c *gitlabClient) GetRepository(ctx context.Context, repo Repo) (Repository
 	push := effectiveLevel >= 30
 	admin := effectiveLevel >= 40
 
+	mergeCommit, rebase := gitlabMergeSettings(project.MergeMethod)
 	return Repository{
 		FullName:      project.PathWithNamespace,
 		DefaultBranch: project.DefaultBranch,
@@ -287,8 +317,8 @@ func (c *gitlabClient) GetRepository(ctx context.Context, repo Repo) (Repository
 			Pull:  pull,
 			Admin: admin,
 		},
-		AllowMergeCommit: project.MergeMethod == "" || project.MergeMethod == "merge",
-		AllowSquashMerge: project.SquashOption != "never",
-		AllowRebaseMerge: project.MergeMethod == "rebase_merge" || project.MergeMethod == "ff",
+		AllowMergeCommit: mergeCommit,
+		AllowSquashMerge: gitlabSquashSetting(project.SquashOption),
+		AllowRebaseMerge: rebase,
 	}, nil
 }

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -219,4 +220,18 @@ func ForgeNames() []ForgeType {
 		names = append(names, f.Name)
 	}
 	return names
+}
+
+// showBool is a *bool as a test message shows it: nil, true or false.
+func showBool(b *bool) string {
+	if b == nil {
+		return "nil"
+	}
+	return strconv.FormatBool(*b)
+}
+
+// sameBool reports whether two *bool are both nil or both point to the same
+// value.
+func sameBool(a, b *bool) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }

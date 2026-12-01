@@ -228,12 +228,42 @@ func repoPath(repo Repo) string {
 
 // Repository operations
 
+// ghRepository is GitHub's answer to a repository read. Its merge settings
+// and permissions are pointers, so that a member the answer leaves out is
+// told from one that reads false.
+type ghRepository struct {
+	FullName         string           `json:"full_name"`
+	DefaultBranch    string           `json:"default_branch"`
+	Private          bool             `json:"private"`
+	Archived         bool             `json:"archived"`
+	Permissions      *RepoPermissions `json:"permissions"`
+	AllowMergeCommit *bool            `json:"allow_merge_commit"`
+	AllowSquashMerge *bool            `json:"allow_squash_merge"`
+	AllowRebaseMerge *bool            `json:"allow_rebase_merge"`
+}
+
+// GetRepository reads a repository. A merge setting the answer leaves out is
+// not reported. An answer without permissions, which GitHub gives an
+// anonymous read, reports pull allowed and nothing more: the forge answered
+// the read.
 func (c *githubClient) GetRepository(ctx context.Context, repo Repo) (Repository, error) {
 	repo = repo.or(c.repo)
-	var out Repository
-	err := c.do(ctx, http.MethodGet, repoPath(repo), nil, &out)
-	if err != nil {
+	var raw ghRepository
+	if err := c.do(ctx, http.MethodGet, repoPath(repo), nil, &raw); err != nil {
 		return Repository{}, err
 	}
-	return out, nil
+	perms := RepoPermissions{Pull: true}
+	if raw.Permissions != nil {
+		perms = *raw.Permissions
+	}
+	return Repository{
+		FullName:         raw.FullName,
+		DefaultBranch:    raw.DefaultBranch,
+		Private:          raw.Private,
+		Archived:         raw.Archived,
+		Permissions:      perms,
+		AllowMergeCommit: raw.AllowMergeCommit,
+		AllowSquashMerge: raw.AllowSquashMerge,
+		AllowRebaseMerge: raw.AllowRebaseMerge,
+	}, nil
 }

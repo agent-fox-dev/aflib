@@ -3,27 +3,494 @@
   "spec_id": "06",
   "spec_name": "issuex_faithful_forge_values",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-01T08:18:30Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubGetRepository_ReportsMergeSettingsAsTheForgeGivesThem",
+              "failed": {
+                "at": "2026-12-01T08:10:33Z",
+                "tree": "d77be3cf631285535c638a29cf02b6959c8ab894"
+              },
+              "passed": {
+                "at": "2026-12-01T08:11:22Z",
+                "tree": "bcfb7a4cea792ad6dea1d3b244169642364efec3"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabGetRepository_ReportsMergeSettingsFromMergeMethodAndSquashOption",
+              "failed": {
+                "at": "2026-12-01T08:10:33Z",
+                "tree": "d77be3cf631285535c638a29cf02b6959c8ab894"
+              },
+              "passed": {
+                "at": "2026-12-01T08:11:22Z",
+                "tree": "bcfb7a4cea792ad6dea1d3b244169642364efec3"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabGetRepository_ReportsMergeSettingsFromMergeMethodAndSquashOption",
+              "failed": {
+                "at": "2026-12-01T08:10:33Z",
+                "tree": "d77be3cf631285535c638a29cf02b6959c8ab894"
+              },
+              "passed": {
+                "at": "2026-12-01T08:11:22Z",
+                "tree": "bcfb7a4cea792ad6dea1d3b244169642364efec3"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "no_red": "the behaviour already exists: the default method chose merge, squash, rebase or none from settings that read false when absent, and the change keeps that choice for a setting that is not reported",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_MergePullRequestTreatsAnUnreportedSettingAsNotAllowed",
+              "passed": {
+                "at": "2026-12-01T08:11:22Z",
+                "tree": "bcfb7a4cea792ad6dea1d3b244169642364efec3"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestReadRepositoryWritesOnlyTheReportedMergeSettings",
+              "failed": {
+                "at": "2026-12-01T08:10:33Z",
+                "tree": "d77be3cf631285535c638a29cf02b6959c8ab894"
+              },
+              "passed": {
+                "at": "2026-12-01T08:11:22Z",
+                "tree": "bcfb7a4cea792ad6dea1d3b244169642364efec3"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubGetRepository_ReportsPullAllowedWhenTheAnswerHasNoPermissions",
+              "failed": {
+                "at": "2026-12-01T08:10:33Z",
+                "tree": "d77be3cf631285535c638a29cf02b6959c8ab894"
+              },
+              "passed": {
+                "at": "2026-12-01T08:11:22Z",
+                "tree": "bcfb7a4cea792ad6dea1d3b244169642364efec3"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabGetRepository_IsPrivateUnlessPublic",
+              "failed": {
+                "at": "2026-12-01T08:10:33Z",
+                "tree": "d77be3cf631285535c638a29cf02b6959c8ab894"
+              },
+              "passed": {
+                "at": "2026-12-01T08:11:22Z",
+                "tree": "bcfb7a4cea792ad6dea1d3b244169642364efec3"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabReadIssue_ReportsOpenOrClosed",
+              "failed": {
+                "at": "2026-12-01T08:12:03Z",
+                "tree": "cd02225696a0370ca54412a5d0dd782da71284d6"
+              },
+              "passed": {
+                "at": "2026-12-01T08:12:37Z",
+                "tree": "b4dc3edd12059264c81e939859ee1cd43f582e76"
+              }
+            },
+            {
+              "test": "./issuex:TestGitHubReadIssue_ReportsOpenOrClosed",
+              "failed": {
+                "at": "2026-12-01T08:12:03Z",
+                "tree": "cd02225696a0370ca54412a5d0dd782da71284d6"
+              },
+              "passed": {
+                "at": "2026-12-01T08:12:37Z",
+                "tree": "b4dc3edd12059264c81e939859ee1cd43f582e76"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubPullRequest_ReportsOpenClosedOrMerged",
+              "failed": {
+                "at": "2026-12-01T08:12:03Z",
+                "tree": "cd02225696a0370ca54412a5d0dd782da71284d6"
+              },
+              "passed": {
+                "at": "2026-12-01T08:12:37Z",
+                "tree": "b4dc3edd12059264c81e939859ee1cd43f582e76"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLabPullRequest_ReportsOpenClosedOrMerged",
+              "failed": {
+                "at": "2026-12-01T08:12:03Z",
+                "tree": "cd02225696a0370ca54412a5d0dd782da71284d6"
+              },
+              "passed": {
+                "at": "2026-12-01T08:12:37Z",
+                "tree": "b4dc3edd12059264c81e939859ee1cd43f582e76"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubPullRequest_ReportsOpenClosedOrMerged",
+              "failed": {
+                "at": "2026-12-01T08:12:03Z",
+                "tree": "cd02225696a0370ca54412a5d0dd782da71284d6"
+              },
+              "passed": {
+                "at": "2026-12-01T08:12:37Z",
+                "tree": "b4dc3edd12059264c81e939859ee1cd43f582e76"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLabPullRequest_ReportsOpenClosedOrMerged",
+              "failed": {
+                "at": "2026-12-01T08:12:03Z",
+                "tree": "cd02225696a0370ca54412a5d0dd782da71284d6"
+              },
+              "passed": {
+                "at": "2026-12-01T08:12:37Z",
+                "tree": "b4dc3edd12059264c81e939859ee1cd43f582e76"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabListComments_CarriesTheNoteIDAndUpdateTime",
+              "failed": {
+                "at": "2026-12-01T08:13:29Z",
+                "tree": "f35b1df7e13198355fcb786ebdf34efefc1a494a"
+              },
+              "passed": {
+                "at": "2026-12-01T08:14:11Z",
+                "tree": "c4d634b9f71f47200e6009e7245bd34ce7d706c5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabListComments_CarriesTheNoteIDAndUpdateTime",
+              "failed": {
+                "at": "2026-12-01T08:13:29Z",
+                "tree": "f35b1df7e13198355fcb786ebdf34efefc1a494a"
+              },
+              "passed": {
+                "at": "2026-12-01T08:14:11Z",
+                "tree": "c4d634b9f71f47200e6009e7245bd34ce7d706c5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestGitLabReadWritesTheCommentsIDAndUpdateTime",
+              "failed": {
+                "at": "2026-12-01T08:13:29Z",
+                "tree": "f35b1df7e13198355fcb786ebdf34efefc1a494a"
+              },
+              "passed": {
+                "at": "2026-12-01T08:14:11Z",
+                "tree": "c4d634b9f71f47200e6009e7245bd34ce7d706c5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubListChangedFiles_ReportsOneOfFourStatuses",
+              "failed": {
+                "at": "2026-12-01T08:13:29Z",
+                "tree": "f35b1df7e13198355fcb786ebdf34efefc1a494a"
+              },
+              "passed": {
+                "at": "2026-12-01T08:14:11Z",
+                "tree": "c4d634b9f71f47200e6009e7245bd34ce7d706c5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabListChangedFiles_ReportsOneOfFourStatuses",
+              "failed": {
+                "at": "2026-12-01T08:13:29Z",
+                "tree": "f35b1df7e13198355fcb786ebdf34efefc1a494a"
+              },
+              "passed": {
+                "at": "2026-12-01T08:14:11Z",
+                "tree": "c4d634b9f71f47200e6009e7245bd34ce7d706c5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabChangedFile_CountsEveryLineButTheFileHeaders",
+              "failed": {
+                "at": "2026-12-01T08:13:29Z",
+                "tree": "f35b1df7e13198355fcb786ebdf34efefc1a494a"
+              },
+              "passed": {
+                "at": "2026-12-01T08:14:11Z",
+                "tree": "c4d634b9f71f47200e6009e7245bd34ce7d706c5"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubListCheckRuns_ReportsOneVocabulary",
+              "failed": {
+                "at": "2026-12-01T08:15:38Z",
+                "tree": "a182fefce72d6dc5d8951a2f38a3ea0bdc259383"
+              },
+              "passed": {
+                "at": "2026-12-01T08:16:44Z",
+                "tree": "06d27c61ac1d7189882e10f76eed8677269f895e"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubListCheckRuns_ReportsOneVocabulary",
+              "failed": {
+                "at": "2026-12-01T08:15:38Z",
+                "tree": "a182fefce72d6dc5d8951a2f38a3ea0bdc259383"
+              },
+              "passed": {
+                "at": "2026-12-01T08:16:44Z",
+                "tree": "06d27c61ac1d7189882e10f76eed8677269f895e"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.3",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabListCheckRuns_ReportsOneVocabulary",
+              "failed": {
+                "at": "2026-12-01T08:15:38Z",
+                "tree": "a182fefce72d6dc5d8951a2f38a3ea0bdc259383"
+              },
+              "passed": {
+                "at": "2026-12-01T08:16:44Z",
+                "tree": "06d27c61ac1d7189882e10f76eed8677269f895e"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.4",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubListCheckRuns_ReportsTheForgesOwnSummary",
+              "failed": {
+                "at": "2026-12-01T08:15:38Z",
+                "tree": "a182fefce72d6dc5d8951a2f38a3ea0bdc259383"
+              },
+              "passed": {
+                "at": "2026-12-01T08:16:44Z",
+                "tree": "06d27c61ac1d7189882e10f76eed8677269f895e"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLabListCheckRuns_ReportsOneVocabulary",
+              "failed": {
+                "at": "2026-12-01T08:15:38Z",
+                "tree": "a182fefce72d6dc5d8951a2f38a3ea0bdc259383"
+              },
+              "passed": {
+                "at": "2026-12-01T08:16:44Z",
+                "tree": "06d27c61ac1d7189882e10f76eed8677269f895e"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.5",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubListCheckRuns_WithoutAHeadCommitSendsNothingMore",
+              "failed": {
+                "at": "2026-12-01T08:15:38Z",
+                "tree": "a182fefce72d6dc5d8951a2f38a3ea0bdc259383"
+              },
+              "passed": {
+                "at": "2026-12-01T08:16:44Z",
+                "tree": "06d27c61ac1d7189882e10f76eed8677269f895e"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.6",
+          "tests": [
+            {
+              "test": "./issuex:TestListCheckRuns_RefusesAPositionWhoseHeadOrPipelineIsNotOne",
+              "failed": {
+                "at": "2026-12-01T08:15:38Z",
+                "tree": "a182fefce72d6dc5d8951a2f38a3ea0bdc259383"
+              },
+              "passed": {
+                "at": "2026-12-01T08:16:44Z",
+                "tree": "06d27c61ac1d7189882e10f76eed8677269f895e"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.7",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestGitLabReadCountsChecksByTheirValues",
+              "failed": {
+                "at": "2026-12-01T08:15:38Z",
+                "tree": "a182fefce72d6dc5d8951a2f38a3ea0bdc259383"
+              },
+              "passed": {
+                "at": "2026-12-01T08:16:44Z",
+                "tree": "06d27c61ac1d7189882e10f76eed8677269f895e"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "tests": [
+            {
+              "test": "./issuex:TestSmoke_AServerReadsMergeSettingsTheForgeDoesNotReport",
+              "passed": {
+                "at": "2026-12-01T08:18:29Z",
+                "tree": "fa95398f6513291c5b57b335dd0dbd7d175464f6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "tests": [
+            {
+              "test": "./issuex:TestSmoke_AServerReadsARepositoryWithNoCredential",
+              "passed": {
+                "at": "2026-12-01T08:18:29Z",
+                "tree": "fa95398f6513291c5b57b335dd0dbd7d175464f6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-3",
+          "tests": [
+            {
+              "test": "./issuex:TestSmoke_GitLabMergeRequestLifecycle_TS_03_30",
+              "passed": {
+                "at": "2026-12-01T08:18:29Z",
+                "tree": "fa95398f6513291c5b57b335dd0dbd7d175464f6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-4",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestGitLabReadRepositoryLeavesOutAnUnreportedSquashOption",
+              "passed": {
+                "at": "2026-12-01T08:18:29Z",
+                "tree": "fa95398f6513291c5b57b335dd0dbd7d175464f6"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

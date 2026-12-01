@@ -31,11 +31,7 @@ type gitlabMergeRequest struct {
 }
 
 func (g gitlabMergeRequest) toPullRequest() PullRequest {
-	st := strings.ToLower(strings.TrimSpace(g.State))
-	merged := st == "merged"
-	if st == "opened" {
-		st = "open"
-	}
+	st := pullRequestState(g.State, false, g.MergedAt)
 	draft := g.Draft || g.WorkInProgress
 	return PullRequest{
 		Number:     g.IID,
@@ -45,7 +41,7 @@ func (g gitlabMergeRequest) toPullRequest() PullRequest {
 		URL:        g.WebURL,
 		HTMLURL:    g.WebURL,
 		Draft:      draft,
-		Merged:     merged,
+		Merged:     st == "merged",
 		HeadSHA:    g.SHA,
 		HeadBranch: g.SourceBranch,
 		BaseBranch: g.TargetBranch,
@@ -62,11 +58,16 @@ type gitlabDiff struct {
 	NewPath     string `json:"new_path"`
 	NewFile     bool   `json:"new_file"`
 	DeletedFile bool   `json:"deleted_file"`
+	RenamedFile bool   `json:"renamed_file"`
 	Diff        string `json:"diff"`
 }
 
 // toChangedFile names the file by its path after the change (before it, for
-// a deleted file) and counts the diff's added and removed lines.
+// a deleted file), takes its status from the diff's flags, new_file before
+// deleted_file before renamed_file, and counts the diff's added and removed
+// lines. GitLab's diff text holds no file headers, so a +++ or --- line is
+// a header only before the first hunk header (@@); after it, or in a diff
+// without one, it is a line whose text starts with ++ or --.
 func (d gitlabDiff) toChangedFile() ChangedFile {
 	filename := d.NewPath
 	if d.DeletedFile && d.OldPath != "" {
@@ -76,15 +77,23 @@ func (d gitlabDiff) toChangedFile() ChangedFile {
 	}
 
 	status := "modified"
-	if d.NewFile {
+	switch {
+	case d.NewFile:
 		status = "added"
-	} else if d.DeletedFile {
+	case d.DeletedFile:
 		status = "deleted"
+	case d.RenamedFile:
+		status = "renamed"
 	}
 
 	var additions, deletions int
-	for _, line := range strings.Split(d.Diff, "\n") {
-		if strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---") {
+	inHunk := !strings.HasPrefix(d.Diff, "@@") && !strings.Contains(d.Diff, "\n@@")
+	for line := range strings.SplitSeq(d.Diff, "\n") {
+		if strings.HasPrefix(line, "@@") {
+			inHunk = true
+			continue
+		}
+		if !inHunk && (strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---")) {
 			continue
 		}
 		if strings.HasPrefix(line, "+") {
@@ -108,49 +117,58 @@ type gitlabPipeline struct {
 }
 
 type gitlabJob struct {
-	ID            int    `json:"id"`
-	Name          string `json:"name"`
-	Stage         string `json:"stage"`
-	Status        string `json:"status"`
-	FailureReason string `json:"failure_reason"`
-	WebURL        string `json:"web_url"`
+	ID           int    `json:"id"`
+	Name         string `json:"name"`
+	Stage        string `json:"stage"`
+	Status       string `json:"status"`
+	AllowFailure bool   `json:"allow_failure"`
+	WebURL       string `json:"web_url"`
 }
 
-// toCheckRun maps the job's status to a check run's status and conclusion.
+// toCheckRun is the job as a check run in the vocabulary every forge's
+// check runs share: running is in_progress; success, failed, canceled and
+// skipped are completed with conclusion success, failure, cancelled and
+// skipped, a failed job allowed to fail neutral; every other status
+// (created, pending, preparing, waiting_for_resource, manual, scheduled and
+// any status GitLab adds) is queued. GitLab gives a job no summary.
 func (job gitlabJob) toCheckRun() CheckRun {
-	var status string
-	var conclusion string
+	status, conclusion := "queued", ""
 	switch strings.ToLower(strings.TrimSpace(job.Status)) {
-	case "running", "pending", "created":
+	case "running":
 		status = "in_progress"
 	case "success":
-		status = "completed"
-		conclusion = "success"
+		status, conclusion = "completed", "success"
 	case "failed":
-		status = "completed"
-		conclusion = "failure"
+		status, conclusion = "completed", "failure"
+		if job.AllowFailure {
+			conclusion = "neutral"
+		}
 	case "canceled":
-		status = "completed"
-		conclusion = "cancelled"
+		status, conclusion = "completed", "cancelled"
 	case "skipped":
-		status = "completed"
-		conclusion = "skipped"
-	default:
-		status = "in_progress"
+		status, conclusion = "completed", "skipped"
 	}
-
-	summary := fmt.Sprintf("%s: %s", job.Stage, job.Status)
-	if job.FailureReason != "" {
-		summary = fmt.Sprintf("%s: %s (%s)", job.Stage, job.Status, job.FailureReason)
-	}
-
 	return CheckRun{
 		Name:       job.Name,
 		Status:     status,
 		Conclusion: conclusion,
-		Summary:    summary,
 		URL:        job.WebURL,
 	}
+}
+
+// isPipelineID reports whether s is a pipeline id as GitLab gives one: a
+// positive decimal integer without sign or leading zero, what a check-run
+// position may carry.
+func isPipelineID(s string) bool {
+	if s == "" || s[0] == '0' {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 type gitlabApprovalsResponse struct {
@@ -267,12 +285,16 @@ func (c *gitlabClient) ClosePullRequest(ctx context.Context, ref IssueRef) error
 // and its position carries it, so a later page lists that pipeline's jobs
 // however many pipelines have started since, and never reads the merge
 // request's pipelines again. A merge request without a pipeline has no check
-// runs.
+// runs, and a position whose pipeline is not a pipeline id is refused before
+// anything is sent.
 func (c *gitlabClient) ListCheckRuns(ctx context.Context, ref IssueRef, page Page) (List[CheckRun], error) {
 	ref.Repo = ref.Repo.or(c.repo)
 	pos, err := startPage(threadScope("check_runs", ref), page)
 	if err != nil {
 		return List[CheckRun]{}, err
+	}
+	if page.Position != "" && !isPipelineID(pos.Extra) {
+		return List[CheckRun]{}, fmt.Errorf("%w: the page position names no pipeline", ErrInvalidRequest)
 	}
 	if pos.Extra == "" {
 		path := fmt.Sprintf("/projects/%s/merge_requests/%d/pipelines?per_page=1", projectPath(ref.Repo), ref.Number)

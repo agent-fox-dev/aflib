@@ -1,11 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agent-fox-dev/aflib/envelope"
 )
@@ -190,4 +192,75 @@ func TestGitLabList(t *testing.T) {
 	}
 
 	checkListLimits(t, gitlabEnv, glProject+"/issues", []any{glIssue(3, "opened"), glIssue(2, "opened"), glIssue(1, "opened")}, "g/s/p")
+}
+
+// A GitLab comment is written with its note's id and last update time.
+func TestGitLabReadWritesTheCommentsIDAndUpdateTime(t *testing.T) {
+	f := newFakeForge(t)
+	gitlabEnv(t, f, "tok")
+	f.on("GET", glProject+"/merge_requests/5", 200, glMR(5, "opened"))
+	f.on("GET", glProject+"/merge_requests/5/notes", 200, []any{
+		map[string]any{"id": 1, "body": "nice", "author": map[string]any{"username": "carol"},
+			"created_at": "2026-10-02T10:00:00Z", "updated_at": "2026-10-03T10:00:00Z"},
+	})
+	o := runIssue(t, "", "g/s/p!5")
+	if o.code != 0 {
+		t.Fatalf("exit %d: %s", o.code, o.stdout)
+	}
+	cs := o.env.Result.Comments
+	if len(cs) != 1 || cs[0].ID != 1 || !cs[0].UpdatedAt.Equal(time.Date(2026, 10, 3, 10, 0, 0, 0, time.UTC)) {
+		t.Errorf("comments %+v, want id 1 updated 2026-10-03T10:00:00Z", cs)
+	}
+}
+
+// The summary counts the checks by the values every forge shares: a pending
+// job is queued, and a failed job allowed to fail neutral.
+func TestGitLabReadCountsChecksByTheirValues(t *testing.T) {
+	f := newFakeForge(t)
+	gitlabEnv(t, f, "tok")
+	f.on("GET", glProject+"/merge_requests/5", 200, glMR(5, "opened"))
+	f.on("GET", glProject+"/merge_requests/5/notes", 200, []any{})
+	f.on("GET", glProject+"/merge_requests/5/pipelines", 200, []any{map[string]any{"id": 9}})
+	f.onFunc("GET", glProject+"/pipelines/9/jobs", paged(true, []any{
+		map[string]any{"id": 1, "name": "build", "stage": "build", "status": "running"},
+		map[string]any{"id": 2, "name": "test", "stage": "test", "status": "pending"},
+		map[string]any{"id": 3, "name": "lint", "stage": "test", "status": "failed", "allow_failure": true},
+	}))
+	o := runIssue(t, "", "g/s/p!5", "--checks")
+	if o.code != 0 {
+		t.Fatalf("exit %d: %s", o.code, o.stdout)
+	}
+	if want := "checks: 1 in_progress, 1 queued, 1 neutral"; !strings.Contains(o.env.Summary, want) {
+		t.Errorf("summary %q, want it to hold %q", o.env.Summary, want)
+	}
+}
+
+// An operator reads a GitLab project that reports no squash option: the
+// output has the merge settings the project reports and no squash member.
+func TestGitLabReadRepositoryLeavesOutAnUnreportedSquashOption(t *testing.T) {
+	f := newFakeForge(t)
+	gitlabEnv(t, f, "tok")
+	f.on("GET", glProject, 200, map[string]any{
+		"path_with_namespace": "g/s/p", "default_branch": "main", "visibility": "public", "merge_method": "merge",
+	})
+	// The project's URL is on the forge the environment's API URL names.
+	o := runIssue(t, "", f.srv.URL+"/g/s/p")
+	if o.code != 0 {
+		t.Fatalf("exit %d: %s", o.code, o.stdout)
+	}
+	var doc struct {
+		Result struct {
+			Repository map[string]any `json:"repository"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(o.stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	repo := doc.Result.Repository
+	if repo["allow_merge_commit"] != true || repo["allow_rebase_merge"] != false {
+		t.Errorf("repository %v, want allow_merge_commit true and allow_rebase_merge false", repo)
+	}
+	if v, ok := repo["allow_squash_merge"]; ok {
+		t.Errorf("allow_squash_merge = %v, want no member: the project reports no squash option", v)
+	}
 }

@@ -662,3 +662,29 @@ func checkConcurrentEnsure(t *testing.T, c Client, repo Repo, label Label) {
 		t.Errorf("labels %+v, existed %v; want the same label, created once", labels, existed)
 	}
 }
+
+// An issue is open or closed: closed is closed, every other state open.
+func TestGitHubReadIssue_ReportsOpenOrClosed(t *testing.T) {
+	for _, tc := range []struct{ state, want string }{
+		{"open", "open"},
+		{"closed", "closed"},
+		{"archived", "open"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			srv, _ := recordingServer(t, func(r request) (int, string) {
+				if strings.HasSuffix(r.Path, "/comments") {
+					return http.StatusOK, `[]`
+				}
+				return http.StatusOK, `{"number": 5, "title": "t", "state": "` + tc.state + `"}`
+			})
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+			th, err := c.ReadIssue(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 5})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if th.Issue.State != tc.want {
+				t.Errorf("state %q is reported %q, want %q", tc.state, th.Issue.State, tc.want)
+			}
+		})
+	}
+}

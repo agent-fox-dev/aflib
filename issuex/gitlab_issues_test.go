@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // TS-03-9: CreateIssue posts issue metadata and returns created Issue with normalized open state
@@ -676,5 +677,70 @@ func TestGitLab_PathValuesStayOneSegment(t *testing.T) {
 			}
 			checkPathValue(t, rt.Last(), tc.want, strings.Count(tc.want, "/"), tc.value)
 		})
+	}
+}
+
+// An issue is open or closed whatever word GitLab uses: closed and a merge
+// request's merged are closed, every other state open.
+func TestGitLabReadIssue_ReportsOpenOrClosed(t *testing.T) {
+	for _, tc := range []struct {
+		state string
+		pr    bool
+		want  string
+	}{
+		{"opened", false, "open"},
+		{"closed", false, "closed"},
+		{"locked", false, "open"},
+		{"merged", true, "closed"},
+		{"reopened", false, "open"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			srv, _ := recordingServer(t, func(r request) (int, string) {
+				if strings.HasSuffix(r.Path, "/notes") {
+					return http.StatusOK, `[]`
+				}
+				return http.StatusOK, `{"iid": 5, "title": "t", "state": "` + tc.state + `"}`
+			})
+			c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			th, err := c.ReadIssue(context.Background(), IssueRef{Repo: Repo{Owner: "g", Name: "p"}, Number: 5, IsPullRequest: tc.pr})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if th.Issue.State != tc.want {
+				t.Errorf("state %q is reported %q, want %q", tc.state, th.Issue.State, tc.want)
+			}
+		})
+	}
+}
+
+// A GitLab comment carries its note's id and last update time, the zero time
+// for a note without one, read alone or with its issue; system notes stay
+// out.
+func TestGitLabListComments_CarriesTheNoteIDAndUpdateTime(t *testing.T) {
+	updated := time.Date(2026, 10, 3, 10, 0, 0, 0, time.UTC)
+	srv, _ := recordingServer(t, func(r request) (int, string) {
+		if strings.HasSuffix(r.Path, "/notes") {
+			return http.StatusOK, `[
+				{"id": 11, "body": "a", "created_at": "2026-10-01T10:00:00Z", "updated_at": "2026-10-03T10:00:00Z", "author": {"username": "carol"}},
+				{"id": 10, "body": "moved", "system": true, "created_at": "2026-10-01T11:00:00Z"},
+				{"id": 12, "body": "b", "created_at": "2026-10-02T10:00:00Z", "author": {"username": "dave"}}
+			]`
+		}
+		return http.StatusOK, `{"iid": 5, "state": "opened"}`
+	})
+	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+	ref := IssueRef{Repo: Repo{Owner: "g", Name: "p"}, Number: 5}
+	l, err := c.ListComments(context.Background(), ref, Page{Size: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	th, err := c.ReadIssue(context.Background(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string][]Comment{"ListComments": l.Items, "ReadIssue": th.Comments} {
+		if len(got) != 2 || got[0].ID != 11 || !got[0].UpdatedAt.Equal(updated) || got[1].ID != 12 || !got[1].UpdatedAt.IsZero() {
+			t.Errorf("%s: comments %+v, want ids 11 and 12, updated %v and the zero time", name, got, updated)
+		}
 	}
 }

@@ -166,7 +166,7 @@ func TestGitLab_MR_ReadChangedFiles_TS_03_20(t *testing.T) {
 	for _, f := range slices.Concat(pages...) {
 		got = append(got, fmt.Sprintf("%s %s +%d -%d", f.Filename, f.Status, f.Additions, f.Deletions))
 	}
-	want := []string{"new.go added +3 -0", "deleted.go deleted +0 -2", "mod.go modified +2 -1", "b.go modified +0 -0", "c.go modified +1 -0"}
+	want := []string{"new.go added +3 -0", "deleted.go deleted +0 -2", "mod.go modified +2 -1", "b.go renamed +0 -0", "c.go modified +1 -0"}
 	if !slices.Equal(got, want) {
 		t.Errorf("files %q, want %q", got, want)
 	}
@@ -288,8 +288,8 @@ func TestGitLab_CI_GetCIChecks_TS_03_22(t *testing.T) {
 	if err != nil || len(second.Items) != 1 || second.Next != "" {
 		t.Fatalf("the next page = %+v, %v; want one check and no next position", second, err)
 	}
-	if ch := second.Items[0]; ch.Name != "deploy" || ch.Status != "completed" || ch.Conclusion != "failure" || !strings.Contains(ch.Summary, "script_failure") {
-		t.Errorf("third check %+v, want deploy, completed, failure, script_failure", ch)
+	if ch := second.Items[0]; ch.Name != "deploy" || ch.Status != "completed" || ch.Conclusion != "failure" || ch.Summary != "" {
+		t.Errorf("third check %+v, want deploy, completed, failure and no summary", ch)
 	}
 	for _, q := range rec.all()[before:] {
 		if q.Path != "/api/v4/projects/org/repo/pipelines/101/jobs" {
@@ -507,5 +507,136 @@ func TestGitLab_Merge_MergePullRequest_TS_03_24(t *testing.T) {
 	errPostUnauth := cUnauth.PostReviewComment(context.Background(), ref, "body")
 	if !IsNoToken(errPostUnauth) {
 		t.Errorf("expected IsNoToken for unauth PostReviewComment, got %v", errPostUnauth)
+	}
+}
+
+// A merge request is merged when GitLab says so by its state or gives a
+// merged_at time, closed when it says closed, and otherwise open, locked
+// included; ReadPullRequest and GetPRState report the same, and Merged is
+// true exactly when the state is merged.
+func TestGitLabPullRequest_ReportsOpenClosedOrMerged(t *testing.T) {
+	for _, tc := range []struct{ name, answer, want string }{
+		{"opened", `"state": "opened"`, "open"},
+		{"closed", `"state": "closed"`, "closed"},
+		{"merged", `"state": "merged"`, "merged"},
+		{"locked", `"state": "locked"`, "open"},
+		{"closed with merged_at", `"state": "closed", "merged_at": "2026-10-02T10:00:00Z"`, "merged"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := recordingServer(t, func(request) (int, string) {
+				return http.StatusOK, `{"iid": 5, "sha": "s", ` + tc.answer + `}`
+			})
+			c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			ref := IssueRef{Repo: Repo{Owner: "g", Name: "p"}, Number: 5, IsPullRequest: true}
+			pr, err := c.ReadPullRequest(context.Background(), ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := c.GetPRState(context.Background(), ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pr.State != tc.want || st.State != tc.want || pr.Merged != (tc.want == "merged") || st.Merged != pr.Merged {
+				t.Errorf("read %q merged %v, state %q merged %v; want %q", pr.State, pr.Merged, st.State, st.Merged, tc.want)
+			}
+		})
+	}
+}
+
+// A GitLab diff's flags give the file's status, new_file before
+// deleted_file before renamed_file; a file is named by its new path, a
+// deleted one by its old path.
+func TestGitLabListChangedFiles_ReportsOneOfFourStatuses(t *testing.T) {
+	for _, tc := range []struct{ name, flags, want string }{
+		{"new", `"new_file": true`, "added b.go"},
+		{"deleted", `"deleted_file": true`, "deleted a.go"},
+		{"renamed", `"renamed_file": true`, "renamed b.go"},
+		{"new and renamed", `"new_file": true, "renamed_file": true`, "added b.go"},
+		{"none", `"diff": ""`, "modified b.go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := recordingServer(t, func(request) (int, string) {
+				return http.StatusOK, `[{"old_path": "a.go", "new_path": "b.go", ` + tc.flags + `}]`
+			})
+			c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			l, err := c.ListChangedFiles(context.Background(), IssueRef{Repo: Repo{Owner: "g", Name: "p"}, Number: 5}, Page{Size: 100})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(l.Items) != 1 || l.Items[0].Status+" "+l.Items[0].Filename != tc.want {
+				t.Errorf("files %+v, want %q", l.Items, tc.want)
+			}
+		})
+	}
+}
+
+// GitLab's diff text holds no file headers, so every line that starts with
+// + or - counts, except a +++ or --- header before the first hunk.
+func TestGitLabChangedFile_CountsEveryLineButTheFileHeaders(t *testing.T) {
+	for _, tc := range []struct {
+		name, diff string
+		add, del   int
+	}{
+		{"an added line starting with ++", "@@ -1 +1,2 @@\n+++x\n+y\n-z", 2, 1},
+		{"headers before the first hunk", "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b", 1, 1},
+		{"a removed line starting with -- and no header", "+a\n---b", 1, 1},
+		{"empty", "", 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := gitlabDiff{NewPath: "f", Diff: tc.diff}.toChangedFile()
+			if f.Additions != tc.add || f.Deletions != tc.del {
+				t.Errorf("+%d -%d, want +%d -%d", f.Additions, f.Deletions, tc.add, tc.del)
+			}
+		})
+	}
+}
+
+// A job of the latest pipeline is a check run in the vocabulary every forge
+// shares: running is in progress, a finished job completed with its
+// conclusion (a failed job allowed to fail neutral), and every job that has
+// not started queued.
+func TestGitLabListCheckRuns_ReportsOneVocabulary(t *testing.T) {
+	cases := []struct {
+		status                     string
+		allowFailure               bool
+		wantStatus, wantConclusion string
+	}{
+		{"running", false, "in_progress", ""},
+		{"success", false, "completed", "success"},
+		{"failed", false, "completed", "failure"},
+		{"failed", true, "completed", "neutral"},
+		{"canceled", false, "completed", "cancelled"},
+		{"skipped", false, "completed", "skipped"},
+		{"created", false, "queued", ""},
+		{"pending", false, "queued", ""},
+		{"preparing", false, "queued", ""},
+		{"waiting_for_resource", false, "queued", ""},
+		{"manual", false, "queued", ""},
+		{"scheduled", false, "queued", ""},
+		{"new_status", false, "queued", ""},
+	}
+	jobs := make([]string, len(cases))
+	for i, tc := range cases {
+		jobs[i] = fmt.Sprintf(`{"id": %d, "name": "job %d", "stage": "test", "status": %q, "allow_failure": %v, "failure_reason": "script_failure"}`, i+1, i, tc.status, tc.allowFailure)
+	}
+	srv, _ := recordingServer(t, func(r request) (int, string) {
+		if strings.HasSuffix(r.Path, "/jobs") {
+			return http.StatusOK, `[` + strings.Join(jobs, ",") + `]`
+		}
+		return http.StatusOK, `[{"id": 9}]`
+	})
+	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+	l, err := c.ListCheckRuns(context.Background(), IssueRef{Repo: Repo{Owner: "g", Name: "p"}, Number: 5, IsPullRequest: true}, Page{Size: 100})
+	if err != nil || len(l.Items) != len(cases) {
+		t.Fatalf("ListCheckRuns = %+v, %v", l, err)
+	}
+	for i, tc := range cases {
+		got := l.Items[i]
+		if got.Status != tc.wantStatus || got.Conclusion != tc.wantConclusion {
+			t.Errorf("(%s, allow_failure %v) is reported (%s, %q), want (%s, %q)", tc.status, tc.allowFailure, got.Status, got.Conclusion, tc.wantStatus, tc.wantConclusion)
+		}
+		if got.Summary != "" {
+			t.Errorf("job %s has summary %q; GitLab gives a job none", got.Name, got.Summary)
+		}
 	}
 }

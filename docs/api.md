@@ -89,8 +89,53 @@ before anything is sent. A page holds at most `Size` items and may hold fewer
 before the last: pull requests are left out of the issue list, GitLab's system
 notes out of the comments. Comments and reviews are oldest first. The check
 runs are those of the head revision the first page read; later pages read that
-revision even when the head has moved. A pull request with no check runs, or a
-merge request with no pipeline, is an empty list.
+revision even when the head has moved. A pull request with no check runs, one
+whose head commit the forge does not give (after the pull request read, with
+no further request), or a merge request with no pipeline, is an empty list. A
+check-run position whose head is not a full commit id (40 or 64 lower-case hex
+digits) on GitHub, or whose pipeline is not a positive decimal integer without
+sign or leading zero on GitLab, is `ErrInvalidRequest` before anything is sent.
+
+**Values.** Every value is what the forge said, in one vocabulary for every
+forge, or absent when the forge did not say it
+([ADR 06](adr/06-report-forge-values-as-the-forge-gives-them.md)):
+
+- `Repository.AllowMergeCommit`, `AllowSquashMerge` and `AllowRebaseMerge` are
+  `*bool`, nil when the forge does not report the setting. GitHub reports them
+  only to a credential that may administer the repository. On GitLab,
+  `merge_method` `merge` allows a merge commit and not a rebase, `rebase_merge`
+  and `ff` a rebase and not a merge commit, any other method neither, and an
+  absent one reports both as nil; `squash_option` `never` does not allow
+  squash, any other option does, and an absent one is nil. `MergePullRequest`
+  with the default method treats a nil setting as not allowed.
+- `Repository.Permissions`: a GitHub answer without `permissions` (an
+  anonymous read) reports pull allowed, push and admin not. On GitLab they are
+  derived from the access level: pull at 20 or on a project that is not
+  private, push at 30, admin at 40. A GitLab project is `Private` unless its
+  visibility is `public`, an absent one included.
+- `Issue.State` is `open` or `closed`: a forge's `closed`, and `merged` (a merge
+  request read through `ReadIssue`), are `closed`, every other state `open`.
+  `PullRequest.State` and `PRState.State` are `open`, `closed` or `merged`, and
+  `Merged` is true exactly when the state is `merged`: a pull request is merged
+  when the forge says so by its state or `merged` member, or gives `merged_at`.
+  GitLab's `locked` is `open`.
+- A GitLab `Comment` carries the note's `id` as `ID` and its `updated_at` as
+  `UpdatedAt` (the zero time when the note has none), as a GitHub comment does.
+- `ChangedFile.Status` is `added`, `modified`, `deleted` or `renamed`. On
+  GitHub `copied` is `added` and `removed` `deleted`; on GitLab `new_file`,
+  `deleted_file` and `renamed_file` are checked in that order. A GitLab file's
+  `Additions` and `Deletions` count every `+` and `-` line of its diff except a
+  `+++` or `---` header before the first `@@` hunk header.
+- `CheckRun.Status` is `queued`, `in_progress` or `completed`, and
+  `Conclusion` `success`, `failure`, `cancelled`, `skipped`, `neutral` or `""`
+  (always `""` before the run completes). GitHub's statuses other than
+  `in_progress` and `completed` are `queued`; `timed_out`, `action_required`
+  and `startup_failure` are `failure`, `stale` is `cancelled`, any other
+  conclusion `""`. A GitLab job `running` is `in_progress`; `success`,
+  `failed`, `canceled` and `skipped` are `completed` with `success`,
+  `failure`, `cancelled` and `skipped`, a failed job with `allow_failure`
+  `neutral`; every other status is `queued`. `Summary` is GitHub's
+  `output.summary`, `""` when it has none, and `""` on GitLab.
 
 `IssueFilter` has `State` (`open`, `closed` or `all`; default `open`), `Sort`
 (`created` or `updated`; default `created`), `Direction` (`asc` or `desc`;

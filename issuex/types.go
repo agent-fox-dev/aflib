@@ -186,16 +186,19 @@ type RepoPermissions struct {
 	Admin bool `json:"admin"`
 }
 
-// Repository represents repository metadata.
+// Repository represents repository metadata. Each merge setting is nil when
+// the forge's answer does not report it (GitHub reports them only to a
+// credential that may administer the repository), and otherwise says
+// whether the repository allows that merge method.
 type Repository struct {
 	FullName         string          `json:"full_name"`
 	DefaultBranch    string          `json:"default_branch"`
 	Private          bool            `json:"private"`
 	Archived         bool            `json:"archived"`
 	Permissions      RepoPermissions `json:"permissions"`
-	AllowMergeCommit bool            `json:"allow_merge_commit,omitempty"`
-	AllowSquashMerge bool            `json:"allow_squash_merge,omitempty"`
-	AllowRebaseMerge bool            `json:"allow_rebase_merge,omitempty"`
+	AllowMergeCommit *bool           `json:"allow_merge_commit,omitempty"`
+	AllowSquashMerge *bool           `json:"allow_squash_merge,omitempty"`
+	AllowRebaseMerge *bool           `json:"allow_rebase_merge,omitempty"`
 }
 
 // IssueFilter configures issue list filtering.

@@ -68,77 +68,9 @@ func TestGitHub_PRWritesSendTheirRequests(t *testing.T) {
 	}
 }
 
-// 02-REQ-5.5: GetPRState reports open, closed and merged for what the forge
-// says, not only merged.
-func TestGitHub_GetPRStateReportsEachState(t *testing.T) {
-	for _, tc := range []struct {
-		name, json, wantState string
-		wantMerged            bool
-	}{
-		{"open", `{"number": 5, "state": "open", "merged": false, "head": {"sha": "s"}}`, "open", false},
-		{"closed without merging", `{"number": 5, "state": "closed", "merged": false, "head": {"sha": "s"}}`, "closed", false},
-		{"merged overrides closed", `{"number": 5, "state": "closed", "merged": true, "head": {"sha": "s"}}`, "merged", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv, _ := recordingServer(t, func(request) (int, string) { return 200, tc.json })
-			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
-			st, err := c.GetPRState(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 5})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if st.State != tc.wantState || st.Merged != tc.wantMerged || st.HeadSHA != "s" {
-				t.Errorf("GetPRState = %+v, want state %q merged %v head s", st, tc.wantState, tc.wantMerged)
-			}
-		})
-	}
-}
-
-// 02-REQ-6.4..6.6: MergePullRequest sends the merge method the contract picks —
-// none when the repository enables no method — and wraps both 405 and 409 as a
-// conflict.
+// MergePullRequest wraps both 405 and 409 as a conflict.
 func TestGitHub_MergePullRequestMethodAndConflicts(t *testing.T) {
-	mergeRepo := func(allow string) func(request) (int, string) {
-		return func(r request) (int, string) {
-			if r.Method == "GET" {
-				return 200, allow
-			}
-			return 200, `{"merged": true, "sha": "abc"}`
-		}
-	}
 	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 10}
-
-	t.Run("no method enabled: merge_method is omitted", func(t *testing.T) {
-		srv, rec := recordingServer(t, mergeRepo(`{"allow_merge_commit": false, "allow_squash_merge": false, "allow_rebase_merge": false}`))
-		c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
-		if _, err := c.MergePullRequest(context.Background(), ref, MergeOptions{Method: MergeMethodDefault}); err != nil {
-			t.Fatal(err)
-		}
-		puts := rec.find("PUT", "/repos/o/r/pulls/10/merge")
-		if len(puts) != 1 {
-			t.Fatalf("got %d merge requests, want 1: %+v", len(puts), rec.all())
-		}
-		if _, sent := puts[0].Body["merge_method"]; sent {
-			t.Errorf("merge_method was sent (%v) although the repository enables no method", puts[0].Body["merge_method"])
-		}
-	})
-
-	t.Run("default prefers merge, then squash, then rebase", func(t *testing.T) {
-		for _, tc := range []struct{ allow, want string }{
-			{`{"allow_merge_commit": true, "allow_squash_merge": true, "allow_rebase_merge": true}`, "merge"},
-			{`{"allow_merge_commit": false, "allow_squash_merge": true, "allow_rebase_merge": true}`, "squash"},
-			{`{"allow_merge_commit": false, "allow_squash_merge": false, "allow_rebase_merge": true}`, "rebase"},
-		} {
-			srv, rec := recordingServer(t, mergeRepo(tc.allow))
-			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
-			if _, err := c.MergePullRequest(context.Background(), ref, MergeOptions{Method: MergeMethodDefault}); err != nil {
-				t.Fatal(err)
-			}
-			puts := rec.find("PUT", "/repos/o/r/pulls/10/merge")
-			if len(puts) != 1 || puts[0].Body["merge_method"] != tc.want {
-				t.Errorf("repo %s: sent %+v, want merge_method %q", tc.allow, rec.all(), tc.want)
-			}
-		}
-	})
 
 	for _, status := range []int{http.StatusMethodNotAllowed, http.StatusConflict} {
 		t.Run(fmt.Sprintf("%d is a conflict", status), func(t *testing.T) {
@@ -177,5 +109,43 @@ func TestGitLab_AddLabelsSendsNothingWhenThereAreNone(t *testing.T) {
 	puts := rec.find("PUT", "/api/v4/projects/org/repo/issues/1")
 	if len(puts) != 1 || puts[0].Body["add_labels"] != "bug,ui" {
 		t.Errorf("AddLabels sent %+v, want one PUT with add_labels=bug,ui", rec.all())
+	}
+}
+
+// The default merge method prefers merge, then squash, then rebase, and sends
+// none when the repository allows none; a setting the forge does not report
+// is not allowed.
+func TestGitHub_MergePullRequestTreatsAnUnreportedSettingAsNotAllowed(t *testing.T) {
+	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 10}
+	for _, tc := range []struct{ allow, want string }{
+		{`{"allow_merge_commit": true, "allow_squash_merge": true, "allow_rebase_merge": true}`, "merge"},
+		{`{"allow_merge_commit": false, "allow_squash_merge": true, "allow_rebase_merge": true}`, "squash"},
+		{`{"allow_merge_commit": false, "allow_squash_merge": false, "allow_rebase_merge": true}`, "rebase"},
+		{`{"allow_merge_commit": false, "allow_squash_merge": false, "allow_rebase_merge": false}`, ""},
+		{`{"allow_squash_merge": true}`, "squash"},
+		{`{}`, ""},
+		{`{"allow_merge_commit": false, "allow_rebase_merge": true}`, "rebase"},
+		{`{"allow_merge_commit": true}`, "merge"},
+	} {
+		t.Run(tc.allow, func(t *testing.T) {
+			srv, rec := recordingServer(t, func(r request) (int, string) {
+				if r.Method == http.MethodGet {
+					return http.StatusOK, tc.allow
+				}
+				return http.StatusOK, `{"merged": true, "sha": "abc"}`
+			})
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+			if _, err := c.MergePullRequest(context.Background(), ref, MergeOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			puts := rec.find(http.MethodPut, "/repos/o/r/pulls/10/merge")
+			if len(puts) != 1 {
+				t.Fatalf("got %d merges, want 1", len(puts))
+			}
+			got, sent := puts[0].Body["merge_method"]
+			if tc.want == "" && sent || tc.want != "" && got != tc.want {
+				t.Errorf("merge_method = %v (sent %v), want %q", got, sent, tc.want)
+			}
+		})
 	}
 }
