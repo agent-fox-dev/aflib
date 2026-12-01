@@ -509,3 +509,36 @@ func TestGitLab_Merge_MergePullRequest_TS_03_24(t *testing.T) {
 		t.Errorf("expected IsNoToken for unauth PostReviewComment, got %v", errPostUnauth)
 	}
 }
+
+// A merge request is merged when GitLab says so by its state or gives a
+// merged_at time, closed when it says closed, and otherwise open, locked
+// included; ReadPullRequest and GetPRState report the same, and Merged is
+// true exactly when the state is merged.
+func TestGitLabPullRequest_ReportsOpenClosedOrMerged(t *testing.T) {
+	for _, tc := range []struct{ name, answer, want string }{
+		{"opened", `"state": "opened"`, "open"},
+		{"closed", `"state": "closed"`, "closed"},
+		{"merged", `"state": "merged"`, "merged"},
+		{"locked", `"state": "locked"`, "open"},
+		{"closed with merged_at", `"state": "closed", "merged_at": "2026-10-02T10:00:00Z"`, "merged"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := recordingServer(t, func(request) (int, string) {
+				return http.StatusOK, `{"iid": 5, "sha": "s", ` + tc.answer + `}`
+			})
+			c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			ref := IssueRef{Repo: Repo{Owner: "g", Name: "p"}, Number: 5, IsPullRequest: true}
+			pr, err := c.ReadPullRequest(context.Background(), ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := c.GetPRState(context.Background(), ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pr.State != tc.want || st.State != tc.want || pr.Merged != (tc.want == "merged") || st.Merged != pr.Merged {
+				t.Errorf("read %q merged %v, state %q merged %v; want %q", pr.State, pr.Merged, st.State, st.Merged, tc.want)
+			}
+		})
+	}
+}

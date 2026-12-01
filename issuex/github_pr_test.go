@@ -377,3 +377,34 @@ func TestGitHub_PR_Unauthenticated(t *testing.T) {
 		t.Errorf("MergePullRequest unauthenticated expected ErrNoToken, got %v", err)
 	}
 }
+
+// A pull request is merged when GitHub says so by its merged member or gives
+// a merged_at time, else closed or open; ReadPullRequest and GetPRState
+// report the same, and Merged is true exactly when the state is merged.
+func TestGitHubPullRequest_ReportsOpenClosedOrMerged(t *testing.T) {
+	for _, tc := range []struct{ name, answer, want string }{
+		{"open", `"state": "open", "merged": false`, "open"},
+		{"closed", `"state": "closed", "merged": false`, "closed"},
+		{"merged", `"state": "closed", "merged": true`, "merged"},
+		{"merged_at only", `"state": "closed", "merged_at": "2026-10-02T10:00:00Z"`, "merged"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := recordingServer(t, func(request) (int, string) {
+				return http.StatusOK, `{"number": 3, "head": {"sha": "s"}, ` + tc.answer + `}`
+			})
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+			ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 3, IsPullRequest: true}
+			pr, err := c.ReadPullRequest(context.Background(), ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := c.GetPRState(context.Background(), ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pr.State != tc.want || st.State != tc.want || pr.Merged != (tc.want == "merged") || st.Merged != pr.Merged {
+				t.Errorf("read %q merged %v, state %q merged %v; want %q", pr.State, pr.Merged, st.State, st.Merged, tc.want)
+			}
+		})
+	}
+}

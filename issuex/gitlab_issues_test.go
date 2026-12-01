@@ -678,3 +678,36 @@ func TestGitLab_PathValuesStayOneSegment(t *testing.T) {
 		})
 	}
 }
+
+// An issue is open or closed whatever word GitLab uses: closed and a merge
+// request's merged are closed, every other state open.
+func TestGitLabReadIssue_ReportsOpenOrClosed(t *testing.T) {
+	for _, tc := range []struct {
+		state string
+		pr    bool
+		want  string
+	}{
+		{"opened", false, "open"},
+		{"closed", false, "closed"},
+		{"locked", false, "open"},
+		{"merged", true, "closed"},
+		{"reopened", false, "open"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			srv, _ := recordingServer(t, func(r request) (int, string) {
+				if strings.HasSuffix(r.Path, "/notes") {
+					return http.StatusOK, `[]`
+				}
+				return http.StatusOK, `{"iid": 5, "title": "t", "state": "` + tc.state + `"}`
+			})
+			c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			th, err := c.ReadIssue(context.Background(), IssueRef{Repo: Repo{Owner: "g", Name: "p"}, Number: 5, IsPullRequest: tc.pr})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if th.Issue.State != tc.want {
+				t.Errorf("state %q is reported %q, want %q", tc.state, th.Issue.State, tc.want)
+			}
+		})
+	}
+}

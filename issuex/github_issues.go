@@ -30,6 +30,18 @@ type ghIssue struct {
 	} `json:"pull_request,omitempty"`
 }
 
+// issueState is an issue's state in the one vocabulary every forge's issues
+// share: closed when the forge says closed, or merged (a merge request read
+// as an issue, which GitHub's issue read reports as closed), and open for
+// every other state, opened, locked and any state a forge adds included.
+func issueState(state string) string {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "closed", "merged":
+		return "closed"
+	}
+	return "open"
+}
+
 func (g ghIssue) toIssue() Issue {
 	var labelNames []string
 	if len(g.Labels) > 0 {
@@ -44,7 +56,7 @@ func (g ghIssue) toIssue() Issue {
 		Number:    g.Number,
 		Title:     g.Title,
 		Body:      g.Body,
-		State:     g.State,
+		State:     issueState(g.State),
 		URL:       g.HTMLURL,
 		HTMLURL:   g.HTMLURL,
 		Author:    g.User,

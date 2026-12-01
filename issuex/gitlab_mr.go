@@ -31,11 +31,7 @@ type gitlabMergeRequest struct {
 }
 
 func (g gitlabMergeRequest) toPullRequest() PullRequest {
-	st := strings.ToLower(strings.TrimSpace(g.State))
-	merged := st == "merged"
-	if st == "opened" {
-		st = "open"
-	}
+	st := pullRequestState(g.State, false, g.MergedAt)
 	draft := g.Draft || g.WorkInProgress
 	return PullRequest{
 		Number:     g.IID,
@@ -45,7 +41,7 @@ func (g gitlabMergeRequest) toPullRequest() PullRequest {
 		URL:        g.WebURL,
 		HTMLURL:    g.WebURL,
 		Draft:      draft,
-		Merged:     merged,
+		Merged:     st == "merged",
 		HeadSHA:    g.SHA,
 		HeadBranch: g.SourceBranch,
 		BaseBranch: g.TargetBranch,

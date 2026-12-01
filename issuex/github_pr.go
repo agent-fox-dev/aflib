@@ -31,16 +31,32 @@ type ghPullRequest struct {
 	MergedAt  *time.Time `json:"merged_at,omitempty"`
 }
 
+// pullRequestState is a pull request's state in the one vocabulary every
+// forge's pull requests share: merged when the forge says so by its state or
+// a merged flag, or gives a merge time; else closed when it says closed; else
+// open, GitLab's opened and locked and any state a forge adds included.
+func pullRequestState(state string, merged bool, mergedAt *time.Time) string {
+	st := strings.ToLower(strings.TrimSpace(state))
+	switch {
+	case st == "merged" || merged || mergedAt != nil:
+		return "merged"
+	case st == "closed":
+		return "closed"
+	}
+	return "open"
+}
+
 func (g ghPullRequest) toPullRequest() PullRequest {
+	state := pullRequestState(g.State, g.Merged, g.MergedAt)
 	return PullRequest{
 		Number:     g.Number,
 		Title:      g.Title,
 		Body:       g.Body,
-		State:      g.State,
+		State:      state,
 		URL:        g.HTMLURL,
 		HTMLURL:    g.HTMLURL,
 		Draft:      g.Draft,
-		Merged:     g.Merged,
+		Merged:     state == "merged",
 		HeadSHA:    g.Head.SHA,
 		HeadBranch: g.Head.Ref,
 		BaseBranch: g.Base.Ref,
@@ -171,15 +187,9 @@ func (c *githubClient) GetPRState(ctx context.Context, ref IssueRef) (PRState, e
 	if err != nil {
 		return PRState{}, err
 	}
-	state := "open"
-	if pr.Merged {
-		state = "merged"
-	} else if strings.EqualFold(pr.State, "closed") {
-		state = "closed"
-	}
 	return PRState{
 		Number:  pr.Number,
-		State:   state,
+		State:   pr.State,
 		Merged:  pr.Merged,
 		HeadSHA: pr.HeadSHA,
 	}, nil

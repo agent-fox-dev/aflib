@@ -28,15 +28,11 @@ type gitlabIssue struct {
 }
 
 func (g gitlabIssue) toIssue() Issue {
-	st := g.State
-	if st == "opened" {
-		st = "open"
-	}
 	return Issue{
 		Number:    g.IID,
 		Title:     g.Title,
 		Body:      g.Description,
-		State:     st,
+		State:     issueState(g.State),
 		URL:       g.WebURL,
 		HTMLURL:   g.WebURL,
 		Author:    User{Login: g.Author.Username},
