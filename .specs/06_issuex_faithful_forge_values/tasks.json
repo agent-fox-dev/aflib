@@ -1,0 +1,142 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/tasks.v3.json",
+  "spec_id": "06",
+  "spec_name": "issuex_faithful_forge_values",
+  "schema_version": 3,
+  "test_commands": {
+    "all_tests": "make check",
+    "linter": "go vet ./...",
+    "spec_tests": "go test -short -count=1 . ./issuex/... ./cmd/issue/..."
+  },
+  "dependencies": [
+    {
+      "spec": "03",
+      "reason": "its paged reads (ListComments, ListChangedFiles, ListCheckRuns) and their positions are the ones whose values change, and its issue command forms write them"
+    },
+    {
+      "spec": "04",
+      "reason": "the GitHub and GitLab adapters it registers are the ones whose repository, state, comment, file and check-run values change"
+    }
+  ],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Report merge settings, permissions and visibility as the forge gives them",
+      "criteria": [
+        "REQ-1",
+        "REQ-2"
+      ],
+      "steps": [
+        "Add the task's behaviours to issuex/github_test.go, issuex/gitlab_test.go, issuex/contract_test.go and cmd/issue/github_test.go, extending the tests the checks name, and confirm they fail",
+        "Change Repository.AllowMergeCommit, AllowSquashMerge and AllowRebaseMerge in issuex/types.go to *bool with the same json tags, documenting that nil means the forge did not report the setting",
+        "GitHub GetRepository: decode the answer into an adapter type whose three allow_* members and whose permissions member are pointers, so an absent member stays nil; report the permissions as given, or pull allowed and push and admin not allowed when permissions is absent",
+        "GitLab GetRepository: decode merge_method and squash_option so an absent member is told from any value; map merge_method merge to a merge commit allowed and rebase not, rebase_merge and ff to rebase allowed and merge commit not, any other value to neither, absent to both nil; squash_option never to squash not allowed, any other value to allowed, absent to nil",
+        "GitLab GetRepository: report Private as true for every visibility but public, an absent one included, and keep pull at access level 20 or a project that is not private, push at 30 and admin at 40",
+        "MergePullRequest on GitHub with the default method: treat a nil setting as not allowed, so the order merge, squash, rebase and the empty method when none is allowed stay as today",
+        "Make cmd/issue and every other caller of the three fields compile against *bool without changing a form, a flag or the summary",
+        "Regenerate the exported-API record with make api-golden and confirm testdata/api/issuex.golden changes only in the three fields' type; run UPDATE_GOLDEN=1 go test -run TestSchemaGolden ./cmd/issue and confirm cmd/issue/testdata/schema.golden.json is unchanged",
+        "Describe in docs/api.md what a nil merge setting means, the GitHub permissions of an answer without them and GitLab's visibility, and run make doc to refresh docs/generated"
+      ],
+      "touches": [
+        "issuex/types.go",
+        "issuex/github.go",
+        "issuex/gitlab.go",
+        "issuex/github_pr.go",
+        "issuex/github_test.go",
+        "issuex/gitlab_test.go",
+        "issuex/contract_test.go",
+        "issuex/smoke_test.go",
+        "cmd/issue/github_test.go",
+        "cmd/issue/gitlab_test.go",
+        "testdata/api/issuex.golden",
+        "docs/api.md",
+        "docs/generated/issuex.txt"
+      ],
+      "done_when": [
+        "`git diff testdata/api/issuex.golden` shows only the three merge settings changing from bool to *bool",
+        "`git diff --exit-code cmd/issue/testdata/schema.golden.json` passes"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Report issue and pull request states in one vocabulary",
+      "criteria": [
+        "REQ-3"
+      ],
+      "steps": [
+        "Add the task's behaviours to issuex/github_issues_test.go, issuex/gitlab_issues_test.go, issuex/github_pr_test.go and issuex/gitlab_mr_test.go, extending the tests the checks name, and confirm they fail",
+        "Add one unexported mapping of a forge's issue state to open or closed: closed and merged are closed, every other value is open; use it wherever the GitHub and GitLab adapters build an Issue",
+        "Add one unexported mapping of a pull request to its state: merged when the forge's state is merged, its merged member is true or merged_at is set, else closed when the state is closed, else open; set Merged to State == merged; use it in both adapters' toPullRequest, so GitLab's locked is open and a GitHub pull request with merged_at is merged",
+        "Make GetPRState on both forges report the State and Merged of the same mapping ReadPullRequest uses, and keep CreatePullRequest reporting Merged false with a state other than merged",
+        "Document in docs/api.md the states an Issue and a PullRequest take, and run make doc"
+      ],
+      "touches": [
+        "issuex/github_issues.go",
+        "issuex/gitlab_issues.go",
+        "issuex/github_pr.go",
+        "issuex/gitlab_mr.go",
+        "issuex/github_issues_test.go",
+        "issuex/gitlab_issues_test.go",
+        "issuex/github_pr_test.go",
+        "issuex/gitlab_mr_test.go",
+        "docs/api.md"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Carry GitLab comments' id and update time, and report changed files in one vocabulary",
+      "criteria": [
+        "REQ-4",
+        "REQ-5"
+      ],
+      "steps": [
+        "Add the task's behaviours to issuex/gitlab_issues_test.go, issuex/github_pr_test.go, issuex/gitlab_mr_test.go and cmd/issue/gitlab_test.go, extending the tests the checks name, and confirm they fail",
+        "Decode a GitLab note's updated_at and set the note's id as Comment.ID and its updated_at as Comment.UpdatedAt in ListComments, which ReadIssue's first page of comments goes through; keep system notes left out and HTMLURL as today",
+        "GitHub changed files: replace normalizeFileStatus with the mapping added and copied to added, removed to deleted, renamed to renamed, every other status to modified",
+        "GitLab changed files: decode renamed_file and map new_file to added, deleted_file to deleted, renamed_file to renamed, checked in that order, else modified; keep naming a deleted file by its old path",
+        "GitLab line counts: skip a line starting with +++ or --- only while no line starting with @@ has been seen, and count every other line starting with + or - as an addition or a deletion",
+        "Document in docs/api.md a GitLab comment's ID and UpdatedAt and the four file statuses, and run make doc"
+      ],
+      "touches": [
+        "issuex/gitlab_issues.go",
+        "issuex/github_pr.go",
+        "issuex/gitlab_mr.go",
+        "issuex/gitlab_issues_test.go",
+        "issuex/github_pr_test.go",
+        "issuex/gitlab_mr_test.go",
+        "issuex/gitlab_smoke_test.go",
+        "cmd/issue/gitlab_test.go",
+        "docs/api.md"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Report check runs in one vocabulary with the forge's own summary",
+      "criteria": [
+        "REQ-6"
+      ],
+      "steps": [
+        "Add the task's behaviours to issuex/github_pr_test.go, issuex/gitlab_mr_test.go, issuex/pagination_test.go and cmd/issue/gitlab_test.go, extending the tests the checks name, and confirm they fail",
+        "GitHub check runs: map in_progress and completed to themselves and every other status to queued; for a completed run map success, failure, neutral, cancelled and skipped to themselves, timed_out, action_required and startup_failure to failure, stale to cancelled and any other conclusion or none to \"\"; a run that is not completed has conclusion \"\"",
+        "GitHub check runs: set Summary to output.summary only, \"\" when it is absent, empty or null, and no longer fall back to output.title",
+        "GitLab check runs: decode allow_failure; map running to in_progress; success, failed, canceled and skipped to completed with success, failure, cancelled and skipped, a failed job with allow_failure true to neutral; every other status to queued with conclusion \"\"; set Summary to \"\"",
+        "GitHub ListCheckRuns: when the pull request read gives no head commit, answer an empty list with no next position and send nothing more",
+        "Refuse with ErrInvalidRequest, before any request, a position a caller passes whose head is not 40 or 64 lower-case hex digits (GitHub) or whose pipeline is not a positive decimal integer without sign or leading zero (GitLab); the first page keeps using the head and the pipeline the forge gives",
+        "Confirm cmd/issue's checkCounts counts by the new values without a change to its code, a pending GitLab job counting as queued",
+        "Document in docs/api.md the statuses and conclusions of a check run and what Summary holds, update the checks example of docs/cli.md where it names a status, and run make doc"
+      ],
+      "touches": [
+        "issuex/github_pr.go",
+        "issuex/gitlab_mr.go",
+        "issuex/github_pr_test.go",
+        "issuex/gitlab_mr_test.go",
+        "issuex/pagination_test.go",
+        "issuex/gitlab_smoke_test.go",
+        "cmd/issue/call.go",
+        "cmd/issue/gitlab_test.go",
+        "docs/api.md",
+        "docs/cli.md"
+      ]
+    }
+  ]
+}

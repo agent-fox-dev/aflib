@@ -1,0 +1,294 @@
+{
+  "$schema": "https://agent-fox.dev/schemas/requirements.v3.json",
+  "spec_id": "07",
+  "spec_name": "issuex_review_pages_and_label_writes",
+  "schema_version": 3,
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "title": "GitLab lists continue where the forge names a next page",
+      "rationale": "GitLab's keyset pagination and Parley's fake forge name the next page only in Link, so a list read by X-Next-Page alone stops after its first page.",
+      "system": "issuex client",
+      "criteria": [
+        {
+          "id": "REQ-1.1",
+          "pattern": "event_driven",
+          "condition": "a paged read of the GitLab adapter (ListIssues, ListComments, ListChangedFiles, ListCheckRuns, or the notes of ListReviews) receives the forge's answer for a page",
+          "action": "name a next position when the answer names a next page by a Link header with rel=\"next\" or by a non-empty X-Next-Page header and the page held at least one entry, and name none otherwise",
+          "contract": "List.Next != \"\" exactly when (a Link value has rel=\"next\" or X-Next-Page is non-empty) and the forge's page held at least one entry; following List.Next reads the forge's next page",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an httptest forge answering GET /api/v4/projects/g%2Fp/issues, page 1 with two issues and page 2 with one"
+            ],
+            "pseudocode": "in issuex/pagination_test.go, extending TestHasNextPage, a table over the GitLab answers' headers {Link with rel=next only, X-Next-Page 2 only, both, neither, Link with rel=prev only, X-Next-Page empty}: assert gitlabHasNextPage is true, true, true, false, false, false; and over the same headers on GitHub's hasNextPage: true, false, true, false, false, false; then against the forge naming page 2 only by Link: l1 = c.ListIssues(ctx, repo, IssueFilter{}, Page{Size: 2}); assert l1.Next != \"\"; l2 = c.ListIssues(..., Page{Size: 2, Position: l1.Next}); assert the forge received page=2 and l2.Next == \"\"; and a page with no entry answered with a Link rel=next: assert Next == \"\""
+          }
+        },
+        {
+          "id": "REQ-1.2",
+          "pattern": "event_driven",
+          "condition": "a paged read of the GitHub adapter receives an answer that names a next page only by X-Next-Page",
+          "action": "name no next position, reading Link only as today",
+          "contract": "List.Next == \"\" for a GitHub answer without a Link rel=\"next\", whatever X-Next-Page holds",
+          "check": {
+            "same_as": "REQ-1.1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "title": "Review states in one vocabulary, without unsubmitted reviews",
+      "rationale": "A pending GitHub review is a draft its author has not submitted, and a consumer with a fixed set of states must not meet it.",
+      "system": "issuex client",
+      "criteria": [
+        {
+          "id": "REQ-2.1",
+          "pattern": "ubiquitous",
+          "action": "for any review ListReviews returns, on GitHub or GitLab, report State as one of approved, changes_requested, commented and dismissed, GitHub's APPROVED, CHANGES_REQUESTED, COMMENTED and DISMISSED being those values",
+          "contract": "Review.State is one of approved, changes_requested, commented, dismissed",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an httptest forge answering GET /repos/o/r/pulls/3/reviews with per_page 6, a Link rel=next, and one review in each state {APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED, PENDING, SOMETHING_NEW}"
+            ],
+            "pseudocode": "in issuex/github_pr_test.go, extending TestGitHub_PR_CI_Reviews_Comment_TS_02_19: l = c.ListReviews(ctx, ref, Page{Size: 6}); assert the states of l.Items are [approved, changes_requested, commented, dismissed]; assert l.Next != \"\"; and a page holding only a PENDING review with a Link rel=next: assert len(l.Items) == 0 and l.Next != \"\""
+          }
+        },
+        {
+          "id": "REQ-2.2",
+          "pattern": "event_driven",
+          "condition": "a page of GitHub reviews holds a review in state PENDING or in any state outside the four",
+          "action": "leave that review out of the page once it is read, naming the next position as the forge names it, so the page may hold fewer reviews than its size",
+          "contract": "List.Items holds no such review; List.Next != \"\" exactly when the forge's answer names a next page and held at least one entry",
+          "check": {
+            "same_as": "REQ-2.1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "title": "GitLab review pages filled with approvals, then notes",
+      "rationale": "A consumer's page is one issuex page, so a page that ends the approvals early, or names a next page holding nothing, costs every caller an extra request.",
+      "system": "issuex client",
+      "criteria": [
+        {
+          "id": "REQ-3.1",
+          "pattern": "event_driven",
+          "condition": "ListReviews reads a GitLab merge request with page size S",
+          "action": "return the approvals first, in the forge's order, S per page, each in state approved with the zero time",
+          "contract": "the first ceil(A/S) pages' approvals are the A approvals in the forge's order; Review.State == approved and Review.SubmittedAt.IsZero() for each",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "an httptest forge answering GET .../merge_requests/5/approvals with A approvals and GET .../merge_requests/5/notes paged at the asked per_page, naming next pages by X-Next-Page, and recording each notes request's per_page and page"
+            ],
+            "pseudocode": "in issuex/gitlab_mr_test.go, extending TestGitLab_Review_GetPRReviews_PostReviewComment_TS_03_23, a table over (approvals A, notes N, size S) {(1, 3, 2) -> [a1 n1] [n2] [n3]; (0, 3, 2) -> [n1 n2] [n3]; (2, 0, 2) -> [a1 a2]; (2, 1, 2) -> [a1 a2] [n1]; (3, 3, 2) -> [a1 a2] [a3 n1] [n2] [n3]; (1, 2 with a system note between them, 2) -> [a1 n1] [] [n2]}: read pages with c.ListReviews(ctx, ref, Page{Size: S, Position: next}) until Next is \"\"; assert the pages hold exactly the reviews shown, approvals approved with the zero time, notes commented at their created_at, no system note, no page more than S, and no Next after the last page; assert the notes requests asked per_page L after approvals ending with L places left and per_page S after approvals filling their page"
+          }
+        },
+        {
+          "id": "REQ-3.2",
+          "pattern": "event_driven",
+          "condition": "the approvals end on a page with L places left, 0 < L <= S, L being S when there is no approval",
+          "action": "fill the rest of that page with the notes of the first note page of size L, continue the notes in pages of size L, and name a next position when the forge names a next note page",
+          "contract": "no page holds more than S reviews; the page where the approvals end holds them followed by note page 1 of size L; later pages are note pages 2, 3, ... of size L; List.Next == \"\" after the note page the forge names no next page for",
+          "check": {
+            "same_as": "REQ-3.1"
+          }
+        },
+        {
+          "id": "REQ-3.3",
+          "pattern": "event_driven",
+          "condition": "the approvals fill their last page exactly",
+          "action": "name a next position on that page only when the merge request has at least one note, and continue the notes in pages of size S",
+          "contract": "the last approval page's List.Next == \"\" when the merge request has no note; otherwise it continues at note page 1 of size S",
+          "check": {
+            "same_as": "REQ-3.1"
+          }
+        },
+        {
+          "id": "REQ-3.4",
+          "pattern": "event_driven",
+          "condition": "ListReviews reads a page of a GitLab merge request's notes",
+          "action": "return each note that is not a system note as a review in state commented at the note's creation time, leaving system notes out once the page is read, so the page may hold fewer reviews than its size",
+          "contract": "Review.State == commented, Review.SubmittedAt == the note's created_at; no system note is in List.Items",
+          "check": {
+            "same_as": "REQ-3.1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "title": "Removing a label reports a missing issue",
+      "rationale": "A consumer that removes a label from an issue that does not exist must be told so, as the forge tells it.",
+      "system": "issuex client",
+      "criteria": [
+        {
+          "id": "REQ-4.1",
+          "pattern": "event_driven",
+          "condition": "RemoveLabel on GitHub is answered 404 to the delete of the label and the issue exists",
+          "action": "succeed, the issue not carrying the label, after one read of the issue",
+          "contract": "RemoveLabel returns nil; the forge receives the DELETE and then GET /repos/o/r/issues/N; a delete answered 2xx returns nil after that one request",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "the recordingServer of issuex/helpers_test.go"
+            ],
+            "pseudocode": "in issuex/github_issues_test.go, extending TestGitHub_Label_Idempotent_TS_02_15, a table over (delete answer, issue read answer) {(200, none), (404, 200), (404, 404), (404, 500)}: err = c.RemoveLabel(ctx, IssueRef{Repo: repo, Number: 10}, label); assert err == nil after 1 request, nil after 2 requests, an *Error of KindStatus with Status 404 and IsNotFound(err) true, and an *Error with Status 500 that is not IsNotFound, respectively"
+          }
+        },
+        {
+          "id": "REQ-4.2",
+          "pattern": "unwanted",
+          "condition": "RemoveLabel on GitHub is answered 404 to the delete and the read of the issue is answered 404",
+          "action": "fail with the forge's not-found failure",
+          "contract": "the error is an *Error with Kind KindStatus and Status 404, and IsNotFound(err) is true",
+          "check": {
+            "same_as": "REQ-4.1"
+          }
+        },
+        {
+          "id": "REQ-4.3",
+          "pattern": "unwanted",
+          "condition": "RemoveLabel on GitHub is answered 404 to the delete and the read of the issue fails otherwise",
+          "action": "fail with that read's failure",
+          "contract": "the error is the issue read's failure, as the request executor reports it (for a 500, an *Error of KindStatus with Status 500)",
+          "check": {
+            "same_as": "REQ-4.1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "title": "Ensuring a label reads before it creates",
+      "rationale": "A credential that may read labels but not create them must be answered for a label that exists, and an existing label should cost one request.",
+      "system": "issuex client",
+      "criteria": [
+        {
+          "id": "REQ-5.1",
+          "pattern": "event_driven",
+          "condition": "EnsureLabel is called on GitHub or GitLab for a label the repository holds",
+          "action": "read the label by its name and return it with existed true, sending no create request",
+          "contract": "EnsureLabel returns (the held label, true, nil); the forge receives one GET of the label and no POST",
+          "check": {
+            "kind": "unit",
+            "setup": [
+              "the recordingServer of issuex/helpers_test.go answering the label read, the create and the re-read per case"
+            ],
+            "pseudocode": "in issuex/github_issues_test.go, extending TestGitHub_Label_Idempotent_TS_02_15, and in issuex/gitlab_issues_test.go, extending TestGitLab_CreateLabel_TS_03_17, a table over (read, create, re-read) {(200 held, -, -) -> held, true, [GET]; (404, 201, -) -> created, false, [GET, POST]; (404, exists, 200) -> held, true, [GET, POST, GET]; (404, exists, 404) -> the create's failure, [GET, POST, GET]; (500, -, -) -> the 500, [GET]; (404, 403, -) -> the 403, [GET, POST]}, 'exists' being GitHub's 422 already_exists and GitLab's 409 and 400 with message already exists: l, existed, err = c.EnsureLabel(ctx, repo, Label{Name: bug, Color: ff0000}); assert the result and the recorded methods; keep the existing concurrent-callers case passing"
+          }
+        },
+        {
+          "id": "REQ-5.2",
+          "pattern": "event_driven",
+          "condition": "EnsureLabel's read of the label is answered 404",
+          "action": "create the label and return the label the forge stored with existed false",
+          "contract": "EnsureLabel returns (the created label, false, nil)",
+          "check": {
+            "same_as": "REQ-5.1"
+          }
+        },
+        {
+          "id": "REQ-5.3",
+          "pattern": "unwanted",
+          "condition": "the create fails because the label exists (GitHub's 422 already_exists, GitLab's 409, or GitLab's 400 saying it already exists)",
+          "action": "read the label again and return it with existed true, or return the create's failure when that read finds no label",
+          "contract": "EnsureLabel returns (the held label, true, nil) after a successful re-read; (Label{}, false, the create's *Error) when the re-read is answered 404",
+          "check": {
+            "same_as": "REQ-5.1"
+          }
+        },
+        {
+          "id": "REQ-5.4",
+          "pattern": "unwanted",
+          "condition": "a read of the label or the create fails in any other way",
+          "action": "return that failure as it is",
+          "contract": "EnsureLabel returns (Label{}, false, err) with err the failing request's error",
+          "check": {
+            "same_as": "REQ-5.1"
+          }
+        },
+        {
+          "id": "REQ-5.5",
+          "pattern": "ubiquitous",
+          "action": "for any label EnsureLabel returns, on GitHub or GitLab, report Color as six lower-case hex digits without a leading # and Description as \"\" when the forge gives none",
+          "contract": "Label.Color matches ^[0-9a-f]{6}$ for a forge colour of six hex digits with or without #; Label.Description == \"\" for an absent or null description",
+          "check": {
+            "kind": "unit",
+            "pseudocode": "in issuex/gitlab_issues_test.go beside the test above, a table over the GitLab label read's colours {#FF0000, #00ff00, ab12CD} with a null description: l = c.EnsureLabel(...); assert l.Color is ff0000, 00ff00, ab12cd and l.Description == \"\"; and in issuex/github_issues_test.go a held label with color AA00BB and no description: assert aa00bb and \"\""
+          }
+        }
+      ]
+    }
+  ],
+  "execution_paths": [
+    {
+      "id": "PATH-1",
+      "title": "A server reads a GitLab merge request's reviews page by page",
+      "steps": [
+        {
+          "actor": "server",
+          "action": "calls ListReviews with page size 2 for a merge request through a GitLab client built with issuex.New, and follows each Next"
+        },
+        {
+          "actor": "forge",
+          "action": "answers one approval and three notes, naming each next note page only by a Link header with rel=\"next\""
+        },
+        {
+          "actor": "issuex client",
+          "action": "returns the pages [approval, note 1], [note 2] and [note 3], with no position after the last"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "issuex.New",
+          "the GitLab adapter",
+          "the shared request executor",
+          "an httptest forge"
+        ],
+        "setup": [
+          "the forge sets no X-Next-Page header on any answer"
+        ],
+        "end_state": [
+          "three pages read: [approved, commented note 1], [commented note 2], [commented note 3]; the third page's Next is empty"
+        ],
+        "pseudocode": "extends TestSmoke_GitLabMergeRequestLifecycle_TS_03_30 in issuex/gitlab_smoke_test.go: its forge answers the approvals and the notes as above with Link only; pages = follow c.ListReviews(ctx, ref, Page{Size: 2, Position: next}) until Next == \"\"; assert the three pages"
+      }
+    },
+    {
+      "id": "PATH-2",
+      "title": "A server ensures a label that exists with a credential that may not create labels",
+      "steps": [
+        {
+          "actor": "server",
+          "action": "calls EnsureLabel for a label the repository holds through a GitHub client and a GitLab client built with issuex.New"
+        },
+        {
+          "actor": "forge",
+          "action": "answers the label read with the label (GitLab's colour with a leading # and upper-case letters) and would refuse a create with 403"
+        },
+        {
+          "actor": "issuex client",
+          "action": "returns the label with existed true and its colour as six lower-case hex digits, having sent no create"
+        }
+      ],
+      "smoke": {
+        "real_components": [
+          "issuex.New",
+          "the GitHub adapter",
+          "the GitLab adapter",
+          "the shared request executor",
+          "an httptest forge"
+        ],
+        "end_state": [
+          "both calls return (label, true, nil) with Color ff0000",
+          "the forge received one GET of the label per forge and no POST"
+        ],
+        "pseudocode": "a new end-to-end test in issuex/smoke_test.go beside TestSmoke_AServerReadsARepositoryWithNoCredential: for each forge, l, existed, err = c.EnsureLabel(ctx, repo, Label{Name: bug, Color: ff0000}); assert err == nil, existed, l.Color == ff0000; assert the forge recorded no POST"
+      }
+    }
+  ]
+}
