@@ -211,10 +211,11 @@ func (c *gitlabClient) ListIssues(ctx context.Context, repo Repo, filter IssueFi
 	return List[Issue]{Items: issues, Next: pos.next(len(batch), gitlabHasNextPage(resp))}, nil
 }
 
-// gitlabHasNextPage reports whether GitLab announced a page after resp's:
-// it leaves X-Next-Page empty on the last one.
+// gitlabHasNextPage reports whether GitLab announced a page after resp's,
+// by a Link header with rel="next", as its keyset pagination does, or by a
+// non-empty X-Next-Page, which it leaves empty on the last page.
 func gitlabHasNextPage(resp *http.Response) bool {
-	return resp != nil && resp.Header.Get("X-Next-Page") != ""
+	return resp != nil && (hasNextPage(resp) || resp.Header.Get("X-Next-Page") != "")
 }
 
 // AddComment posts a new note (comment) to an issue.

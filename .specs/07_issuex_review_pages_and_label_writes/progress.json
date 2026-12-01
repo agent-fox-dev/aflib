@@ -3,11 +3,45 @@
   "spec_id": "07",
   "spec_name": "issuex_review_pages_and_label_writes",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-01T08:49:16Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabHasNextPage_ReadsLinkAndXNextPage",
+              "failed": {
+                "at": "2026-12-01T08:48:58Z",
+                "tree": "c941fa3f82070af50c6f03e5a72a0797abce21fe"
+              },
+              "passed": {
+                "at": "2026-12-01T08:49:16Z",
+                "tree": "8f7fcde8be583ad733119468614b0e2c1897604d"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabHasNextPage_ReadsLinkAndXNextPage",
+              "failed": {
+                "at": "2026-12-01T08:48:58Z",
+                "tree": "c941fa3f82070af50c6f03e5a72a0797abce21fe"
+              },
+              "passed": {
+                "at": "2026-12-01T08:49:16Z",
+                "tree": "8f7fcde8be583ad733119468614b0e2c1897604d"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,
