@@ -487,7 +487,12 @@ func TestGitHub_Label_Idempotent_TS_02_15(t *testing.T) {
 	repo := Repo{Owner: "o", Name: "r"}
 
 	t.Run("a missing label is removed", func(t *testing.T) {
-		srv, _ := recordingServer(t, func(request) (int, string) { return http.StatusNotFound, `{}` })
+		srv, _ := recordingServer(t, func(r request) (int, string) {
+			if r.Method == http.MethodGet {
+				return http.StatusOK, `{"number": 10}`
+			}
+			return http.StatusNotFound, `{}`
+		})
 		c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 		if err := c.RemoveLabel(ctx, IssueRef{Repo: repo, Number: 10}, "special label"); err != nil {
 			t.Errorf("RemoveLabel on 404: %v", err)
@@ -496,18 +501,28 @@ func TestGitHub_Label_Idempotent_TS_02_15(t *testing.T) {
 
 	checkGitHubPathValues(t, repo)
 
-	// held is a repository holding the label bug, coloured 00ff00, whose
-	// create of an existing label is GitHub's 422 already_exists.
-	held := func(r request) (int, string) {
-		switch {
-		case r.Method == http.MethodPost && r.Body["name"] == "bug":
-			return http.StatusUnprocessableEntity, `{"message": "Validation Failed", "errors": [{"resource": "Label", "code": "already_exists", "field": "name"}]}`
-		case r.Method == http.MethodPost:
-			return http.StatusCreated, fmt.Sprintf(`{"name": %q, "color": "aa0000", "description": null}`, r.Body["name"])
-		case r.Method == http.MethodGet && r.Path == "/repos/o/r/labels/bug":
-			return http.StatusOK, `{"name": "bug", "color": "00ff00", "description": "held"}`
+	// held is a repository where another caller creates the label bug,
+	// coloured 00ff00, between this caller's read of it and its create,
+	// which GitHub answers 422 already_exists.
+	held := func() func(request) (int, string) {
+		reads := 0
+		return func(r request) (int, string) {
+			if r.Method == http.MethodGet && r.Path == "/repos/o/r/labels/bug" {
+				reads++
+				if reads == 1 {
+					return http.StatusNotFound, `{"message": "Not Found"}`
+				}
+			}
+			switch {
+			case r.Method == http.MethodPost && r.Body["name"] == "bug":
+				return http.StatusUnprocessableEntity, `{"message": "Validation Failed", "errors": [{"resource": "Label", "code": "already_exists", "field": "name"}]}`
+			case r.Method == http.MethodPost:
+				return http.StatusCreated, fmt.Sprintf(`{"name": %q, "color": "aa0000", "description": null}`, r.Body["name"])
+			case r.Method == http.MethodGet && r.Path == "/repos/o/r/labels/bug":
+				return http.StatusOK, `{"name": "bug", "color": "00ff00", "description": "held"}`
+			}
+			return http.StatusNotFound, `{"message": "Not Found"}`
 		}
-		return http.StatusNotFound, `{"message": "Not Found"}`
 	}
 	for _, tc := range []struct {
 		name    string
@@ -519,7 +534,7 @@ func TestGitHub_Label_Idempotent_TS_02_15(t *testing.T) {
 		{"a held label is returned unchanged", Label{Name: "bug", Color: "ff0000", Description: "new"}, Label{Name: "bug", Color: "00ff00", Description: "held"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv, rec := recordingServer(t, held)
+			srv, rec := recordingServer(t, held())
 			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
 			l, existed, err := c.EnsureLabel(ctx, repo, tc.label)
 			if err != nil || existed != tc.existed || l != tc.want {
@@ -538,12 +553,15 @@ func TestGitHub_Label_Idempotent_TS_02_15(t *testing.T) {
 	}
 
 	t.Run("a refused create is a failure", func(t *testing.T) {
-		srv, rec := recordingServer(t, func(request) (int, string) {
+		srv, rec := recordingServer(t, func(r request) (int, string) {
+			if r.Method == http.MethodGet {
+				return http.StatusNotFound, `{"message": "Not Found"}`
+			}
 			return http.StatusUnprocessableEntity, `{"message": "Validation Failed", "errors": [{"resource": "Label", "code": "invalid", "field": "color"}]}`
 		})
 		c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
-		if _, _, err := c.EnsureLabel(ctx, repo, Label{Name: "bug", Color: "zz"}); err == nil || len(rec.all()) != 1 {
-			t.Errorf("err %v after %d requests; want the 422 and no read", err, len(rec.all()))
+		if _, _, err := c.EnsureLabel(ctx, repo, Label{Name: "bug", Color: "zz"}); err == nil || len(rec.all()) != 2 {
+			t.Errorf("err %v after %d requests; want the 422 after the read, and no second read", err, len(rec.all()))
 		}
 	})
 
@@ -686,5 +704,135 @@ func TestGitHubReadIssue_ReportsOpenOrClosed(t *testing.T) {
 				t.Errorf("state %q is reported %q, want %q", tc.state, th.Issue.State, tc.want)
 			}
 		})
+	}
+}
+
+// answer is one status and JSON body a test forge answers.
+type answer struct {
+	status int
+	body   string
+}
+
+// labelForge answers the reads of a label with reads, one after the other
+// (404 once they run out), and its create with create, recording each
+// request.
+func labelForge(t *testing.T, reads []answer, create answer) (*httptest.Server, *recorder) {
+	t.Helper()
+	var mu sync.Mutex
+	n := 0
+	return recordingServer(t, func(r request) (int, string) {
+		if r.Method == http.MethodPost {
+			return create.status, create.body
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if n >= len(reads) {
+			return http.StatusNotFound, `{"message": "404 Not Found"}`
+		}
+		n++
+		return reads[n-1].status, reads[n-1].body
+	})
+}
+
+// methods is the methods of the requests a recorder saw, in order.
+func methods(rec *recorder) []string {
+	var out []string
+	for _, q := range rec.all() {
+		out = append(out, q.Method)
+	}
+	return out
+}
+
+// Removing a label GitHub answers 404 for reads the issue: one that exists
+// does not carry the label, and the removal succeeds; one that does not
+// is the forge's not-found failure; any other failure of the read is that
+// failure.
+func TestGitHubRemoveLabel_ReportsAnIssueThatDoesNotExist(t *testing.T) {
+	notFound := answer{http.StatusNotFound, `{"message": "Not Found"}`}
+	for _, tc := range []struct {
+		name          string
+		delete, issue answer
+		status        int // of the *Error, 0 for none
+		requests      int
+	}{
+		{"the label is removed", answer{http.StatusOK, `[]`}, answer{}, 0, 1},
+		{"the issue does not carry it", notFound, answer{http.StatusOK, `{"number": 10}`}, 0, 2},
+		{"the issue does not exist", notFound, notFound, http.StatusNotFound, 2},
+		{"the issue cannot be read", notFound, answer{http.StatusInternalServerError, `{"message": "boom"}`}, http.StatusInternalServerError, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, rec := recordingServer(t, func(r request) (int, string) {
+				if r.Method == http.MethodDelete {
+					return tc.delete.status, tc.delete.body
+				}
+				return tc.issue.status, tc.issue.body
+			})
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+			err := c.RemoveLabel(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 10}, "bug")
+			var e *Error
+			switch {
+			case tc.status == 0 && err != nil:
+				t.Errorf("err = %v, want none", err)
+			case tc.status != 0 && (!errors.As(err, &e) || e.Kind != KindStatus || e.Status != tc.status || IsNotFound(err) != (tc.status == http.StatusNotFound)):
+				t.Errorf("err = %v, want an *Error of status %d", err, tc.status)
+			}
+			if got := rec.all(); len(got) != tc.requests || len(got) == 2 && (got[1].Method != http.MethodGet || got[1].Path != "/repos/o/r/issues/10") {
+				t.Errorf("requests %+v, want %d, the second the issue read", got, tc.requests)
+			}
+		})
+	}
+}
+
+// Ensuring a label reads it first: one the repository holds is returned,
+// with no create; one it does not is created; a create GitHub answers
+// already_exists reads the label again, and the create's failure stands
+// when that read finds none; every other failure is returned as it is.
+func TestGitHubEnsureLabel_ReadsTheLabelBeforeItCreatesIt(t *testing.T) {
+	held := answer{http.StatusOK, `{"name": "bug", "color": "00ff00", "description": "held"}`}
+	notFound := answer{http.StatusNotFound, `{"message": "Not Found"}`}
+	exists := answer{http.StatusUnprocessableEntity, `{"message": "Validation Failed", "errors": [{"resource": "Label", "code": "already_exists", "field": "name"}]}`}
+	created := answer{http.StatusCreated, `{"name": "bug", "color": "ff0000", "description": null}`}
+	for _, tc := range []struct {
+		name     string
+		reads    []answer
+		create   answer
+		want     Label
+		existed  bool
+		status   int // of the *Error, 0 for none
+		requests []string
+	}{
+		{"held", []answer{held}, created, Label{Name: "bug", Color: "00ff00", Description: "held"}, true, 0, []string{"GET"}},
+		{"created", []answer{notFound}, created, Label{Name: "bug", Color: "ff0000"}, false, 0, []string{"GET", "POST"}},
+		{"created meanwhile", []answer{notFound, held}, exists, Label{Name: "bug", Color: "00ff00", Description: "held"}, true, 0, []string{"GET", "POST", "GET"}},
+		{"said to exist, not found", []answer{notFound, notFound}, exists, Label{}, false, http.StatusUnprocessableEntity, []string{"GET", "POST", "GET"}},
+		{"the read fails", []answer{{http.StatusInternalServerError, `{"message": "boom"}`}}, created, Label{}, false, http.StatusInternalServerError, []string{"GET"}},
+		{"the create is refused", []answer{notFound}, answer{http.StatusForbidden, `{"message": "Must have admin rights"}`}, Label{}, false, http.StatusForbidden, []string{"GET", "POST"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, rec := labelForge(t, tc.reads, tc.create)
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+			l, existed, err := c.EnsureLabel(context.Background(), Repo{Owner: "o", Name: "r"}, Label{Name: "bug", Color: "ff0000"})
+			var e *Error
+			if tc.status == 0 && err != nil || tc.status != 0 && (!errors.As(err, &e) || e.Status != tc.status) {
+				t.Errorf("err = %v, want status %d", err, tc.status)
+			}
+			if l != tc.want || existed != tc.existed {
+				t.Errorf("EnsureLabel = %+v, %v; want %+v, %v", l, existed, tc.want, tc.existed)
+			}
+			if got := methods(rec); !slices.Equal(got, tc.requests) {
+				t.Errorf("requests %v, want %v", got, tc.requests)
+			}
+		})
+	}
+}
+
+// A label GitHub holds is returned with its colour in lower case and an
+// empty description when it has none.
+func TestGitHubEnsureLabel_ReportsTheColourInLowerCase(t *testing.T) {
+	srv, _ := labelForge(t, []answer{{http.StatusOK, `{"name": "bug", "color": "AA00BB"}`}}, answer{})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+	l, existed, err := c.EnsureLabel(context.Background(), Repo{Owner: "o", Name: "r"}, Label{Name: "bug"})
+	if err != nil || !existed || l != (Label{Name: "bug", Color: "aa00bb"}) {
+		t.Errorf("EnsureLabel = %+v, %v, %v; want bug aa00bb, true", l, existed, err)
 	}
 }
