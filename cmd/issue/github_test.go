@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -149,7 +150,7 @@ func TestReadRepository(t *testing.T) {
 	githubEnv(t, f, "")
 	f.on("GET", "/repos/o/r", 200, map[string]any{"full_name": "o/r", "default_branch": "main", "allow_squash_merge": true})
 	o := runIssue(t, "", "o/r")
-	if o.code != 0 || o.env.Result.Repository == nil || !o.env.Result.Repository.AllowSquashMerge {
+	if o.code != 0 || o.env.Result.Repository == nil || o.env.Result.Repository.AllowSquashMerge == nil || !*o.env.Result.Repository.AllowSquashMerge {
 		t.Fatalf("exit %d: %s", o.code, o.stdout)
 	}
 	if want := "issue: o/r on github, default branch main"; o.env.Summary != want {
@@ -736,5 +737,47 @@ func TestForgeFlagDecidesWhenBothAreConfigured(t *testing.T) {
 	o = runIssue(t, "", "o/r", "--forge", "github")
 	if o.code != 0 || o.env.Result.Forge != "github" {
 		t.Errorf("with --forge: exit %d: %s", o.code, o.stdout)
+	}
+}
+
+// The repository's merge settings are written when the forge reports them,
+// false included, and left out when it does not.
+func TestReadRepositoryWritesOnlyTheReportedMergeSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer map[string]any
+		want   any // the allow_squash_merge member, nil for none
+	}{
+		{"allowed", map[string]any{"allow_squash_merge": true}, true},
+		{"not allowed", map[string]any{"allow_squash_merge": false}, false},
+		{"not reported", map[string]any{}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeForge(t)
+			githubEnv(t, f, "")
+			tc.answer["full_name"], tc.answer["default_branch"] = "o/r", "main"
+			f.on("GET", "/repos/o/r", 200, tc.answer)
+			o := runIssue(t, "", "o/r")
+			if o.code != 0 {
+				t.Fatalf("exit %d: %s", o.code, o.stdout)
+			}
+			var doc struct {
+				Result struct {
+					Repository map[string]any `json:"repository"`
+				} `json:"result"`
+			}
+			if err := json.Unmarshal([]byte(o.stdout), &doc); err != nil {
+				t.Fatal(err)
+			}
+			got, present := doc.Result.Repository["allow_squash_merge"]
+			if present != (tc.want != nil) || got != tc.want {
+				t.Errorf("allow_squash_merge = %v (present %v), want %v", got, present, tc.want)
+			}
+			for _, k := range []string{"allow_merge_commit", "allow_rebase_merge"} {
+				if v, ok := doc.Result.Repository[k]; ok {
+					t.Errorf("%s = %v, want no member: the forge did not report it", k, v)
+				}
+			}
+		})
 	}
 }

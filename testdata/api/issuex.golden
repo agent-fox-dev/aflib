@@ -470,9 +470,9 @@ type Repository struct {
 	Private          bool            `json:"private"`
 	Archived         bool            `json:"archived"`
 	Permissions      RepoPermissions `json:"permissions"`
-	AllowMergeCommit bool            `json:"allow_merge_commit,omitempty"`
-	AllowSquashMerge bool            `json:"allow_squash_merge,omitempty"`
-	AllowRebaseMerge bool            `json:"allow_rebase_merge,omitempty"`
+	AllowMergeCommit *bool           `json:"allow_merge_commit,omitempty"`
+	AllowSquashMerge *bool           `json:"allow_squash_merge,omitempty"`
+	AllowRebaseMerge *bool           `json:"allow_rebase_merge,omitempty"`
 }
 
 type Review struct {

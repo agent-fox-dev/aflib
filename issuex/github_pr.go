@@ -288,11 +288,12 @@ func (c *githubClient) MergePullRequest(ctx context.Context, ref IssueRef, opts 
 		if err != nil {
 			return MergeResult{}, err
 		}
-		if repo.AllowMergeCommit {
+		// A setting the forge does not report is not allowed.
+		if allowed(repo.AllowMergeCommit) {
 			method = "merge"
-		} else if repo.AllowSquashMerge {
+		} else if allowed(repo.AllowSquashMerge) {
 			method = "squash"
-		} else if repo.AllowRebaseMerge {
+		} else if allowed(repo.AllowRebaseMerge) {
 			method = "rebase"
 		}
 	}
@@ -321,4 +322,9 @@ func (c *githubClient) MergePullRequest(ctx context.Context, ref IssueRef, opts 
 		SHA:     raw.SHA,
 		Message: raw.Message,
 	}, nil
+}
+
+// allowed reports whether a merge setting is reported and allows its method.
+func allowed(setting *bool) bool {
+	return setting != nil && *setting
 }

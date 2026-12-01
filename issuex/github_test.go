@@ -364,9 +364,9 @@ func TestGitHub_GetRepository_TS_02_5(t *testing.T) {
 	if !repo.Permissions.Push || !repo.Permissions.Pull || repo.Permissions.Admin {
 		t.Errorf("expected Push=true, Pull=true, Admin=false, got %+v", repo.Permissions)
 	}
-	if !repo.AllowMergeCommit || repo.AllowSquashMerge || !repo.AllowRebaseMerge {
-		t.Errorf("expected AllowMergeCommit=true, AllowSquashMerge=false, AllowRebaseMerge=true, got %v, %v, %v",
-			repo.AllowMergeCommit, repo.AllowSquashMerge, repo.AllowRebaseMerge)
+	if !sameBool(repo.AllowMergeCommit, new(true)) || !sameBool(repo.AllowSquashMerge, new(false)) || !sameBool(repo.AllowRebaseMerge, new(true)) {
+		t.Errorf("expected AllowMergeCommit=true, AllowSquashMerge=false, AllowRebaseMerge=true, got %s, %s, %s",
+			showBool(repo.AllowMergeCommit), showBool(repo.AllowSquashMerge), showBool(repo.AllowRebaseMerge))
 	}
 }
 
@@ -396,5 +396,66 @@ func TestGitHub_GetRepository_TS_02_6(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(errAuth.Error()), "private") {
 		t.Errorf("expected auth error not to contain 'private', got %s", errAuth.Error())
+	}
+}
+
+// GitHub gives the merge settings only to a credential that may administer
+// the repository: each is reported as the forge gives it, and a member the
+// answer leaves out is not reported.
+func TestGitHubGetRepository_ReportsMergeSettingsAsTheForgeGivesThem(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		answer                string
+		merge, squash, rebase *bool
+	}{
+		{"all allowed", `"allow_merge_commit": true, "allow_squash_merge": true, "allow_rebase_merge": true`, new(true), new(true), new(true)},
+		{"none allowed", `"allow_merge_commit": false, "allow_squash_merge": false, "allow_rebase_merge": false`, new(false), new(false), new(false)},
+		{"one left out", `"allow_merge_commit": true, "allow_squash_merge": false`, new(true), new(false), nil},
+		{"none reported", `"private": false`, nil, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := recordingServer(t, func(request) (int, string) {
+				return http.StatusOK, `{"full_name": "o/r", "default_branch": "main", ` + tc.answer + `}`
+			})
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+			r, err := c.GetRepository(context.Background(), Repo{Owner: "o", Name: "r"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !sameBool(r.AllowMergeCommit, tc.merge) || !sameBool(r.AllowSquashMerge, tc.squash) || !sameBool(r.AllowRebaseMerge, tc.rebase) {
+				t.Errorf("merge settings = %s/%s/%s, want %s/%s/%s",
+					showBool(r.AllowMergeCommit), showBool(r.AllowSquashMerge), showBool(r.AllowRebaseMerge),
+					showBool(tc.merge), showBool(tc.squash), showBool(tc.rebase))
+			}
+		})
+	}
+}
+
+// An answer without permissions, as GitHub gives an anonymous read, was
+// answered all the same: the repository is readable, and nothing more is
+// known. An answer with permissions is reported as it is.
+func TestGitHubGetRepository_ReportsPullAllowedWhenTheAnswerHasNoPermissions(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer string
+		want   RepoPermissions
+	}{
+		{"no permissions", ``, RepoPermissions{Pull: true}},
+		{"push and pull", `, "permissions": {"pull": true, "push": true, "admin": false}`, RepoPermissions{Pull: true, Push: true}},
+		{"nothing", `, "permissions": {"pull": false, "push": false, "admin": false}`, RepoPermissions{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := recordingServer(t, func(request) (int, string) {
+				return http.StatusOK, `{"full_name": "o/r", "default_branch": "main"` + tc.answer + `}`
+			})
+			c := newTestGitHubClient(Config{APIURL: srv.URL})
+			r, err := c.GetRepository(context.Background(), Repo{Owner: "o", Name: "r"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Permissions != tc.want {
+				t.Errorf("permissions = %+v, want %+v", r.Permissions, tc.want)
+			}
+		})
 	}
 }

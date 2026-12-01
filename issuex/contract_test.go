@@ -179,3 +179,36 @@ func TestGitLab_AddLabelsSendsNothingWhenThereAreNone(t *testing.T) {
 		t.Errorf("AddLabels sent %+v, want one PUT with add_labels=bug,ui", rec.all())
 	}
 }
+
+// The default merge method treats a setting the forge does not report as not
+// allowed, so it chooses as it did when such a setting read false.
+func TestGitHub_MergePullRequestTreatsAnUnreportedSettingAsNotAllowed(t *testing.T) {
+	ref := IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 10}
+	for _, tc := range []struct{ allow, want string }{
+		{`{"allow_squash_merge": true}`, "squash"},
+		{`{}`, ""},
+		{`{"allow_merge_commit": false, "allow_rebase_merge": true}`, "rebase"},
+		{`{"allow_merge_commit": true}`, "merge"},
+	} {
+		t.Run(tc.allow, func(t *testing.T) {
+			srv, rec := recordingServer(t, func(r request) (int, string) {
+				if r.Method == http.MethodGet {
+					return http.StatusOK, tc.allow
+				}
+				return http.StatusOK, `{"merged": true, "sha": "abc"}`
+			})
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+			if _, err := c.MergePullRequest(context.Background(), ref, MergeOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			puts := rec.find(http.MethodPut, "/repos/o/r/pulls/10/merge")
+			if len(puts) != 1 {
+				t.Fatalf("got %d merges, want 1", len(puts))
+			}
+			got, sent := puts[0].Body["merge_method"]
+			if tc.want == "" && sent || tc.want != "" && got != tc.want {
+				t.Errorf("merge_method = %v (sent %v), want %q", got, sent, tc.want)
+			}
+		})
+	}
+}

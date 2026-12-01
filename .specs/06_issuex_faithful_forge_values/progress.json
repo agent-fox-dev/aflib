@@ -3,11 +3,122 @@
   "spec_id": "06",
   "spec_name": "issuex_faithful_forge_values",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-12-01T08:11:23Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubGetRepository_ReportsMergeSettingsAsTheForgeGivesThem",
+              "failed": {
+                "at": "2026-12-01T08:10:33Z",
+                "tree": "d77be3cf631285535c638a29cf02b6959c8ab894"
+              },
+              "passed": {
+                "at": "2026-12-01T08:11:22Z",
+                "tree": "bcfb7a4cea792ad6dea1d3b244169642364efec3"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabGetRepository_ReportsMergeSettingsFromMergeMethodAndSquashOption",
+              "failed": {
+                "at": "2026-12-01T08:10:33Z",
+                "tree": "d77be3cf631285535c638a29cf02b6959c8ab894"
+              },
+              "passed": {
+                "at": "2026-12-01T08:11:22Z",
+                "tree": "bcfb7a4cea792ad6dea1d3b244169642364efec3"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabGetRepository_ReportsMergeSettingsFromMergeMethodAndSquashOption",
+              "failed": {
+                "at": "2026-12-01T08:10:33Z",
+                "tree": "d77be3cf631285535c638a29cf02b6959c8ab894"
+              },
+              "passed": {
+                "at": "2026-12-01T08:11:22Z",
+                "tree": "bcfb7a4cea792ad6dea1d3b244169642364efec3"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "no_red": "the behaviour already exists: the default method chose merge, squash, rebase or none from settings that read false when absent, and the change keeps that choice for a setting that is not reported",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHub_MergePullRequestTreatsAnUnreportedSettingAsNotAllowed",
+              "passed": {
+                "at": "2026-12-01T08:11:22Z",
+                "tree": "bcfb7a4cea792ad6dea1d3b244169642364efec3"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestReadRepositoryWritesOnlyTheReportedMergeSettings",
+              "failed": {
+                "at": "2026-12-01T08:10:33Z",
+                "tree": "d77be3cf631285535c638a29cf02b6959c8ab894"
+              },
+              "passed": {
+                "at": "2026-12-01T08:11:22Z",
+                "tree": "bcfb7a4cea792ad6dea1d3b244169642364efec3"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubGetRepository_ReportsPullAllowedWhenTheAnswerHasNoPermissions",
+              "failed": {
+                "at": "2026-12-01T08:10:33Z",
+                "tree": "d77be3cf631285535c638a29cf02b6959c8ab894"
+              },
+              "passed": {
+                "at": "2026-12-01T08:11:22Z",
+                "tree": "bcfb7a4cea792ad6dea1d3b244169642364efec3"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabGetRepository_IsPrivateUnlessPublic",
+              "failed": {
+                "at": "2026-12-01T08:10:33Z",
+                "tree": "d77be3cf631285535c638a29cf02b6959c8ab894"
+              },
+              "passed": {
+                "at": "2026-12-01T08:11:22Z",
+                "tree": "bcfb7a4cea792ad6dea1d3b244169642364efec3"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,
