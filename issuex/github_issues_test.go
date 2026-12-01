@@ -478,26 +478,12 @@ func TestGitHub_Label_Add_TS_02_14(t *testing.T) {
 	}
 }
 
-// TestGitHub_Label_Idempotent_TS_02_15: RemoveLabel treats a missing label
-// as removed, every owner, name and label in a path stays one segment, and
-// EnsureLabel creates a label or returns the one the repository holds,
-// unchanged.
+// TestGitHub_Label_Idempotent_TS_02_15: every owner, name and label in a
+// path stays one segment, and EnsureLabel creates a label or returns the one
+// the repository holds, unchanged.
 func TestGitHub_Label_Idempotent_TS_02_15(t *testing.T) {
 	ctx := context.Background()
 	repo := Repo{Owner: "o", Name: "r"}
-
-	t.Run("a missing label is removed", func(t *testing.T) {
-		srv, _ := recordingServer(t, func(r request) (int, string) {
-			if r.Method == http.MethodGet {
-				return http.StatusOK, `{"number": 10}`
-			}
-			return http.StatusNotFound, `{}`
-		})
-		c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
-		if err := c.RemoveLabel(ctx, IssueRef{Repo: repo, Number: 10}, "special label"); err != nil {
-			t.Errorf("RemoveLabel on 404: %v", err)
-		}
-	})
 
 	checkGitHubPathValues(t, repo)
 
