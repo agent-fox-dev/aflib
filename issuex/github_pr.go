@@ -100,9 +100,48 @@ type ghCheckRun struct {
 	Conclusion string `json:"conclusion"`
 	HTMLURL    string `json:"html_url"`
 	Output     struct {
-		Title   string `json:"title"`
 		Summary string `json:"summary"`
 	} `json:"output"`
+}
+
+// githubCheckRun is a GitHub check run's status and conclusion in the
+// vocabulary every forge's check runs share. in_progress and completed are
+// themselves, and every other status (queued, waiting, requested, pending)
+// is queued. A completed run's success, failure, neutral, cancelled and
+// skipped are themselves, timed_out, action_required and startup_failure are
+// failure, stale is cancelled, and any other conclusion, or none, is "". A
+// run that has not completed has no conclusion.
+func githubCheckRun(status, conclusion string) (string, string) {
+	switch status {
+	case "in_progress":
+		return status, ""
+	case "completed":
+	default:
+		return "queued", ""
+	}
+	switch conclusion {
+	case "success", "failure", "neutral", "cancelled", "skipped":
+		return status, conclusion
+	case "timed_out", "action_required", "startup_failure":
+		return status, "failure"
+	case "stale":
+		return status, "cancelled"
+	}
+	return status, ""
+}
+
+// isCommitID reports whether s is a full commit id, 40 (SHA-1) or 64
+// (SHA-256) lower-case hex digits: what a check-run position may carry.
+func isCommitID(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 type ghReview struct {
@@ -213,17 +252,25 @@ func (c *githubClient) ClosePullRequest(ctx context.Context, ref IssueRef) error
 // ListCheckRuns reads one page of the check runs of the pull request's head
 // commit. The first page reads the head and its position carries the
 // commit, so a later page lists that commit's runs however the head has
-// moved since, and never reads the head again.
+// moved since, and never reads the head again. A pull request whose head the
+// forge does not give has no check runs, and a position whose head is not a
+// full commit id is refused before anything is sent.
 func (c *githubClient) ListCheckRuns(ctx context.Context, ref IssueRef, page Page) (List[CheckRun], error) {
 	ref.Repo = ref.Repo.or(c.repo)
 	pos, err := startPage(githubThreadScope("check_runs", ref), page)
 	if err != nil {
 		return List[CheckRun]{}, err
 	}
+	if page.Position != "" && !isCommitID(pos.Extra) {
+		return List[CheckRun]{}, fmt.Errorf("%w: the page position names no full commit id", ErrInvalidRequest)
+	}
 	if pos.Extra == "" {
 		pr, err := c.ReadPullRequest(ctx, ref)
 		if err != nil {
 			return List[CheckRun]{}, err
+		}
+		if pr.HeadSHA == "" {
+			return List[CheckRun]{Items: []CheckRun{}}, nil
 		}
 		pos.Extra = pr.HeadSHA
 	}
@@ -235,15 +282,12 @@ func (c *githubClient) ListCheckRuns(ctx context.Context, ref IssueRef, page Pag
 	}
 	checks := make([]CheckRun, len(batch.CheckRuns))
 	for i, cr := range batch.CheckRuns {
-		summary := cr.Output.Summary
-		if summary == "" {
-			summary = cr.Output.Title
-		}
+		status, conclusion := githubCheckRun(cr.Status, cr.Conclusion)
 		checks[i] = CheckRun{
 			Name:       cr.Name,
-			Status:     cr.Status,
-			Conclusion: cr.Conclusion,
-			Summary:    summary,
+			Status:     status,
+			Conclusion: conclusion,
+			Summary:    cr.Output.Summary,
 			URL:        cr.HTMLURL,
 		}
 	}

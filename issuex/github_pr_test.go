@@ -183,25 +183,28 @@ func TestGitHub_PR_Files_State_Close_TS_02_18(t *testing.T) {
 // Verifies: 02-REQ-6.1, 02-REQ-6.2, 02-REQ-6.3
 func TestGitHub_PR_CI_Reviews_Comment_TS_02_19(t *testing.T) {
 	rec := &recorder{}
+	// The heads are full commit ids, as GitHub gives them: a position names
+	// one, and one that is not is refused.
+	aaa, bbb, noRuns := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	var head atomic.Value
-	head.Store("aaa")
+	head.Store(aaa)
 	runs := func(sha string, n int) http.Handler {
-		return listHandler(ForgeTypeGitHub, jsonItems(1, n, `{"name": "`+sha+` %d", "status": "completed", "conclusion": "success", "output": {"summary": "Passed"}, "html_url": "https://ci/1"}`), 0, rec)
+		return listHandler(ForgeTypeGitHub, jsonItems(1, n, `{"name": "`+sha[:3]+` %d", "status": "completed", "conclusion": "success", "output": {"summary": "Passed"}, "html_url": "https://ci/1"}`), 0, rec)
 	}
 	// Five reviews, submitted a day apart; GitHub lists them oldest first.
 	reviews := jsonItems(1, 5, `{"user": {"login": "eve"}, "state": "CHANGES_REQUESTED", "body": "review %[1]d", "submitted_at": "2025-01-0%[1]dT00:00:00Z"}`)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/o/r/pulls/{n}", func(w http.ResponseWriter, r *http.Request) {
 		rec.record(request{Method: r.Method, Path: r.URL.Path})
-		sha := "none" // pull request 8 has no check runs
+		sha := noRuns // pull request 8 has no check runs
 		if r.PathValue("n") == "7" {
 			sha = head.Load().(string)
 		}
 		fmt.Fprintf(w, `{"number": %s, "head": {"sha": %q}}`, r.PathValue("n"), sha)
 	})
-	mux.Handle("GET /repos/o/r/commits/aaa/check-runs", runs("aaa", 3))
-	mux.Handle("GET /repos/o/r/commits/bbb/check-runs", runs("bbb", 3))
-	mux.Handle("GET /repos/o/r/commits/none/check-runs", runs("none", 0))
+	mux.Handle("GET /repos/o/r/commits/"+aaa+"/check-runs", runs(aaa, 3))
+	mux.Handle("GET /repos/o/r/commits/"+bbb+"/check-runs", runs(bbb, 3))
+	mux.Handle("GET /repos/o/r/commits/"+noRuns+"/check-runs", runs(noRuns, 0))
 	mux.Handle("GET /repos/o/r/pulls/7/reviews", listHandler(ForgeTypeGitHub, reviews, 0, rec))
 	mux.HandleFunc("POST /repos/o/r/pulls/7/reviews", func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -231,20 +234,20 @@ func TestGitHub_PR_CI_Reviews_Comment_TS_02_19(t *testing.T) {
 	if ch := first.Items[0]; ch.Name != "aaa 1" || ch.Conclusion != "success" || ch.Summary != "Passed" || ch.URL != "https://ci/1" {
 		t.Errorf("first check run %+v, want aaa 1, success, Passed", ch)
 	}
-	if n := len(rec.find(http.MethodGet, "/repos/o/r/commits/aaa/check-runs")); n != 1 {
+	if n := len(rec.find(http.MethodGet, "/repos/o/r/commits/"+aaa+"/check-runs")); n != 1 {
 		t.Errorf("the forge was asked %d times for the check runs of aaa, want 1", n)
 	}
 
 	// The head moves to bbb: the next page is still aaa's, and the head is
 	// not read again.
-	head.Store("bbb")
+	head.Store(bbb)
 	before := len(rec.all())
 	second, err := c.ListCheckRuns(ctx, ref, Page{Size: 2, Position: first.Next})
 	if err != nil || len(second.Items) != 1 || second.Items[0].Name != "aaa 3" || second.Next != "" {
 		t.Errorf("the next page = %+v, %v; want aaa 3 and no next position", second, err)
 	}
 	for _, q := range rec.all()[before:] {
-		if q.Path != "/repos/o/r/commits/aaa/check-runs" {
+		if q.Path != "/repos/o/r/commits/"+aaa+"/check-runs" {
 			t.Errorf("the next page sent %s %s, want only the check runs of aaa", q.Method, q.Path)
 		}
 	}
@@ -435,5 +438,92 @@ func TestGitHubListChangedFiles_ReportsOneOfFourStatuses(t *testing.T) {
 				t.Errorf("status %q is reported %+v, want %q", tc.status, l.Items, tc.want)
 			}
 		})
+	}
+}
+
+// A check run's status is queued, in_progress or completed, and a completed
+// run's conclusion one of success, failure, cancelled, skipped, neutral or
+// "": GitHub's other words are mapped onto them, and a run that has not
+// completed has no conclusion.
+func TestGitHubListCheckRuns_ReportsOneVocabulary(t *testing.T) {
+	cases := []struct{ status, conclusion, wantStatus, wantConclusion string }{
+		{"queued", "null", "queued", ""},
+		{"waiting", "null", "queued", ""},
+		{"requested", "null", "queued", ""},
+		{"pending", "null", "queued", ""},
+		{"in_progress", "null", "in_progress", ""},
+		{"in_progress", `"success"`, "in_progress", ""},
+		{"completed", `"success"`, "completed", "success"},
+		{"completed", `"failure"`, "completed", "failure"},
+		{"completed", `"neutral"`, "completed", "neutral"},
+		{"completed", `"cancelled"`, "completed", "cancelled"},
+		{"completed", `"skipped"`, "completed", "skipped"},
+		{"completed", `"timed_out"`, "completed", "failure"},
+		{"completed", `"action_required"`, "completed", "failure"},
+		{"completed", `"startup_failure"`, "completed", "failure"},
+		{"completed", `"stale"`, "completed", "cancelled"},
+		{"completed", `"other"`, "completed", ""},
+		{"completed", "null", "completed", ""},
+	}
+	runs := make([]string, len(cases))
+	for i, tc := range cases {
+		runs[i] = fmt.Sprintf(`{"name": "run %d", "status": %q, "conclusion": %s}`, i, tc.status, tc.conclusion)
+	}
+	srv, _ := recordingServer(t, func(r request) (int, string) {
+		if strings.HasSuffix(r.Path, "/check-runs") {
+			return http.StatusOK, `{"check_runs": [` + strings.Join(runs, ",") + `]}`
+		}
+		return http.StatusOK, `{"number": 3, "head": {"sha": "` + strings.Repeat("a", 40) + `"}}`
+	})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+	l, err := c.ListCheckRuns(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 3}, Page{Size: 100})
+	if err != nil || len(l.Items) != len(cases) {
+		t.Fatalf("ListCheckRuns = %+v, %v", l, err)
+	}
+	for i, tc := range cases {
+		if got := l.Items[i]; got.Status != tc.wantStatus || got.Conclusion != tc.wantConclusion {
+			t.Errorf("(%s, %s) is reported (%s, %q), want (%s, %q)", tc.status, tc.conclusion, got.Status, got.Conclusion, tc.wantStatus, tc.wantConclusion)
+		}
+	}
+}
+
+// A check run's summary is the forge's own: GitHub's output.summary, never
+// its title.
+func TestGitHubListCheckRuns_ReportsTheForgesOwnSummary(t *testing.T) {
+	for _, tc := range []struct{ name, output, want string }{
+		{"a summary", `{"title": "t", "summary": "s"}`, "s"},
+		{"a title only", `{"title": "t", "summary": ""}`, ""},
+		{"a null summary", `{"title": "t", "summary": null}`, ""},
+		{"no output", `null`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := recordingServer(t, func(r request) (int, string) {
+				if strings.HasSuffix(r.Path, "/check-runs") {
+					return http.StatusOK, `{"check_runs": [{"name": "ci", "status": "completed", "conclusion": "success", "output": ` + tc.output + `}]}`
+				}
+				return http.StatusOK, `{"number": 3, "head": {"sha": "` + strings.Repeat("a", 40) + `"}}`
+			})
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+			l, err := c.ListCheckRuns(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 3}, Page{Size: 100})
+			if err != nil || len(l.Items) != 1 || l.Items[0].Summary != tc.want {
+				t.Errorf("ListCheckRuns = %+v, %v; want summary %q", l, err, tc.want)
+			}
+		})
+	}
+}
+
+// A pull request whose head commit GitHub does not give has no check runs,
+// and nothing is asked after the pull request read.
+func TestGitHubListCheckRuns_WithoutAHeadCommitSendsNothingMore(t *testing.T) {
+	srv, rec := recordingServer(t, func(request) (int, string) {
+		return http.StatusOK, `{"number": 3, "head": {"ref": "x"}}`
+	})
+	c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+	l, err := c.ListCheckRuns(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 3}, Page{Size: 10})
+	if err != nil || len(l.Items) != 0 || l.Next != "" {
+		t.Errorf("ListCheckRuns = %+v, %v; want no runs, no next position", l, err)
+	}
+	if got := rec.all(); len(got) != 1 || got[0].Method != http.MethodGet || got[0].Path != "/repos/o/r/pulls/3" {
+		t.Errorf("the forge received %+v, want only the pull request read", got)
 	}
 }

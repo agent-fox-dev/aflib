@@ -3,7 +3,7 @@
   "spec_id": "06",
   "spec_name": "issuex_faithful_forge_values",
   "schema_version": 3,
-  "updated_at": "2026-12-01T08:14:12Z",
+  "updated_at": "2026-12-01T08:16:45Z",
   "tasks": [
     {
       "id": 1,
@@ -311,7 +311,132 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubListCheckRuns_ReportsOneVocabulary",
+              "failed": {
+                "at": "2026-12-01T08:15:38Z",
+                "tree": "a182fefce72d6dc5d8951a2f38a3ea0bdc259383"
+              },
+              "passed": {
+                "at": "2026-12-01T08:16:44Z",
+                "tree": "06d27c61ac1d7189882e10f76eed8677269f895e"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubListCheckRuns_ReportsOneVocabulary",
+              "failed": {
+                "at": "2026-12-01T08:15:38Z",
+                "tree": "a182fefce72d6dc5d8951a2f38a3ea0bdc259383"
+              },
+              "passed": {
+                "at": "2026-12-01T08:16:44Z",
+                "tree": "06d27c61ac1d7189882e10f76eed8677269f895e"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.3",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabListCheckRuns_ReportsOneVocabulary",
+              "failed": {
+                "at": "2026-12-01T08:15:38Z",
+                "tree": "a182fefce72d6dc5d8951a2f38a3ea0bdc259383"
+              },
+              "passed": {
+                "at": "2026-12-01T08:16:44Z",
+                "tree": "06d27c61ac1d7189882e10f76eed8677269f895e"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.4",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubListCheckRuns_ReportsTheForgesOwnSummary",
+              "failed": {
+                "at": "2026-12-01T08:15:38Z",
+                "tree": "a182fefce72d6dc5d8951a2f38a3ea0bdc259383"
+              },
+              "passed": {
+                "at": "2026-12-01T08:16:44Z",
+                "tree": "06d27c61ac1d7189882e10f76eed8677269f895e"
+              }
+            },
+            {
+              "test": "./issuex:TestGitLabListCheckRuns_ReportsOneVocabulary",
+              "failed": {
+                "at": "2026-12-01T08:15:38Z",
+                "tree": "a182fefce72d6dc5d8951a2f38a3ea0bdc259383"
+              },
+              "passed": {
+                "at": "2026-12-01T08:16:44Z",
+                "tree": "06d27c61ac1d7189882e10f76eed8677269f895e"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.5",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubListCheckRuns_WithoutAHeadCommitSendsNothingMore",
+              "failed": {
+                "at": "2026-12-01T08:15:38Z",
+                "tree": "a182fefce72d6dc5d8951a2f38a3ea0bdc259383"
+              },
+              "passed": {
+                "at": "2026-12-01T08:16:44Z",
+                "tree": "06d27c61ac1d7189882e10f76eed8677269f895e"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.6",
+          "tests": [
+            {
+              "test": "./issuex:TestListCheckRuns_RefusesAPositionWhoseHeadOrPipelineIsNotOne",
+              "failed": {
+                "at": "2026-12-01T08:15:38Z",
+                "tree": "a182fefce72d6dc5d8951a2f38a3ea0bdc259383"
+              },
+              "passed": {
+                "at": "2026-12-01T08:16:44Z",
+                "tree": "06d27c61ac1d7189882e10f76eed8677269f895e"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.7",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestGitLabReadCountsChecksByTheirValues",
+              "failed": {
+                "at": "2026-12-01T08:15:38Z",
+                "tree": "a182fefce72d6dc5d8951a2f38a3ea0bdc259383"
+              },
+              "passed": {
+                "at": "2026-12-01T08:16:44Z",
+                "tree": "06d27c61ac1d7189882e10f76eed8677269f895e"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 5,

@@ -117,49 +117,58 @@ type gitlabPipeline struct {
 }
 
 type gitlabJob struct {
-	ID            int    `json:"id"`
-	Name          string `json:"name"`
-	Stage         string `json:"stage"`
-	Status        string `json:"status"`
-	FailureReason string `json:"failure_reason"`
-	WebURL        string `json:"web_url"`
+	ID           int    `json:"id"`
+	Name         string `json:"name"`
+	Stage        string `json:"stage"`
+	Status       string `json:"status"`
+	AllowFailure bool   `json:"allow_failure"`
+	WebURL       string `json:"web_url"`
 }
 
-// toCheckRun maps the job's status to a check run's status and conclusion.
+// toCheckRun is the job as a check run in the vocabulary every forge's
+// check runs share: running is in_progress; success, failed, canceled and
+// skipped are completed with conclusion success, failure, cancelled and
+// skipped, a failed job allowed to fail neutral; every other status
+// (created, pending, preparing, waiting_for_resource, manual, scheduled and
+// any status GitLab adds) is queued. GitLab gives a job no summary.
 func (job gitlabJob) toCheckRun() CheckRun {
-	var status string
-	var conclusion string
+	status, conclusion := "queued", ""
 	switch strings.ToLower(strings.TrimSpace(job.Status)) {
-	case "running", "pending", "created":
+	case "running":
 		status = "in_progress"
 	case "success":
-		status = "completed"
-		conclusion = "success"
+		status, conclusion = "completed", "success"
 	case "failed":
-		status = "completed"
-		conclusion = "failure"
+		status, conclusion = "completed", "failure"
+		if job.AllowFailure {
+			conclusion = "neutral"
+		}
 	case "canceled":
-		status = "completed"
-		conclusion = "cancelled"
+		status, conclusion = "completed", "cancelled"
 	case "skipped":
-		status = "completed"
-		conclusion = "skipped"
-	default:
-		status = "in_progress"
+		status, conclusion = "completed", "skipped"
 	}
-
-	summary := fmt.Sprintf("%s: %s", job.Stage, job.Status)
-	if job.FailureReason != "" {
-		summary = fmt.Sprintf("%s: %s (%s)", job.Stage, job.Status, job.FailureReason)
-	}
-
 	return CheckRun{
 		Name:       job.Name,
 		Status:     status,
 		Conclusion: conclusion,
-		Summary:    summary,
 		URL:        job.WebURL,
 	}
+}
+
+// isPipelineID reports whether s is a pipeline id as GitLab gives one: a
+// positive decimal integer without sign or leading zero, what a check-run
+// position may carry.
+func isPipelineID(s string) bool {
+	if s == "" || s[0] == '0' {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 type gitlabApprovalsResponse struct {
@@ -276,12 +285,16 @@ func (c *gitlabClient) ClosePullRequest(ctx context.Context, ref IssueRef) error
 // and its position carries it, so a later page lists that pipeline's jobs
 // however many pipelines have started since, and never reads the merge
 // request's pipelines again. A merge request without a pipeline has no check
-// runs.
+// runs, and a position whose pipeline is not a pipeline id is refused before
+// anything is sent.
 func (c *gitlabClient) ListCheckRuns(ctx context.Context, ref IssueRef, page Page) (List[CheckRun], error) {
 	ref.Repo = ref.Repo.or(c.repo)
 	pos, err := startPage(threadScope("check_runs", ref), page)
 	if err != nil {
 		return List[CheckRun]{}, err
+	}
+	if page.Position != "" && !isPipelineID(pos.Extra) {
+		return List[CheckRun]{}, fmt.Errorf("%w: the page position names no pipeline", ErrInvalidRequest)
 	}
 	if pos.Extra == "" {
 		path := fmt.Sprintf("/projects/%s/merge_requests/%d/pipelines?per_page=1", projectPath(ref.Repo), ref.Number)

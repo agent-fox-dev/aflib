@@ -288,8 +288,8 @@ func TestGitLab_CI_GetCIChecks_TS_03_22(t *testing.T) {
 	if err != nil || len(second.Items) != 1 || second.Next != "" {
 		t.Fatalf("the next page = %+v, %v; want one check and no next position", second, err)
 	}
-	if ch := second.Items[0]; ch.Name != "deploy" || ch.Status != "completed" || ch.Conclusion != "failure" || !strings.Contains(ch.Summary, "script_failure") {
-		t.Errorf("third check %+v, want deploy, completed, failure, script_failure", ch)
+	if ch := second.Items[0]; ch.Name != "deploy" || ch.Status != "completed" || ch.Conclusion != "failure" || ch.Summary != "" {
+		t.Errorf("third check %+v, want deploy, completed, failure and no summary", ch)
 	}
 	for _, q := range rec.all()[before:] {
 		if q.Path != "/api/v4/projects/org/repo/pipelines/101/jobs" {
@@ -588,5 +588,55 @@ func TestGitLabChangedFile_CountsEveryLineButTheFileHeaders(t *testing.T) {
 				t.Errorf("+%d -%d, want +%d -%d", f.Additions, f.Deletions, tc.add, tc.del)
 			}
 		})
+	}
+}
+
+// A job of the latest pipeline is a check run in the vocabulary every forge
+// shares: running is in progress, a finished job completed with its
+// conclusion (a failed job allowed to fail neutral), and every job that has
+// not started queued.
+func TestGitLabListCheckRuns_ReportsOneVocabulary(t *testing.T) {
+	cases := []struct {
+		status                     string
+		allowFailure               bool
+		wantStatus, wantConclusion string
+	}{
+		{"running", false, "in_progress", ""},
+		{"success", false, "completed", "success"},
+		{"failed", false, "completed", "failure"},
+		{"failed", true, "completed", "neutral"},
+		{"canceled", false, "completed", "cancelled"},
+		{"skipped", false, "completed", "skipped"},
+		{"created", false, "queued", ""},
+		{"pending", false, "queued", ""},
+		{"preparing", false, "queued", ""},
+		{"waiting_for_resource", false, "queued", ""},
+		{"manual", false, "queued", ""},
+		{"scheduled", false, "queued", ""},
+		{"new_status", false, "queued", ""},
+	}
+	jobs := make([]string, len(cases))
+	for i, tc := range cases {
+		jobs[i] = fmt.Sprintf(`{"id": %d, "name": "job %d", "stage": "test", "status": %q, "allow_failure": %v, "failure_reason": "script_failure"}`, i+1, i, tc.status, tc.allowFailure)
+	}
+	srv, _ := recordingServer(t, func(r request) (int, string) {
+		if strings.HasSuffix(r.Path, "/jobs") {
+			return http.StatusOK, `[` + strings.Join(jobs, ",") + `]`
+		}
+		return http.StatusOK, `[{"id": 9}]`
+	})
+	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+	l, err := c.ListCheckRuns(context.Background(), IssueRef{Repo: Repo{Owner: "g", Name: "p"}, Number: 5, IsPullRequest: true}, Page{Size: 100})
+	if err != nil || len(l.Items) != len(cases) {
+		t.Fatalf("ListCheckRuns = %+v, %v", l, err)
+	}
+	for i, tc := range cases {
+		got := l.Items[i]
+		if got.Status != tc.wantStatus || got.Conclusion != tc.wantConclusion {
+			t.Errorf("(%s, allow_failure %v) is reported (%s, %q), want (%s, %q)", tc.status, tc.allowFailure, got.Status, got.Conclusion, tc.wantStatus, tc.wantConclusion)
+		}
+		if got.Summary != "" {
+			t.Errorf("job %s has summary %q; GitLab gives a job none", got.Name, got.Summary)
+		}
 	}
 }

@@ -211,3 +211,25 @@ func TestGitLabReadWritesTheCommentsIDAndUpdateTime(t *testing.T) {
 		t.Errorf("comments %+v, want id 1 updated 2026-10-03T10:00:00Z", cs)
 	}
 }
+
+// The summary counts the checks by the values every forge shares: a pending
+// job is queued, and a failed job allowed to fail neutral.
+func TestGitLabReadCountsChecksByTheirValues(t *testing.T) {
+	f := newFakeForge(t)
+	gitlabEnv(t, f, "tok")
+	f.on("GET", glProject+"/merge_requests/5", 200, glMR(5, "opened"))
+	f.on("GET", glProject+"/merge_requests/5/notes", 200, []any{})
+	f.on("GET", glProject+"/merge_requests/5/pipelines", 200, []any{map[string]any{"id": 9}})
+	f.onFunc("GET", glProject+"/pipelines/9/jobs", paged(true, []any{
+		map[string]any{"id": 1, "name": "build", "stage": "build", "status": "running"},
+		map[string]any{"id": 2, "name": "test", "stage": "test", "status": "pending"},
+		map[string]any{"id": 3, "name": "lint", "stage": "test", "status": "failed", "allow_failure": true},
+	}))
+	o := runIssue(t, "", "g/s/p!5", "--checks")
+	if o.code != 0 {
+		t.Fatalf("exit %d: %s", o.code, o.stdout)
+	}
+	if want := "checks: 1 in_progress, 1 queued, 1 neutral"; !strings.Contains(o.env.Summary, want) {
+		t.Errorf("summary %q, want it to hold %q", o.env.Summary, want)
+	}
+}
