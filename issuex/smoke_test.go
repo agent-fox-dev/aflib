@@ -320,6 +320,50 @@ func TestSmoke_AServerReadsMergeSettingsTheForgeDoesNotReport(t *testing.T) {
 	}
 }
 
+// A server ensures a label the repository holds, with a credential that may
+// read labels but not create them: on both forges the label is returned as
+// held, its colour six lower-case hex digits, and no create is sent.
+func TestSmoke_AServerEnsuresALabelItMayNotCreate(t *testing.T) {
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost:
+			posts.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message": "403 Forbidden"}`))
+		case r.URL.Path == "/repos/o/r/labels/bug":
+			_, _ = w.Write([]byte(`{"name": "bug", "color": "FF0000", "description": "held"}`))
+		case r.URL.EscapedPath() == "/api/v4/projects/g%2Fp/labels/bug":
+			_, _ = w.Write([]byte(`{"id": 7, "name": "bug", "color": "#FF0000", "description": "held"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		cfg  issuex.Config
+		repo issuex.Repo
+	}{
+		{issuex.Config{Forge: issuex.ForgeTypeGitHub, APIURL: srv.URL, Token: "tok"}, issuex.Repo{Owner: "o", Name: "r"}},
+		{issuex.Config{Forge: issuex.ForgeTypeGitLab, APIURL: srv.URL + "/api/v4", Token: "tok"}, issuex.Repo{Owner: "g", Name: "p"}},
+	} {
+		c, err := issuex.New(tc.cfg)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		l, existed, err := c.EnsureLabel(context.Background(), tc.repo, issuex.Label{Name: "bug", Color: "ff0000"})
+		if err != nil || !existed || l != (issuex.Label{Name: "bug", Color: "ff0000", Description: "held"}) {
+			t.Errorf("%s: EnsureLabel = %+v, %v, %v; want the held label, ff0000, true", tc.cfg.Forge, l, existed, err)
+		}
+		_ = c.Close()
+	}
+	if n := posts.Load(); n != 0 {
+		t.Errorf("the forge received %d creates, want none", n)
+	}
+}
+
 // TestSmoke_GitHubIssueLifecycle_TS_02_25 verifies TS-02-25:
 // GitHub issue creation, reading with comments, and closing with comment end-to-end flow.
 // Verifies: 02-PATH-1

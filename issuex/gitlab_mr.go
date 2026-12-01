@@ -320,49 +320,85 @@ func (c *gitlabClient) ListCheckRuns(ctx context.Context, ref IssueRef, page Pag
 	return List[CheckRun]{Items: checks, Next: pos.next(len(jobs), gitlabHasNextPage(resp))}, nil
 }
 
-// reviewNotes is the Extra of a review position past the approvals. Before
-// it, Extra is how many approvals earlier pages listed.
-const reviewNotes = "notes"
+// reviewNotes is the prefix of the Extra of a review position in its notes,
+// followed by the size of the note pages it reads. Before the notes, Extra
+// is how many approvals earlier pages listed.
+const reviewNotes = "notes:"
 
 // ListReviews reads one page of a merge request's reviews: first its
 // approvals, which carry no time, then its notes that are not system notes,
 // oldest first. The approvals are one answer the forge does not page, so
-// their pages are cut from it and hold approvals only; the notes' pages are
-// the forge's, and hold fewer than the page's size where system notes are
-// left out.
+// their pages are cut from it, size to a page. The page where they end is
+// filled with the notes of the first note page of the places left (L), and
+// the notes continue in pages of L, so no page holds more than its size.
+// When the approvals fill their last page exactly, a next page is named only
+// when the merge request has a note, and the notes continue in pages of the
+// page size. A note page holds fewer reviews than its size where system
+// notes are left out.
 func (c *gitlabClient) ListReviews(ctx context.Context, ref IssueRef, page Page) (List[Review], error) {
 	ref.Repo = ref.Repo.or(c.repo)
 	pos, err := startPage(threadScope("reviews", ref), page)
 	if err != nil {
 		return List[Review]{}, err
 	}
-	if pos.Extra != reviewNotes {
-		approvals, err := c.approvals(ctx, ref)
-		if err != nil {
-			return List[Review]{}, err
+	if size, ok := strings.CutPrefix(pos.Extra, reviewNotes); ok {
+		n, err := strconv.Atoi(size)
+		if err != nil || n < 1 || n > pos.Size || strconv.Itoa(n) != size {
+			return List[Review]{}, fmt.Errorf("%w: the page position names no note page size", ErrInvalidRequest)
 		}
-		listed, _ := strconv.Atoi(pos.Extra)
-		if rest := approvals[min(listed, len(approvals)):]; len(rest) > 0 {
-			n := min(len(rest), pos.Size)
-			next := pos
-			next.Extra = strconv.Itoa(listed + n)
-			if n == len(rest) {
-				next.Extra = reviewNotes
-			}
-			return List[Review]{Items: rest[:n], Next: next.String()}, nil
-		}
-		pos.Extra = reviewNotes
+		return c.reviewNotes(ctx, ref, pos, n, nil)
 	}
 
-	path := fmt.Sprintf("/projects/%s/merge_requests/%d/notes?per_page=%d&page=%d&sort=asc&order_by=created_at",
-		projectPath(ref.Repo), ref.Number, pos.Size, pos.Page)
-	var notes []gitlabNote
-	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &notes)
+	listed := 0
+	if pos.Extra != "" {
+		n, err := strconv.Atoi(pos.Extra)
+		if err != nil || n < 1 || strconv.Itoa(n) != pos.Extra {
+			return List[Review]{}, fmt.Errorf("%w: the page position names no count of approvals", ErrInvalidRequest)
+		}
+		listed = n
+	}
+	approvals, err := c.approvals(ctx, ref)
 	if err != nil {
 		return List[Review]{}, err
 	}
-	reviews := make([]Review, 0, len(notes))
-	for _, n := range notes {
+	rest := approvals[min(listed, len(approvals)):]
+	n := min(len(rest), pos.Size)
+	items := rest[:n]
+	if n < len(rest) {
+		next := pos
+		next.Extra = strconv.Itoa(listed + n)
+		return List[Review]{Items: items, Next: next.String()}, nil
+	}
+
+	// The approvals end on this page. With places left, the notes fill
+	// them; without, the notes start on the next page, if there are any.
+	if left := pos.Size - n; left > 0 {
+		pos.Page = 1
+		return c.reviewNotes(ctx, ref, pos, left, items)
+	}
+	probe, err := c.notesPage(ctx, ref, 1, 1)
+	if err != nil {
+		return List[Review]{}, err
+	}
+	var next string
+	if len(probe.notes) > 0 {
+		at := pos
+		at.Page = 1
+		at.Extra = reviewNotes + strconv.Itoa(pos.Size)
+		next = at.String()
+	}
+	return List[Review]{Items: items, Next: next}, nil
+}
+
+// reviewNotes reads note page pos.Page of size as reviews, after the reviews
+// before, and names the note page after it when the forge names one.
+func (c *gitlabClient) reviewNotes(ctx context.Context, ref IssueRef, pos position, size int, before []Review) (List[Review], error) {
+	p, err := c.notesPage(ctx, ref, pos.Page, size)
+	if err != nil {
+		return List[Review]{}, err
+	}
+	reviews := append(make([]Review, 0, len(before)+len(p.notes)), before...)
+	for _, n := range p.notes {
 		if n.System {
 			continue
 		}
@@ -373,7 +409,28 @@ func (c *gitlabClient) ListReviews(ctx context.Context, ref IssueRef, page Page)
 			SubmittedAt: n.CreatedAt,
 		})
 	}
-	return List[Review]{Items: reviews, Next: pos.next(len(notes), gitlabHasNextPage(resp))}, nil
+	pos.Extra = reviewNotes + strconv.Itoa(size)
+	return List[Review]{Items: reviews, Next: pos.next(len(p.notes), p.more)}, nil
+}
+
+// gitlabNotesPage is one page of a merge request's notes as the forge
+// answered it, system notes included, and whether it named a next page.
+type gitlabNotesPage struct {
+	notes []gitlabNote
+	more  bool
+}
+
+// notesPage reads page of a merge request's notes, size to a page, oldest
+// first.
+func (c *gitlabClient) notesPage(ctx context.Context, ref IssueRef, page, size int) (gitlabNotesPage, error) {
+	path := fmt.Sprintf("/projects/%s/merge_requests/%d/notes?per_page=%d&page=%d&sort=asc&order_by=created_at",
+		projectPath(ref.Repo), ref.Number, size, page)
+	var notes []gitlabNote
+	resp, err := c.doWithResponse(ctx, http.MethodGet, path, nil, &notes)
+	if err != nil {
+		return gitlabNotesPage{}, err
+	}
+	return gitlabNotesPage{notes: notes, more: gitlabHasNextPage(resp)}, nil
 }
 
 // approvals reads who approved a merge request, as approved reviews.

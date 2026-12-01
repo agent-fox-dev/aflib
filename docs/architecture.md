@@ -133,8 +133,11 @@ How `issuex` reads a list and makes a write
   is bound to its page size. A check-run position also carries the head SHA
   (GitHub) or pipeline id (GitLab) its first page read, and a position passed
   back whose head is not a full commit id, or whose pipeline is not a pipeline
-  id, is refused before a request is sent; a GitLab review
-  position carries how many approvals were listed before the notes. GitLab's
+  id, is refused before a request is sent. A GitLab review position carries
+  how many approvals were listed, or, in the notes, `notes:<L>`, the size of
+  the note pages it reads ([ADR 07](adr/07-page-reviews-as-a-consumer-pages-them-and-read-labels-before-writing.md)).
+  A GitLab answer names its next page by `Link` (`rel="next"`, as its keyset
+  pagination does) or by `X-Next-Page`. GitLab's
   changed files are read from the paged `merge_requests/:iid/diffs`.
 - **Read-all forms** (`ReadAll*`) are one generic loop over a paged read,
   bounded by the caller's maximum. The issue command reads through them:
@@ -153,9 +156,13 @@ How `issuex` reads a list and makes a write
   `ErrNoToken` check and before any request.
 - **Updates** send exactly the fields an `UpdateIssueRequest` sets, an empty
   value included.
-- **`EnsureLabel`** creates a label and, when the forge answers that it exists,
-  reads it by name (`GET /repos/{owner}/{repo}/labels/{name}`,
-  `GET /projects/:id/labels/:title`). It never changes a label.
+- **`EnsureLabel`** reads the label by name first
+  (`GET /repos/{owner}/{repo}/labels/{name}`, `GET /projects/:id/labels/:title`),
+  creates it only when the read answers 404, and reads it again when the create
+  is refused because it exists meanwhile; both adapters share `ensureLabel`
+  (`issuex/github_issues.go`). It never changes a label.
+- **`RemoveLabel`** on GitHub reads the issue after a 404 to the removal, to
+  tell an issue without the label (success) from one that does not exist.
 
 ## How issuex knows a forge
 

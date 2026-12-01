@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -372,6 +374,31 @@ func TestSmoke_GitLabMergeRequestLifecycle_TS_03_30(t *testing.T) {
 			return
 		}
 
+		// ListReviews -> GET .../merge_requests/10/approvals: one approval
+		if r.Method == http.MethodGet && strings.Contains(escapedPath, "/merge_requests/10/approvals") {
+			_, _ = w.Write([]byte(`{"approved_by": [{"user": {"username": "carol"}}]}`))
+			return
+		}
+
+		// ListReviews -> GET .../merge_requests/10/notes: three notes, the
+		// next page named only by Link, as GitLab's keyset pagination does
+		if r.Method == http.MethodGet && strings.Contains(escapedPath, "/merge_requests/10/notes") {
+			perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			notes := []string{"note 1", "note 2", "note 3"}
+			start := min((page-1)*perPage, len(notes))
+			end := min(start+perPage, len(notes))
+			var out []string
+			for i, body := range notes[start:end] {
+				out = append(out, fmt.Sprintf(`{"id": %d, "body": %q, "author": {"username": "dave"}, "created_at": "2025-01-0%dT10:00:00Z"}`, start+i+1, body, start+i+2))
+			}
+			if end < len(notes) {
+				w.Header().Set("Link", fmt.Sprintf(`<%s?page=%d>; rel="next"`, r.URL.Path, page+1))
+			}
+			fmt.Fprintf(w, "[%s]", strings.Join(out, ","))
+			return
+		}
+
 		// Step 6: PostReviewComment -> POST /projects/{project_path}/merge_requests/10/notes
 		if r.Method == http.MethodPost && strings.Contains(escapedPath, "/merge_requests/10/notes") {
 			bodyBytes, _ := io.ReadAll(r.Body)
@@ -473,6 +500,30 @@ func TestSmoke_GitLabMergeRequestLifecycle_TS_03_30(t *testing.T) {
 	}
 	if len(files) != 1 || files[0].Filename != "new/name.go" || files[0].Status != "renamed" {
 		t.Errorf("files %+v, want new/name.go renamed", files)
+	}
+
+	// The reviews, at page size 2: the approval and the first note, then a
+	// note to a page, and no position after the last.
+	var reviewPages [][]string
+	page := issuex.Page{Size: 2}
+	for range 5 {
+		l, err := c.ListReviews(ctx, ref, page)
+		if err != nil {
+			t.Fatalf("ListReviews failed: %v", err)
+		}
+		var p []string
+		for _, r := range l.Items {
+			p = append(p, r.State+" "+r.Author.Login+" "+r.Body)
+		}
+		reviewPages = append(reviewPages, p)
+		if l.Next == "" {
+			break
+		}
+		page.Position = l.Next
+	}
+	wantPages := [][]string{{"approved carol ", "commented dave note 1"}, {"commented dave note 2"}, {"commented dave note 3"}}
+	if !reflect.DeepEqual(reviewPages, wantPages) {
+		t.Errorf("review pages %q, want %q", reviewPages, wantPages)
 	}
 
 	// Step 5: caller calls PostReviewComment with approval comments

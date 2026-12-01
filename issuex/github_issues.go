@@ -270,23 +270,27 @@ func (c *githubClient) AddLabels(ctx context.Context, ref IssueRef, labels []str
 	return c.do(ctx, http.MethodPost, path, payload, nil)
 }
 
-// RemoveLabel removes a label from an issue, treating 404 as success.
+// RemoveLabel removes a label from an issue. GitHub answers 404 both when
+// the issue does not carry the label and when the issue does not exist, so a
+// 404 reads the issue to tell the two apart: the first is success, the
+// second the read's not-found failure, and any other failure of the read is
+// that failure.
 func (c *githubClient) RemoveLabel(ctx context.Context, ref IssueRef, label string) error {
 	if !c.Authenticated() {
 		return ErrNoToken
 	}
 	ref.Repo = ref.Repo.or(c.repo)
-	path := repoPath(ref.Repo) + fmt.Sprintf("/issues/%d/labels/", ref.Number) + pathSegment(label)
-	if err := c.do(ctx, http.MethodDelete, path, nil, nil); err != nil && !IsNotFound(err) {
+	issue := repoPath(ref.Repo) + fmt.Sprintf("/issues/%d", ref.Number)
+	err := c.do(ctx, http.MethodDelete, issue+"/labels/"+pathSegment(label), nil, nil)
+	if err == nil || !IsNotFound(err) {
 		return err
 	}
-	return nil
+	return c.do(ctx, http.MethodGet, issue, nil, nil)
 }
 
-// EnsureLabel creates the label in the repository and returns it as GitHub
-// stored it, with false. When the repository already holds a label of the
-// name, also one another caller created a moment before, it reads that label
-// and returns it unchanged, with true: a label is never changed here.
+// EnsureLabel returns the label the repository holds of the name, with true,
+// sending no create; when it holds none, it creates the label and returns it
+// as GitHub stored it, with false. A label is never changed here.
 func (c *githubClient) EnsureLabel(ctx context.Context, repo Repo, label Label) (Label, bool, error) {
 	if !c.Authenticated() {
 		return Label{}, false, ErrNoToken
@@ -301,19 +305,57 @@ func (c *githubClient) EnsureLabel(ctx context.Context, repo Repo, label Label) 
 	if label.Description != "" {
 		payload["description"] = label.Description
 	}
-	var created Label
-	err := c.do(ctx, http.MethodPost, repoPath(repo)+"/labels", payload, &created)
+	return ensureLabel(
+		func() (Label, error) {
+			var held Label
+			err := c.do(ctx, http.MethodGet, repoPath(repo)+"/labels/"+pathSegment(label.Name), nil, &held)
+			return held, err
+		},
+		func() (Label, error) {
+			var created Label
+			err := c.do(ctx, http.MethodPost, repoPath(repo)+"/labels", payload, &created)
+			return created, err
+		},
+		githubLabelExists)
+}
+
+// ensureLabel is EnsureLabel on every forge, from its read of the label, its
+// create, and what tells a create refused because the label exists. It reads
+// first, so a label that exists costs one request and is answered also to a
+// credential that may not create labels. A label the read does not find
+// (404) is created. A create refused because another caller created the
+// label meanwhile reads it again; when that read finds none, the create's
+// failure is returned. Every other failure is returned as it is.
+func ensureLabel(read, create func() (Label, error), exists func(error) bool) (Label, bool, error) {
+	held, err := read()
 	if err == nil {
-		return created, false, nil
+		return forgeLabel(held), true, nil
 	}
-	if !githubLabelExists(err) {
+	if !IsNotFound(err) {
 		return Label{}, false, err
 	}
-	var held Label
-	if err := c.do(ctx, http.MethodGet, repoPath(repo)+"/labels/"+pathSegment(label.Name), nil, &held); err != nil {
-		return Label{}, false, err
+	created, createErr := create()
+	if createErr == nil {
+		return forgeLabel(created), false, nil
 	}
-	return held, true, nil
+	if !exists(createErr) {
+		return Label{}, false, createErr
+	}
+	held, err = read()
+	switch {
+	case err == nil:
+		return forgeLabel(held), true, nil
+	case IsNotFound(err):
+		return Label{}, false, createErr
+	}
+	return Label{}, false, err
+}
+
+// forgeLabel is a label as a forge stored it, its colour as every forge
+// reports it: without GitLab's leading # and in lower case.
+func forgeLabel(l Label) Label {
+	l.Color = strings.ToLower(strings.TrimPrefix(l.Color, "#"))
+	return l
 }
 
 // githubLabelExists reports whether err is GitHub's answer to creating a

@@ -211,10 +211,11 @@ func (c *gitlabClient) ListIssues(ctx context.Context, repo Repo, filter IssueFi
 	return List[Issue]{Items: issues, Next: pos.next(len(batch), gitlabHasNextPage(resp))}, nil
 }
 
-// gitlabHasNextPage reports whether GitLab announced a page after resp's:
-// it leaves X-Next-Page empty on the last one.
+// gitlabHasNextPage reports whether GitLab announced a page after resp's,
+// by a Link header with rel="next", as its keyset pagination does, or by a
+// non-empty X-Next-Page, which it leaves empty on the last page.
 func gitlabHasNextPage(resp *http.Response) bool {
-	return resp != nil && resp.Header.Get("X-Next-Page") != ""
+	return resp != nil && (hasNextPage(resp) || resp.Header.Get("X-Next-Page") != "")
 }
 
 // AddComment posts a new note (comment) to an issue.
@@ -322,11 +323,10 @@ func (c *gitlabClient) RemoveLabel(ctx context.Context, ref IssueRef, label stri
 	return err
 }
 
-// EnsureLabel creates the label in the project and returns it as GitLab
-// stored it, with false. When the project already holds a label of the name,
-// also one another caller created a moment before, it reads that label by its
-// title and returns it unchanged, with true: a label is never changed here.
-// GitLab requires a colour, which it takes with a leading #.
+// EnsureLabel returns the label the project holds of the name, with true,
+// sending no create; when it holds none, it creates the label and returns it
+// as GitLab stored it, with false. A label is never changed here. GitLab
+// requires a colour, which it takes with a leading #.
 func (c *gitlabClient) EnsureLabel(ctx context.Context, repo Repo, label Label) (Label, bool, error) {
 	if !c.Authenticated() {
 		return Label{}, false, ErrNoToken
@@ -344,21 +344,18 @@ func (c *gitlabClient) EnsureLabel(ctx context.Context, repo Repo, label Label) 
 	if label.Description != "" {
 		payload["description"] = label.Description
 	}
-
-	var created Label
-	err := c.do(ctx, http.MethodPost, fmt.Sprintf("/projects/%s/labels", projectPath(repo)), payload, &created)
-	if err == nil {
-		return created, false, nil
-	}
-	if !gitlabLabelExists(err) {
-		return Label{}, false, err
-	}
-	var held Label
-	path := fmt.Sprintf("/projects/%s/labels/%s", projectPath(repo), pathSegment(label.Name))
-	if err := c.do(ctx, http.MethodGet, path, nil, &held); err != nil {
-		return Label{}, false, err
-	}
-	return held, true, nil
+	return ensureLabel(
+		func() (Label, error) {
+			var held Label
+			err := c.do(ctx, http.MethodGet, fmt.Sprintf("/projects/%s/labels/%s", projectPath(repo), pathSegment(label.Name)), nil, &held)
+			return held, err
+		},
+		func() (Label, error) {
+			var created Label
+			err := c.do(ctx, http.MethodPost, fmt.Sprintf("/projects/%s/labels", projectPath(repo)), payload, &created)
+			return created, err
+		},
+		gitlabLabelExists)
 }
 
 // gitlabLabelExists reports whether err is GitLab's answer to creating a

@@ -294,8 +294,14 @@ func (c *githubClient) ListCheckRuns(ctx context.Context, ref IssueRef, page Pag
 	return List[CheckRun]{Items: checks, Next: pos.next(len(batch.CheckRuns), hasNextPage(resp))}, nil
 }
 
+// githubReviewStates are the review states every forge's reviews share.
+var githubReviewStates = map[string]bool{"approved": true, "changes_requested": true, "commented": true, "dismissed": true}
+
 // ListReviews reads one page of a pull request's reviews, oldest first, the
-// order GitHub lists them in.
+// order GitHub lists them in. Pending reviews, and reviews in a state outside
+// the four every forge shares, are left out once the page is read, so a page
+// may hold fewer than its size; the next position is named from the forge's
+// answer as it was sent.
 func (c *githubClient) ListReviews(ctx context.Context, ref IssueRef, page Page) (List[Review], error) {
 	ref.Repo = ref.Repo.or(c.repo)
 	pos, err := startPage(githubThreadScope("reviews", ref), page)
@@ -308,14 +314,20 @@ func (c *githubClient) ListReviews(ctx context.Context, ref IssueRef, page Page)
 	if err != nil {
 		return List[Review]{}, err
 	}
-	reviews := make([]Review, len(batch))
-	for i, r := range batch {
-		reviews[i] = Review{
+	reviews := make([]Review, 0, len(batch))
+	for _, r := range batch {
+		state := strings.ToLower(strings.TrimSpace(r.State))
+		if !githubReviewStates[state] {
+			// A pending review is one its author has not submitted; a state
+			// outside the four is none a consumer can name.
+			continue
+		}
+		reviews = append(reviews, Review{
 			Author:      r.User,
-			State:       strings.ToLower(strings.TrimSpace(r.State)),
+			State:       state,
 			Body:        r.Body,
 			SubmittedAt: r.SubmittedAt,
-		}
+		})
 	}
 	return List[Review]{Items: reviews, Next: pos.next(len(batch), hasNextPage(resp))}, nil
 }

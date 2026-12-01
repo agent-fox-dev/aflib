@@ -692,3 +692,81 @@ func TestListCheckRuns_RefusesAPositionWhoseHeadOrPipelineIsNotOne(t *testing.T)
 		})
 	}
 }
+
+// GitLab names its next page by a Link header with rel="next" (keyset
+// pagination) or by a non-empty X-Next-Page; GitHub by Link only. A page
+// with no entry names no next page, whatever the headers say.
+func TestGitLabHasNextPage_ReadsLinkAndXNextPage(t *testing.T) {
+	const next, prev = `<https://gitlab.example/api/v4/x?page=2>; rel="next"`, `<https://gitlab.example/api/v4/x?page=1>; rel="prev"`
+	for _, tc := range []struct {
+		name           string
+		header         http.Header
+		gitlab, github bool
+	}{
+		{"Link next only", http.Header{"Link": {next}}, true, true},
+		{"X-Next-Page only", http.Header{"X-Next-Page": {"2"}}, true, false},
+		{"both", http.Header{"Link": {next}, "X-Next-Page": {"2"}}, true, true},
+		{"neither", http.Header{}, false, false},
+		{"Link prev only", http.Header{"Link": {prev}}, false, false},
+		{"X-Next-Page empty", http.Header{"X-Next-Page": {""}}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{Header: tc.header}
+			if got := gitlabHasNextPage(resp); got != tc.gitlab {
+				t.Errorf("gitlabHasNextPage = %v, want %v", got, tc.gitlab)
+			}
+			if got := hasNextPage(resp); got != tc.github {
+				t.Errorf("hasNextPage = %v, want %v", got, tc.github)
+			}
+		})
+	}
+
+	// A list continues where GitLab names the next page in Link alone.
+	issues := []string{`{"iid": 1}`, `{"iid": 2}`, `{"iid": 3}`}
+	rec := &recorder{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec.record(request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query()})
+		page := r.URL.Query().Get("page")
+		w.Header().Set("Content-Type", "application/json")
+		switch page {
+		case "1":
+			w.Header().Set("Link", `<`+r.URL.Path+`?page=2>; rel="next"`)
+			fmt.Fprintf(w, "[%s]", strings.Join(issues[:2], ","))
+		case "2":
+			fmt.Fprintf(w, "[%s]", issues[2])
+		default:
+			w.Header().Set("Link", `<`+r.URL.Path+`?page=4>; rel="next"`)
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+	repo := Repo{Owner: "g", Name: "p"}
+	first, err := c.ListIssues(context.Background(), repo, IssueFilter{}, Page{Size: 2})
+	if err != nil || len(first.Items) != 2 || first.Next == "" {
+		t.Fatalf("first page = %+v, %v; want two issues and a next position", first, err)
+	}
+	second, err := c.ListIssues(context.Background(), repo, IssueFilter{}, Page{Size: 2, Position: first.Next})
+	if err != nil || len(second.Items) != 1 || second.Next != "" {
+		t.Errorf("second page = %+v, %v; want one issue and no next position", second, err)
+	}
+	if got := rec.all(); len(got) != 2 || got[1].Query.Get("page") != "2" {
+		t.Errorf("requests %+v, want pages 1 and 2", got)
+	}
+	empty := position{pageScope: issuesScopeOf(t, repo, 2), Page: 3}.String()
+	third, err := c.ListIssues(context.Background(), repo, IssueFilter{}, Page{Size: 2, Position: empty})
+	if err != nil || len(third.Items) != 0 || third.Next != "" {
+		t.Errorf("an empty page that names a next = %+v, %v; want no next position", third, err)
+	}
+}
+
+// issuesScopeOf is the scope of ListIssues of repo with the default filter
+// at size.
+func issuesScopeOf(t *testing.T, repo Repo, size int) pageScope {
+	t.Helper()
+	f, err := checkFilter(IssueFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return withSize(issuesScope(repo, f), size)
+}

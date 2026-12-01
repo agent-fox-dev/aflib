@@ -544,8 +544,8 @@ func TestCreateLabelAndPR(t *testing.T) {
 		t.Errorf("next %+v", o.env.Next)
 	}
 
-	// A label the repository holds is read, not changed, and the envelope is
-	// the one of a label created.
+	// A label the repository holds is read, neither created nor changed, and
+	// the envelope is the one of a label created.
 	held := newFakeForge(t)
 	githubEnv(t, held, "tok")
 	held.on("POST", "/repos/o/r/labels", 422, map[string]any{"message": "Validation Failed",
@@ -554,8 +554,8 @@ func TestCreateLabelAndPR(t *testing.T) {
 	again := runIssue(t, "", "o/r", "--create-label", "triaged", "--color", "#00ff00", "--description", "seen")
 	sameEnvelope(t, again, created)
 	held.find(t, "GET", "/repos/o/r/labels/triaged")
-	if w := held.writes(); !slices.Equal(w, []string{"POST /repos/o/r/labels"}) {
-		t.Errorf("writes %v, want the create alone", w)
+	if w := held.writes(); len(w) != 0 {
+		t.Errorf("writes %v, want none", w)
 	}
 }
 

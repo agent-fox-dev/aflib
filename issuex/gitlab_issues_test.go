@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -548,14 +549,23 @@ func TestGitLab_CreateLabel_TS_03_17(t *testing.T) {
 		want    Label
 		existed bool
 	}{
-		{"a new label is created", http.StatusConflict, Label{Name: "p0", Color: "ff0000"}, Label{Name: "p0", Color: "#AA0000"}, false},
-		{"a held label is returned unchanged on 409", http.StatusConflict, Label{Name: "bug", Color: "ff0000", Description: "new"}, Label{Name: "bug", Color: "#00ff00", Description: "held"}, true},
-		{"a held label is returned unchanged on 400", http.StatusBadRequest, Label{Name: "bug", Color: "#ff0000"}, Label{Name: "bug", Color: "#00ff00", Description: "held"}, true},
+		{"a new label is created", http.StatusConflict, Label{Name: "p0", Color: "ff0000"}, Label{Name: "p0", Color: "aa0000"}, false},
+		{"a held label is returned unchanged on 409", http.StatusConflict, Label{Name: "bug", Color: "ff0000", Description: "new"}, Label{Name: "bug", Color: "00ff00", Description: "held"}, true},
+		{"a held label is returned unchanged on 400", http.StatusBadRequest, Label{Name: "bug", Color: "#ff0000"}, Label{Name: "bug", Color: "00ff00", Description: "held"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Another caller creates the label bug between this caller's read
+			// of it, which finds none, and its create.
 			var reqs []string
+			reads := 0
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				reqs = append(reqs, r.Method+" "+r.URL.EscapedPath())
+				if r.Method == http.MethodGet && r.URL.EscapedPath() == "/api/v4/projects/org%2Frepo/labels/bug" {
+					if reads++; reads == 1 {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+				}
 				var body map[string]any
 				_ = json.NewDecoder(r.Body).Decode(&body)
 				switch {
@@ -626,7 +636,7 @@ func TestGitLab_CreateLabel_TS_03_17(t *testing.T) {
 			if r.Method == http.MethodPost {
 				return http.StatusForbidden, `{"message": "Label already exists"}`
 			}
-			return http.StatusOK, `{"id": 7, "name": "bug", "color": "#00ff00", "description": "held"}`
+			return http.StatusNotFound, `{"message": "404 Label Not Found"}`
 		})
 		c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
 		l, existed, err := c.EnsureLabel(ctx, repo, Label{Name: "bug", Color: "ff0000"})
@@ -634,8 +644,8 @@ func TestGitLab_CreateLabel_TS_03_17(t *testing.T) {
 		if !errors.As(err, &e) || e.Kind != KindStatus || e.Status != http.StatusForbidden || existed || l != (Label{}) {
 			t.Errorf("EnsureLabel = %+v, %v, %v; want the 403", l, existed, err)
 		}
-		if n := len(rec.all()); n != 1 {
-			t.Errorf("%d requests sent, want the create alone and no label read", n)
+		if n := len(rec.all()); n != 2 {
+			t.Errorf("%d requests sent, want the label read and the create, and no second read", n)
 		}
 	})
 }
@@ -742,5 +752,71 @@ func TestGitLabListComments_CarriesTheNoteIDAndUpdateTime(t *testing.T) {
 		if len(got) != 2 || got[0].ID != 11 || !got[0].UpdatedAt.Equal(updated) || got[1].ID != 12 || !got[1].UpdatedAt.IsZero() {
 			t.Errorf("%s: comments %+v, want ids 11 and 12, updated %v and the zero time", name, got, updated)
 		}
+	}
+}
+
+// Ensuring a label reads it first: one the project holds is returned, with
+// no create; one it does not is created; a create GitLab answers 409, or 400
+// saying it already exists, reads the label again, and the create's failure
+// stands when that read finds none; every other failure is returned as it
+// is.
+func TestGitLabEnsureLabel_ReadsTheLabelBeforeItCreatesIt(t *testing.T) {
+	held := answer{http.StatusOK, `{"id": 7, "name": "bug", "color": "#00ff00", "description": "held"}`}
+	notFound := answer{http.StatusNotFound, `{"message": "404 Label Not Found"}`}
+	created := answer{http.StatusCreated, `{"id": 8, "name": "bug", "color": "#ff0000", "description": null}`}
+	for _, tc := range []struct {
+		name     string
+		reads    []answer
+		create   answer
+		want     Label
+		existed  bool
+		status   int
+		requests []string
+	}{
+		{"held", []answer{held}, created, Label{Name: "bug", Color: "00ff00", Description: "held"}, true, 0, []string{"GET"}},
+		{"created", []answer{notFound}, created, Label{Name: "bug", Color: "ff0000"}, false, 0, []string{"GET", "POST"}},
+		{"created meanwhile, 409", []answer{notFound, held}, answer{http.StatusConflict, `{"message": "Label already exists"}`},
+			Label{Name: "bug", Color: "00ff00", Description: "held"}, true, 0, []string{"GET", "POST", "GET"}},
+		{"created meanwhile, 400", []answer{notFound, held}, answer{http.StatusBadRequest, `{"message": "Label already exists"}`},
+			Label{Name: "bug", Color: "00ff00", Description: "held"}, true, 0, []string{"GET", "POST", "GET"}},
+		{"said to exist, not found", []answer{notFound, notFound}, answer{http.StatusConflict, `{"message": "Label already exists"}`},
+			Label{}, false, http.StatusConflict, []string{"GET", "POST", "GET"}},
+		{"the read fails", []answer{{http.StatusInternalServerError, `{"message": "boom"}`}}, created, Label{}, false, http.StatusInternalServerError, []string{"GET"}},
+		{"the create is refused", []answer{notFound}, answer{http.StatusForbidden, `{"message": "403 Forbidden"}`}, Label{}, false, http.StatusForbidden, []string{"GET", "POST"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, rec := labelForge(t, tc.reads, tc.create)
+			c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			l, existed, err := c.EnsureLabel(context.Background(), Repo{Owner: "g", Name: "p"}, Label{Name: "bug", Color: "ff0000"})
+			var e *Error
+			if tc.status == 0 && err != nil || tc.status != 0 && (!errors.As(err, &e) || e.Status != tc.status) {
+				t.Errorf("err = %v, want status %d", err, tc.status)
+			}
+			if l != tc.want || existed != tc.existed {
+				t.Errorf("EnsureLabel = %+v, %v; want %+v, %v", l, existed, tc.want, tc.existed)
+			}
+			if got := methods(rec); !slices.Equal(got, tc.requests) {
+				t.Errorf("requests %v, want %v", got, tc.requests)
+			}
+		})
+	}
+}
+
+// A label GitLab holds is returned with its colour as six lower-case hex
+// digits, without GitLab's #, and an empty description when it has none.
+func TestGitLabEnsureLabel_ReportsTheColourWithoutHash(t *testing.T) {
+	for _, tc := range []struct{ color, want string }{
+		{"#FF0000", "ff0000"},
+		{"#00ff00", "00ff00"},
+		{"ab12CD", "ab12cd"},
+	} {
+		t.Run(tc.color, func(t *testing.T) {
+			srv, _ := labelForge(t, []answer{{http.StatusOK, `{"name": "bug", "color": "` + tc.color + `", "description": null}`}}, answer{})
+			c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			l, _, err := c.EnsureLabel(context.Background(), Repo{Owner: "g", Name: "p"}, Label{Name: "bug"})
+			if err != nil || l != (Label{Name: "bug", Color: tc.want}) {
+				t.Errorf("EnsureLabel = %+v, %v; want bug %s", l, err, tc.want)
+			}
+		})
 	}
 }
