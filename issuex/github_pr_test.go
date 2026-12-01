@@ -530,3 +530,42 @@ func TestGitHubListCheckRuns_WithoutAHeadCommitSendsNothingMore(t *testing.T) {
 		t.Errorf("the forge received %+v, want only the pull request read", got)
 	}
 }
+
+// A review's state is approved, changes_requested, commented or dismissed:
+// a review its author has not submitted, or one in a state outside the
+// four, is left out once the page is read, and the next position is still
+// named as the forge names it.
+func TestGitHubListReviews_ReportsFourStatesWithoutUnsubmittedReviews(t *testing.T) {
+	review := func(state string) string {
+		return `{"user": {"login": "eve"}, "state": "` + state + `", "body": "b", "submitted_at": "2026-10-01T10:00:00Z"}`
+	}
+	for _, tc := range []struct {
+		name    string
+		reviews []string
+		want    []string
+	}{
+		{"every state", []string{review("APPROVED"), review("CHANGES_REQUESTED"), review("COMMENTED"), review("DISMISSED"), review("PENDING"), review("SOMETHING_NEW")},
+			[]string{"approved", "changes_requested", "commented", "dismissed"}},
+		{"only a pending review", []string{review("PENDING")}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Link", `<`+r.URL.Path+`?page=2>; rel="next"`)
+				fmt.Fprintf(w, "[%s]", strings.Join(tc.reviews, ","))
+			}))
+			t.Cleanup(srv.Close)
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+			l, err := c.ListReviews(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 3}, Page{Size: 6})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, r := range l.Items {
+				got = append(got, r.State)
+			}
+			if !slices.Equal(got, tc.want) || l.Next == "" {
+				t.Errorf("states %q next %q, want %q and a next position", got, l.Next, tc.want)
+			}
+		})
+	}
+}

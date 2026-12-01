@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -322,7 +325,7 @@ func TestGitLab_Review_GetPRReviews_PostReviewComment_TS_03_23(t *testing.T) {
 			[]string{"approved reviewer1", "approved reviewer3", "commented Looks good", "commented One nit", "commented Done"}},
 		{"more approvals than a page", []string{"a", "b", "c"},
 			[]string{note(1, "Looks good", false)},
-			[]int{2, 1, 1},
+			[]int{2, 2},
 			[]string{"approved a", "approved b", "approved c", "commented Looks good"}},
 	}
 	for _, tc := range cases {
@@ -638,5 +641,115 @@ func TestGitLabListCheckRuns_ReportsOneVocabulary(t *testing.T) {
 		if got.Summary != "" {
 			t.Errorf("job %s has summary %q; GitLab gives a job none", got.Name, got.Summary)
 		}
+	}
+}
+
+// GitLab's reviews come approvals first, S to a page, and the page where the
+// approvals end is filled with notes: from note pages of the places left
+// (L), or of S when the approvals fill their page exactly, in which case a
+// next page is named only when the merge request has a note. No page holds
+// more than S reviews, and none is named that would hold nothing but what
+// the forge's notes leave out.
+func TestGitLabListReviews_FillsThePageWithApprovalsThenNotes(t *testing.T) {
+	type noteRead struct{ perPage, page int }
+	for _, tc := range []struct {
+		name      string
+		approvals int
+		notes     []string // "sys" is a system note
+		size      int
+		want      [][]string
+		reads     []noteRead // the note pages read, not the check for any note
+		probe     bool       // whether the check for any note is made
+	}{
+		{"one approval, three notes", 1, []string{"n1", "n2", "n3"}, 2,
+			[][]string{{"a1", "n1"}, {"n2"}, {"n3"}}, []noteRead{{1, 1}, {1, 2}, {1, 3}}, false},
+		{"no approval", 0, []string{"n1", "n2", "n3"}, 2,
+			[][]string{{"n1", "n2"}, {"n3"}}, []noteRead{{2, 1}, {2, 2}}, false},
+		{"approvals fill the page, no note", 2, nil, 2,
+			[][]string{{"a1", "a2"}}, nil, true},
+		{"approvals fill the page, one note", 2, []string{"n1"}, 2,
+			[][]string{{"a1", "a2"}, {"n1"}}, []noteRead{{2, 1}}, true},
+		{"three approvals, three notes", 3, []string{"n1", "n2", "n3"}, 2,
+			[][]string{{"a1", "a2"}, {"a3", "n1"}, {"n2"}, {"n3"}}, []noteRead{{1, 1}, {1, 2}, {1, 3}}, false},
+		{"a system note between two", 1, []string{"n1", "sys", "n2"}, 2,
+			[][]string{{"a1", "n1"}, {}, {"n2"}}, []noteRead{{1, 1}, {1, 2}, {1, 3}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var reads []noteRead
+			probes := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/approvals") {
+					var by []string
+					for i := 1; i <= tc.approvals; i++ {
+						by = append(by, fmt.Sprintf(`{"user": {"username": "a%d"}}`, i))
+					}
+					fmt.Fprintf(w, `{"approved_by": [%s]}`, strings.Join(by, ","))
+					return
+				}
+				q := r.URL.Query()
+				perPage, _ := strconv.Atoi(q.Get("per_page"))
+				page, _ := strconv.Atoi(q.Get("page"))
+				mu.Lock()
+				if perPage == 1 && page == 1 && tc.probe {
+					probes++
+				} else {
+					reads = append(reads, noteRead{perPage, page})
+				}
+				mu.Unlock()
+				start := min((page-1)*perPage, len(tc.notes))
+				end := min(start+perPage, len(tc.notes))
+				var out []string
+				for i, n := range tc.notes[start:end] {
+					out = append(out, fmt.Sprintf(`{"id": %d, "body": %q, "system": %t, "author": {"username": "r"}, "created_at": "2026-10-0%dT10:00:00Z"}`,
+						start+i+1, n, n == "sys", start+i+1))
+				}
+				if end < len(tc.notes) {
+					w.Header().Set("X-Next-Page", strconv.Itoa(page+1))
+				}
+				fmt.Fprintf(w, "[%s]", strings.Join(out, ","))
+			}))
+			t.Cleanup(srv.Close)
+			c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			ref := IssueRef{Repo: Repo{Owner: "g", Name: "p"}, Number: 5, IsPullRequest: true}
+
+			var pages [][]string
+			p := Page{Size: tc.size}
+			for range 10 {
+				l, err := c.ListReviews(context.Background(), ref, p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(l.Items) > tc.size {
+					t.Errorf("a page of %d reviews, more than %d", len(l.Items), tc.size)
+				}
+				page := []string{}
+				for _, r := range l.Items {
+					switch {
+					case r.State == "approved" && r.SubmittedAt.IsZero():
+						page = append(page, r.Author.Login)
+					case r.State == "commented" && !r.SubmittedAt.IsZero():
+						page = append(page, r.Body)
+					default:
+						t.Errorf("review %+v is neither an approval without a time nor a note at its time", r)
+					}
+				}
+				pages = append(pages, page)
+				if l.Next == "" {
+					break
+				}
+				p.Position = l.Next
+			}
+			if !reflect.DeepEqual(pages, tc.want) {
+				t.Errorf("pages %q, want %q", pages, tc.want)
+			}
+			if !slices.Equal(reads, tc.reads) {
+				t.Errorf("note pages read (per_page, page) %v, want %v", reads, tc.reads)
+			}
+			if tc.probe != (probes == 1) {
+				t.Errorf("%d checks for any note, want %v", probes, tc.probe)
+			}
+		})
 	}
 }
