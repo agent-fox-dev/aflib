@@ -50,6 +50,7 @@ type gitlabNote struct {
 	System    bool      `json:"system"`
 	WebURL    string    `json:"web_url"`
 	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 	Author    struct {
 		Username string `json:"username"`
 	} `json:"author"`
@@ -281,9 +282,11 @@ func (c *gitlabClient) ListComments(ctx context.Context, ref IssueRef, page Page
 			htmlURL = c.noteURL(ref, n.ID)
 		}
 		comments = append(comments, Comment{
+			ID:        int64(n.ID),
 			Body:      n.Body,
 			User:      User{Login: n.Author.Username},
 			CreatedAt: n.CreatedAt,
+			UpdatedAt: n.UpdatedAt,
 			HTMLURL:   htmlURL,
 		})
 	}

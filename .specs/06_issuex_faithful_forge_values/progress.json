@@ -3,7 +3,7 @@
   "spec_id": "06",
   "spec_name": "issuex_faithful_forge_values",
   "schema_version": 3,
-  "updated_at": "2026-12-01T08:12:37Z",
+  "updated_at": "2026-12-01T08:14:12Z",
   "tasks": [
     {
       "id": 1,
@@ -209,7 +209,105 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabListComments_CarriesTheNoteIDAndUpdateTime",
+              "failed": {
+                "at": "2026-12-01T08:13:29Z",
+                "tree": "f35b1df7e13198355fcb786ebdf34efefc1a494a"
+              },
+              "passed": {
+                "at": "2026-12-01T08:14:11Z",
+                "tree": "c4d634b9f71f47200e6009e7245bd34ce7d706c5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabListComments_CarriesTheNoteIDAndUpdateTime",
+              "failed": {
+                "at": "2026-12-01T08:13:29Z",
+                "tree": "f35b1df7e13198355fcb786ebdf34efefc1a494a"
+              },
+              "passed": {
+                "at": "2026-12-01T08:14:11Z",
+                "tree": "c4d634b9f71f47200e6009e7245bd34ce7d706c5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./cmd/issue:TestGitLabReadWritesTheCommentsIDAndUpdateTime",
+              "failed": {
+                "at": "2026-12-01T08:13:29Z",
+                "tree": "f35b1df7e13198355fcb786ebdf34efefc1a494a"
+              },
+              "passed": {
+                "at": "2026-12-01T08:14:11Z",
+                "tree": "c4d634b9f71f47200e6009e7245bd34ce7d706c5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./issuex:TestGitHubListChangedFiles_ReportsOneOfFourStatuses",
+              "failed": {
+                "at": "2026-12-01T08:13:29Z",
+                "tree": "f35b1df7e13198355fcb786ebdf34efefc1a494a"
+              },
+              "passed": {
+                "at": "2026-12-01T08:14:11Z",
+                "tree": "c4d634b9f71f47200e6009e7245bd34ce7d706c5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabListChangedFiles_ReportsOneOfFourStatuses",
+              "failed": {
+                "at": "2026-12-01T08:13:29Z",
+                "tree": "f35b1df7e13198355fcb786ebdf34efefc1a494a"
+              },
+              "passed": {
+                "at": "2026-12-01T08:14:11Z",
+                "tree": "c4d634b9f71f47200e6009e7245bd34ce7d706c5"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./issuex:TestGitLabChangedFile_CountsEveryLineButTheFileHeaders",
+              "failed": {
+                "at": "2026-12-01T08:13:29Z",
+                "tree": "f35b1df7e13198355fcb786ebdf34efefc1a494a"
+              },
+              "passed": {
+                "at": "2026-12-01T08:14:11Z",
+                "tree": "c4d634b9f71f47200e6009e7245bd34ce7d706c5"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 4,

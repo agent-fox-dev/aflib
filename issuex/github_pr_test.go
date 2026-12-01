@@ -154,9 +154,8 @@ func TestGitHub_PR_Files_State_Close_TS_02_18(t *testing.T) {
 	for _, f := range slices.Concat(pages...) {
 		got = append(got, f.Filename+" "+f.Status)
 	}
-	// GitHub's removed is deleted, and any status but added and removed is
-	// modified.
-	want := []string{"a.go added", "b.go modified", "c.go deleted", "d.go modified", "e.go modified"}
+	// GitHub's removed is deleted and renamed is renamed.
+	want := []string{"a.go added", "b.go modified", "c.go deleted", "d.go renamed", "e.go modified"}
 	if !slices.Equal(got, want) {
 		t.Errorf("files %q, want %q", got, want)
 	}
@@ -404,6 +403,36 @@ func TestGitHubPullRequest_ReportsOpenClosedOrMerged(t *testing.T) {
 			}
 			if pr.State != tc.want || st.State != tc.want || pr.Merged != (tc.want == "merged") || st.Merged != pr.Merged {
 				t.Errorf("read %q merged %v, state %q merged %v; want %q", pr.State, pr.Merged, st.State, st.Merged, tc.want)
+			}
+		})
+	}
+}
+
+// A changed file's status is one of added, modified, deleted and renamed:
+// GitHub's copy is an added file, removed a deleted one, and every status
+// it adds is modified.
+func TestGitHubListChangedFiles_ReportsOneOfFourStatuses(t *testing.T) {
+	for _, tc := range []struct{ status, want string }{
+		{"added", "added"},
+		{"copied", "added"},
+		{"removed", "deleted"},
+		{"renamed", "renamed"},
+		{"modified", "modified"},
+		{"changed", "modified"},
+		{"unchanged", "modified"},
+		{"", "modified"},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			srv, _ := recordingServer(t, func(request) (int, string) {
+				return http.StatusOK, `[{"filename": "f.go", "status": "` + tc.status + `"}]`
+			})
+			c := newTestGitHubClient(Config{APIURL: srv.URL, Token: "tok"})
+			l, err := c.ListChangedFiles(context.Background(), IssueRef{Repo: Repo{Owner: "o", Name: "r"}, Number: 3}, Page{Size: 100})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(l.Items) != 1 || l.Items[0].Status != tc.want {
+				t.Errorf("status %q is reported %+v, want %q", tc.status, l.Items, tc.want)
 			}
 		})
 	}

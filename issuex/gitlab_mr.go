@@ -58,11 +58,16 @@ type gitlabDiff struct {
 	NewPath     string `json:"new_path"`
 	NewFile     bool   `json:"new_file"`
 	DeletedFile bool   `json:"deleted_file"`
+	RenamedFile bool   `json:"renamed_file"`
 	Diff        string `json:"diff"`
 }
 
 // toChangedFile names the file by its path after the change (before it, for
-// a deleted file) and counts the diff's added and removed lines.
+// a deleted file), takes its status from the diff's flags, new_file before
+// deleted_file before renamed_file, and counts the diff's added and removed
+// lines. GitLab's diff text holds no file headers, so a +++ or --- line is
+// a header only before the first hunk header (@@); after it, or in a diff
+// without one, it is a line whose text starts with ++ or --.
 func (d gitlabDiff) toChangedFile() ChangedFile {
 	filename := d.NewPath
 	if d.DeletedFile && d.OldPath != "" {
@@ -72,15 +77,23 @@ func (d gitlabDiff) toChangedFile() ChangedFile {
 	}
 
 	status := "modified"
-	if d.NewFile {
+	switch {
+	case d.NewFile:
 		status = "added"
-	} else if d.DeletedFile {
+	case d.DeletedFile:
 		status = "deleted"
+	case d.RenamedFile:
+		status = "renamed"
 	}
 
 	var additions, deletions int
-	for _, line := range strings.Split(d.Diff, "\n") {
-		if strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---") {
+	inHunk := !strings.HasPrefix(d.Diff, "@@") && !strings.Contains(d.Diff, "\n@@")
+	for line := range strings.SplitSeq(d.Diff, "\n") {
+		if strings.HasPrefix(line, "@@") {
+			inHunk = true
+			continue
+		}
+		if !inHunk && (strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---")) {
 			continue
 		}
 		if strings.HasPrefix(line, "+") {

@@ -75,12 +75,17 @@ type ghChangedFile struct {
 	Deletions int    `json:"deletions"`
 }
 
-func normalizeFileStatus(status string) string {
-	switch s := strings.ToLower(strings.TrimSpace(status)); s {
-	case "removed", "deleted":
+// githubFileStatus is a GitHub file status as one of the four every forge's
+// changed files share: a copy is an added file, removed is deleted, renamed
+// is renamed, and every other status is modified.
+func githubFileStatus(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "added", "copied":
+		return "added"
+	case "removed":
 		return "deleted"
-	case "added":
-		return s
+	case "renamed":
+		return "renamed"
 	}
 	return "modified"
 }
@@ -172,7 +177,7 @@ func (c *githubClient) ListChangedFiles(ctx context.Context, ref IssueRef, page 
 	for i, f := range batch {
 		files[i] = ChangedFile{
 			Filename:  f.Filename,
-			Status:    normalizeFileStatus(f.Status),
+			Status:    githubFileStatus(f.Status),
 			Additions: f.Additions,
 			Deletions: f.Deletions,
 		}

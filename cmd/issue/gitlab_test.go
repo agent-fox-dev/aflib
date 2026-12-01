@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agent-fox-dev/aflib/envelope"
 )
@@ -190,4 +191,23 @@ func TestGitLabList(t *testing.T) {
 	}
 
 	checkListLimits(t, gitlabEnv, glProject+"/issues", []any{glIssue(3, "opened"), glIssue(2, "opened"), glIssue(1, "opened")}, "g/s/p")
+}
+
+// A GitLab comment is written with its note's id and last update time.
+func TestGitLabReadWritesTheCommentsIDAndUpdateTime(t *testing.T) {
+	f := newFakeForge(t)
+	gitlabEnv(t, f, "tok")
+	f.on("GET", glProject+"/merge_requests/5", 200, glMR(5, "opened"))
+	f.on("GET", glProject+"/merge_requests/5/notes", 200, []any{
+		map[string]any{"id": 1, "body": "nice", "author": map[string]any{"username": "carol"},
+			"created_at": "2026-10-02T10:00:00Z", "updated_at": "2026-10-03T10:00:00Z"},
+	})
+	o := runIssue(t, "", "g/s/p!5")
+	if o.code != 0 {
+		t.Fatalf("exit %d: %s", o.code, o.stdout)
+	}
+	cs := o.env.Result.Comments
+	if len(cs) != 1 || cs[0].ID != 1 || !cs[0].UpdatedAt.Equal(time.Date(2026, 10, 3, 10, 0, 0, 0, time.UTC)) {
+		t.Errorf("comments %+v, want id 1 updated 2026-10-03T10:00:00Z", cs)
+	}
 }

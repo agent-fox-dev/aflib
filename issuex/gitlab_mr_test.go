@@ -166,7 +166,7 @@ func TestGitLab_MR_ReadChangedFiles_TS_03_20(t *testing.T) {
 	for _, f := range slices.Concat(pages...) {
 		got = append(got, fmt.Sprintf("%s %s +%d -%d", f.Filename, f.Status, f.Additions, f.Deletions))
 	}
-	want := []string{"new.go added +3 -0", "deleted.go deleted +0 -2", "mod.go modified +2 -1", "b.go modified +0 -0", "c.go modified +1 -0"}
+	want := []string{"new.go added +3 -0", "deleted.go deleted +0 -2", "mod.go modified +2 -1", "b.go renamed +0 -0", "c.go modified +1 -0"}
 	if !slices.Equal(got, want) {
 		t.Errorf("files %q, want %q", got, want)
 	}
@@ -538,6 +538,54 @@ func TestGitLabPullRequest_ReportsOpenClosedOrMerged(t *testing.T) {
 			}
 			if pr.State != tc.want || st.State != tc.want || pr.Merged != (tc.want == "merged") || st.Merged != pr.Merged {
 				t.Errorf("read %q merged %v, state %q merged %v; want %q", pr.State, pr.Merged, st.State, st.Merged, tc.want)
+			}
+		})
+	}
+}
+
+// A GitLab diff's flags give the file's status, new_file before
+// deleted_file before renamed_file; a file is named by its new path, a
+// deleted one by its old path.
+func TestGitLabListChangedFiles_ReportsOneOfFourStatuses(t *testing.T) {
+	for _, tc := range []struct{ name, flags, want string }{
+		{"new", `"new_file": true`, "added b.go"},
+		{"deleted", `"deleted_file": true`, "deleted a.go"},
+		{"renamed", `"renamed_file": true`, "renamed b.go"},
+		{"new and renamed", `"new_file": true, "renamed_file": true`, "added b.go"},
+		{"none", `"diff": ""`, "modified b.go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := recordingServer(t, func(request) (int, string) {
+				return http.StatusOK, `[{"old_path": "a.go", "new_path": "b.go", ` + tc.flags + `}]`
+			})
+			c := newTestGitLabClient(Config{APIURL: srv.URL, Token: "tok"})
+			l, err := c.ListChangedFiles(context.Background(), IssueRef{Repo: Repo{Owner: "g", Name: "p"}, Number: 5}, Page{Size: 100})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(l.Items) != 1 || l.Items[0].Status+" "+l.Items[0].Filename != tc.want {
+				t.Errorf("files %+v, want %q", l.Items, tc.want)
+			}
+		})
+	}
+}
+
+// GitLab's diff text holds no file headers, so every line that starts with
+// + or - counts, except a +++ or --- header before the first hunk.
+func TestGitLabChangedFile_CountsEveryLineButTheFileHeaders(t *testing.T) {
+	for _, tc := range []struct {
+		name, diff string
+		add, del   int
+	}{
+		{"an added line starting with ++", "@@ -1 +1,2 @@\n+++x\n+y\n-z", 2, 1},
+		{"headers before the first hunk", "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b", 1, 1},
+		{"a removed line starting with -- and no header", "+a\n---b", 1, 1},
+		{"empty", "", 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := gitlabDiff{NewPath: "f", Diff: tc.diff}.toChangedFile()
+			if f.Additions != tc.add || f.Deletions != tc.del {
+				t.Errorf("+%d -%d, want +%d -%d", f.Additions, f.Deletions, tc.add, tc.del)
 			}
 		})
 	}
